@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use parley::{Alignment, AlignmentOptions, FontContext, FontFamily, FontStyle, FontVariations, FontWeight, InlineBox, VerticalAlign, Layout, LayoutContext, LineHeight, PositionedLayoutItem, StyleProperty};
+use parley::{Alignment, AlignmentOptions, FontContext, FontFamily, FontFeatures, FontStyle, FontVariations, FontWeight, InlineBox, VerticalAlign, Layout, LayoutContext, LineHeight, PositionedLayoutItem, StyleProperty};
 
 use crate::display::{Atomic, VAlign};
 use vello::kurbo::{Affine, Rect};
@@ -27,6 +27,7 @@ struct RunKey {
     font: Option<String>,
     italic: bool,
     spacing: u32,
+    features: Option<String>,
     before: u32,
     after: u32,
     atomic: Option<[u32; 3]>,
@@ -51,6 +52,7 @@ struct Run {
     font: String,
     italic: bool,
     spacing: f32,
+    features: Option<String>,
     before: f32,
     after: f32,
     atomic: Option<Atomic>,
@@ -104,6 +106,7 @@ fn runs(node: &TextNode) -> Vec<Run> {
             font: s.font.or_else(|| node.font.clone()).unwrap_or_else(|| DEFAULT_FONT.to_string()),
             italic: s.italic.unwrap_or(node.italic),
             spacing: s.letter_spacing.unwrap_or(node.letter_spacing),
+            features: s.features,
             before: s.before,
             after: s.after,
             atomic: s.atomic,
@@ -317,6 +320,7 @@ impl Text {
                     font: Some(r.font.clone()),
                     italic: r.italic,
                     spacing: r.spacing.to_bits(),
+                    features: r.features.clone(),
                     before: r.before.to_bits(),
                     after: r.after.to_bits(),
                     atomic: r.atomic.map(|a| [a.width.to_bits(), a.height.to_bits(), a.baseline.map_or(u32::MAX, f32::to_bits)]),
@@ -384,6 +388,9 @@ impl Text {
                 }
                 if r.italic {
                     builder.push(StyleProperty::FontStyle(FontStyle::Italic), range.clone());
+                }
+                if let Some(f) = &r.features {
+                    builder.push(StyleProperty::FontFeatures(FontFeatures::Source(Cow::Owned(f.clone()))), range.clone());
                 }
                 if r.atomic.is_none() && r.valign != VAlign::Baseline {
                     builder.push(StyleProperty::VerticalAlign(vertical(r.valign)), range.clone());

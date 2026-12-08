@@ -284,6 +284,25 @@ fn expand(name: &str, value: &str, out: &mut HashMap<String, String>) {
             set("textDecorationLine", &if lines.is_empty() { "none".to_string() } else { lines.join(" ") });
         }
         "webkitTextFillColor" => set("textFillColor", value),
+        "webkitFontFeatureSettings" => set("fontFeatureSettings", value),
+        // Each part to its own property; what isn't named is reset.
+        "fontVariant" => {
+            let mut parts: [Vec<&str>; 5] = Default::default();
+            for w in value.split_whitespace() {
+                let i = match w {
+                    "normal" => continue,
+                    "none" | "common-ligatures" | "no-common-ligatures" | "discretionary-ligatures" | "no-discretionary-ligatures" | "historical-ligatures" | "no-historical-ligatures" | "contextual" | "no-contextual" => 0,
+                    "lining-nums" | "oldstyle-nums" | "proportional-nums" | "tabular-nums" | "diagonal-fractions" | "stacked-fractions" | "ordinal" | "slashed-zero" => 1,
+                    "small-caps" | "all-small-caps" | "petite-caps" | "all-petite-caps" | "unicase" | "titling-caps" => 2,
+                    "sub" | "super" => 3,
+                    _ => 4,
+                };
+                parts[i].push(w);
+            }
+            for (k, words) in ["fontVariantLigatures", "fontVariantNumeric", "fontVariantCaps", "fontVariantPosition", "fontVariantEastAsian"].iter().zip(&parts) {
+                set(k, &if words.is_empty() { "normal".to_string() } else { words.join(" ") });
+            }
+        }
         "webkitClipPath" => set("clipPath", value),
         "webkitBackgroundClip" => set("backgroundClip", value),
         "mask" | "webkitMask" => mask(value, out),
@@ -518,9 +537,40 @@ pub struct Computed {
     pub strike: bool,
     /// The fill of text when it differs from `color` (-webkit-text-fill-color).
     pub text_fill: Option<Rgba>,
+    /// font-variant-numeric, -ligatures, -caps, -position, -east-asian,
+    /// font-kerning and font-feature-settings, as written.
+    pub font_variants: Rc<[Rc<str>; 7]>,
 }
 
 pub const ROOT_FONT_SIZE: f32 = 16.0;
+
+/// The properties in `Computed::font_variants`, in order.
+const FONT_VARIANTS: [&str; 7] = ["fontVariantNumeric", "fontVariantLigatures", "fontVariantCaps", "fontVariantPosition", "fontVariantEastAsian", "fontKerning", "fontFeatureSettings"];
+
+/// font-feature-settings: `"tnum"`, `"liga" off`, `'ss01' 2`, … (a list
+/// that doesn't parse is ignored whole, as a browser drops it).
+fn feature_settings(v: &str) -> Vec<(String, u32)> {
+    let mut out = Vec::new();
+    for item in css::split(v, ',') {
+        let item = item.trim();
+        let Some(q) = item.chars().next().filter(|c| *c == '"' || *c == '\'') else { return Vec::new() };
+        let Some(end) = item[1..].find(q) else { return Vec::new() };
+        let tag = &item[1..1 + end];
+        if tag.len() != 4 || !tag.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+            return Vec::new();
+        }
+        let value = match item[2 + end..].trim() {
+            "" | "on" => 1,
+            "off" => 0,
+            n => match n.parse::<u32>() {
+                Ok(n) => n,
+                Err(_) => return Vec::new(),
+            },
+        };
+        out.push((tag.to_string(), value));
+    }
+    out
+}
 
 impl Computed {
     /// The style of the root, before any element: the browser's.
@@ -555,6 +605,7 @@ impl Computed {
             underline: false,
             strike: false,
             text_fill: None,
+            font_variants: Rc::new(["normal", "normal", "normal", "normal", "normal", "auto", "normal"].map(Rc::from)),
         }
     }
 
@@ -727,6 +778,17 @@ impl Computed {
                 Some(v) => css::color(v),
                 None => parent.text_fill,
             },
+            font_variants: if FONT_VARIANTS.iter().any(|k| get(k).is_some()) {
+                let mut v = (*parent.font_variants).clone();
+                for (slot, k) in v.iter_mut().zip(FONT_VARIANTS) {
+                    if let Some(value) = get(k) {
+                        *slot = value.into();
+                    }
+                }
+                Rc::new(v)
+            } else {
+                parent.font_variants.clone()
+            },
             vars,
             registry: parent.registry.clone(),
             root_font_size,
@@ -736,6 +798,59 @@ impl Computed {
 
     pub fn get(&self, key: &str) -> Option<&str> {
         self.decls.get(key).map(String::as_str)
+    }
+
+    /// The OpenType features the text is to be shaped with, in parley's
+    /// form (`"tnum" 1, "liga" 0`): font-variant's, font-kerning's, then
+    /// font-feature-settings' (which win). None for the font's own.
+    pub fn features(&self) -> Result<Option<String>, String> {
+        let [numeric, ligatures, caps, position, east_asian, kerning, settings] = &*self.font_variants;
+        let mut out: Vec<(String, u32)> = Vec::new();
+        for w in numeric.split_whitespace() {
+            let tag = match w {
+                "lining-nums" => "lnum",
+                "oldstyle-nums" => "onum",
+                "proportional-nums" => "pnum",
+                "tabular-nums" => "tnum",
+                "diagonal-fractions" => "frac",
+                "stacked-fractions" => "afrc",
+                "ordinal" => "ordn",
+                "slashed-zero" => "zero",
+                _ => continue,
+            };
+            out.push((tag.into(), 1));
+        }
+        for w in ligatures.split_whitespace() {
+            let set: &[(&str, u32)] = match w {
+                "none" => &[("liga", 0), ("clig", 0), ("dlig", 0), ("hlig", 0), ("calt", 0)],
+                "common-ligatures" => &[("liga", 1), ("clig", 1)],
+                "no-common-ligatures" => &[("liga", 0), ("clig", 0)],
+                "discretionary-ligatures" => &[("dlig", 1)],
+                "no-discretionary-ligatures" => &[("dlig", 0)],
+                "historical-ligatures" => &[("hlig", 1)],
+                "no-historical-ligatures" => &[("hlig", 0)],
+                "contextual" => &[("calt", 1)],
+                "no-contextual" => &[("calt", 0)],
+                _ => &[],
+            };
+            out.extend(set.iter().map(|&(t, v)| (t.to_string(), v)));
+        }
+        match &**kerning {
+            "none" => out.push(("kern".into(), 0)),
+            "normal" => out.push(("kern".into(), 1)),
+            _ => {}
+        }
+        // A browser makes small capitals, superscripts and the like up
+        // when the font has none; ngm doesn't yet.
+        for (name, v) in [("font-variant-caps", caps), ("font-variant-position", position), ("font-variant-east-asian", east_asian)] {
+            if &**v != "normal" {
+                return Err(format!("ngm can't do {name}: {v} yet"));
+            }
+        }
+        if &**settings != "normal" {
+            out.extend(feature_settings(settings));
+        }
+        Ok((!out.is_empty()).then(|| out.iter().map(|(t, v)| format!("\"{t}\" {v}")).collect::<Vec<_>>().join(", ")))
     }
 
     pub fn units(&self, viewport: (f32, f32)) -> Units {
@@ -852,6 +967,26 @@ mod tests {
         assert_eq!(c.get("flexBasis"), Some("0%"));
         let h1 = Computed::of(&c, "h1", &[], (100.0, 100.0));
         assert_eq!((h1.font_size, h1.font_weight), (32.0, 700.0));
+    }
+
+    #[test]
+    fn font_features() {
+        let at = |parent: &Computed, pairs: &[(&str, &str)]| Computed::of(parent, "span", &decls(pairs), (100.0, 100.0));
+        let root = Computed::root();
+        assert_eq!(root.features(), Ok(None));
+        // Each property inherits on its own; font-feature-settings come
+        // last, and win.
+        let a = at(&root, &[("fontVariantNumeric", "tabular-nums slashed-zero"), ("fontKerning", "none")]);
+        let b = at(&a, &[("fontFeatureSettings", "\"tnum\" 0, 'ss01'"), ("fontVariantLigatures", "no-common-ligatures")]);
+        assert_eq!(b.features().unwrap().as_deref(), Some("\"tnum\" 1, \"zero\" 1, \"liga\" 0, \"clig\" 0, \"kern\" 0, \"tnum\" 0, \"ss01\" 1"));
+        // A list that doesn't parse is dropped, as a browser drops it.
+        assert_eq!(at(&root, &[("fontFeatureSettings", "tnum")]).features(), Ok(None));
+        // The shorthand sets each part, and resets the rest.
+        let c = at(&b, &[("fontVariant", "oldstyle-nums")]);
+        assert_eq!(c.features().unwrap().as_deref(), Some("\"onum\" 1, \"kern\" 0, \"tnum\" 0, \"ss01\" 1"));
+        // What a browser would make up when the font lacks it is an error.
+        let caps = at(&root, &[("fontVariant", "small-caps")]);
+        assert!(caps.features().unwrap_err().contains("font-variant-caps: small-caps"));
     }
 
     #[test]

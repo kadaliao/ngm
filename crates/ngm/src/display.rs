@@ -216,6 +216,9 @@ pub struct Span {
     pub italic: Option<bool>,
     #[serde(default)]
     pub letter_spacing: Option<f32>,
+    /// OpenType features, as CSS writes them: `"tnum" 1, "liga" 0`.
+    #[serde(default)]
+    pub features: Option<String>,
     /// Lines through the text: underline and line-through.
     #[serde(default)]
     pub underline: bool,

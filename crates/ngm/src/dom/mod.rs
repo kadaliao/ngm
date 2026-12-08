@@ -377,7 +377,7 @@ impl<'d> Builder<'d, '_> {
 
     /// A run of text as one block; None if it is only white space.
     fn run(&mut self, pieces: Vec<Piece>, block: &Rc<Computed>) -> Result<Option<usize>, String> {
-        let (spans, span_decos, atomics) = spans(&pieces);
+        let (spans, span_decos, atomics) = spans(&pieces)?;
         if spans.iter().all(|s| s.text.trim().is_empty() && s.before == 0.0 && s.after == 0.0 && s.atomic.is_none()) {
             return Ok(None);
         }
@@ -586,7 +586,7 @@ type Spans = (Vec<display::Span>, Vec<Rc<Vec<usize>>>, Vec<(usize, usize)>);
 /// `white-space` says, text transformed, styles resolved; and with each
 /// span, the boxed inline elements it is in; and which spans are boxes
 /// standing in the line, with their items.
-fn spans(pieces: &[Piece]) -> Spans {
+fn spans(pieces: &[Piece]) -> Result<Spans, String> {
     let mut out: Vec<display::Span> = Vec::new();
     let mut decos: Vec<Rc<Vec<usize>>> = Vec::new();
     let mut boxes: Vec<Option<usize>> = Vec::new();
@@ -654,6 +654,7 @@ fn spans(pieces: &[Piece]) -> Spans {
             color: Some(css::hex([fill[0], fill[1], fill[2], fill[3] * s.opacity])),
             italic: Some(s.italic),
             letter_spacing: Some(s.letter_spacing),
+            features: s.features()?,
             underline: s.underline,
             strike: s.strike,
             before: p.before,
@@ -678,7 +679,7 @@ fn spans(pieces: &[Piece]) -> Spans {
     let mut k = keep.iter();
     boxes.retain(|_| *k.next().unwrap());
     let atomics = boxes.iter().enumerate().filter_map(|(span, a)| a.map(|a| (span, a))).collect();
-    (out, decos, atomics)
+    Ok((out, decos, atomics))
 }
 
 fn capitalize(s: &str) -> String {
@@ -1046,7 +1047,7 @@ mod tests {
     #[test]
     fn whitespace_collapses() {
         let s = |t: &str| Piece::new(t.into(), Rc::new(Computed::root()), &Rc::default());
-        let (out, _, _) = spans(&[s("  a \n b "), s(" c  ")]);
+        let (out, _, _) = spans(&[s("  a \n b "), s(" c  ")]).unwrap();
         let texts: Vec<&str> = out.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(texts, ["a b ", "c"]);
     }
