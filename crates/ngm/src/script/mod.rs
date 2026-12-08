@@ -43,8 +43,9 @@ const REACT_EXPORTS: &str = include_str!("react-exports.txt");
 const API: &[&str] = &[
     "AbsoluteFill", "Audio", "Composition", "Easing", "Folder", "Freeze", "Html5Audio", "Html5Video", "Img", "Loop", "OffthreadVideo", "Sequence",
     "Series", "Still", "Video", "cancelRender", "composition", "continueRender", "delayRender", "getInputProps",
-    "getMediaInfo", "interpolate", "interpolateColors", "measureSpring", "random", "registerRoot", "spring", "staticFile",
-    "useCurrentFrame", "useCurrentScale", "useVideoConfig",
+    "getMediaInfo", "getRemotionEnvironment", "interpolate", "interpolateColors", "measureSpring", "prefetch", "random",
+    "registerRoot", "spring", "staticFile", "useCurrentFrame", "useCurrentScale", "useDelayRender", "useRemotionEnvironment",
+    "useVideoConfig",
 ];
 
 /// What "ngm/draw" exports.
@@ -1253,16 +1254,23 @@ mod tests {
         let path = write(
             &dir,
             "index.tsx",
-            r##"import { Composition, registerRoot, VERSION, type CalculateMetadataFunction } from "remotion";
+            r##"import { Composition, registerRoot, VERSION, useDelayRender, getRemotionEnvironment, type CalculateMetadataFunction } from "remotion";
             import type { VideoConfig } from "remotion";
-            const Video = () => <div>{VERSION}</div>;
+            import { label } from "./util.js";
+            const Video = () => {
+              const { delayRender, continueRender } = useDelayRender();
+              continueRender(delayRender());
+              return <div>{label(VERSION)}{getRemotionEnvironment().isRendering ? "!" : "?"}</div>;
+            };
             registerRoot(() => <Composition id="V" component={Video} width={320} height={180} fps={30} durationInFrames={1} />);"##,
         );
+        // `./util.js` is util.ts, as TypeScript has it.
+        write(&dir, "util.ts", "export const label = (v: string): string => `v${v}`;");
         let script = Script::load(&path).unwrap();
         let instance = Instance::new(&script).unwrap();
         instance.meta(None, None).unwrap();
         let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
-        assert!(serde_json::to_string(&dom).unwrap().contains("4.0.200"));
+        assert!(serde_json::to_string(&dom).unwrap().contains(r#"["v4.0.200","!"]"#), "{}", serde_json::to_string(&dom).unwrap());
         // A name ngm's "remotion" lacks: where it is imported, whole.
         let path = write(
             &dir,

@@ -213,6 +213,17 @@ export const cancelRender = (error) => {
   cancelled ??= error instanceof Error ? error : new Error(String(error));
   throw cancelled;
 };
+/** The same three as a hook, as Remotion 4.0.311 has them. */
+export const useDelayRender = () => ({ delayRender, continueRender, cancelRender });
+
+// Where the code runs: in a render.
+const environment = Object.freeze({ isStudio: false, isRendering: true, isPlayer: false, isReadOnlyStudio: false, isClientSideRendering: false });
+export const getRemotionEnvironment = () => environment;
+export const useRemotionEnvironment = () => environment;
+
+/** prefetch(): files are read when a frame needs them, so a URL stands for itself. */
+export const prefetch = (src) => ({ free() {}, waitUntilDone: () => Promise.resolve(String(src)) });
+
 /** The labels of the handles still open; throws what cancelRender() was given. */
 export const pendingRenders = () => {
   if (cancelled) {

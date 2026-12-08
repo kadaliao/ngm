@@ -57,6 +57,21 @@ pub fn find_file(path: &Path) -> Option<PathBuf> {
             return Some(with);
         }
     }
+    // TypeScript's way for ES modules: `./util.js` names `util.ts` (as
+    // tsc and bundlers resolve it), `.jsx` `.tsx`, `.mjs` `.mts`, `.cjs` `.cts`.
+    let ts = match path.extension().and_then(|e| e.to_str()) {
+        Some("js") => &["ts", "tsx"][..],
+        Some("jsx") => &["tsx"][..],
+        Some("mjs") => &["mts"][..],
+        Some("cjs") => &["cts"][..],
+        _ => &[][..],
+    };
+    for ext in ts {
+        let with = path.with_extension(ext);
+        if with.is_file() {
+            return Some(with);
+        }
+    }
     if path.is_dir() {
         // A folder with a package.json of its own (`lib/esm/package.json`).
         if let Some(entry) = package_entry(path, Kind::Import) {
