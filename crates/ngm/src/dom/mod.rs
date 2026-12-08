@@ -165,12 +165,21 @@ struct Item<'d> {
     /// parent, where the box would have been (its static position), and
     /// which axes take their place from it.
     probe: Option<(NodeId, bool, bool)>,
+    /// For a box standing in a line of text: the block the line is in.
+    line_in: Option<usize>,
 }
 
 impl<'d> Item<'d> {
     fn new(kind: Kind<'d>, style: Rc<Computed>, node: NodeId) -> Item<'d> {
-        Item { kind, style, node, children: Vec::new(), cb: None, probe: None }
+        Item { kind, style, node, children: Vec::new(), cb: None, probe: None, line_in: None }
     }
+}
+
+/// Whether a box's size depends on its containing block's (a
+/// percentage), which for a box in a line is known only once the page is
+/// laid out.
+fn fluid(s: &Computed) -> bool {
+    ["width", "maxWidth", "minWidth", "height", "maxHeight", "minHeight"].iter().any(|k| s.get(k).is_some_and(|v| v.contains('%')))
 }
 
 /// A child once `display: contents` is seen through: text with the style
@@ -189,11 +198,34 @@ struct Piece {
     decos: Rc<Vec<usize>>,
     before: f32,
     after: f32,
+    /// A box standing in the line (its item); `style` is then its parent's.
+    atomic: Option<usize>,
+    valign: display::VAlign,
 }
 
 impl Piece {
     fn new(text: String, style: Rc<Computed>, decos: &Rc<Vec<usize>>) -> Piece {
-        Piece { text, style, decos: decos.clone(), before: 0.0, after: 0.0 }
+        Piece { text, style, decos: decos.clone(), before: 0.0, after: 0.0, atomic: None, valign: display::VAlign::Baseline }
+    }
+}
+
+/// An element's `vertical-align`.
+fn valign(s: &Computed, viewport: (f32, f32)) -> display::VAlign {
+    use display::VAlign::*;
+    match s.get("verticalAlign") {
+        None | Some("baseline") => Baseline,
+        Some("sub") => Sub,
+        Some("super") => Super,
+        Some("text-top") => TextTop,
+        Some("text-bottom") => TextBottom,
+        Some("middle") => Middle,
+        Some("top") => Top,
+        Some("bottom") => Bottom,
+        Some(v) => {
+            // A percentage is of the element's own line height.
+            let line = s.line_height.unwrap_or(1.2) * s.font_size;
+            css::length(v).and_then(|l| l.px(&s.units(viewport), line)).map_or(Baseline, Raise)
+        }
     }
 }
 
@@ -213,6 +245,9 @@ struct Builder<'d, 'a> {
     /// Nodes to lay out in a containing block (None: the page) rather
     /// than in their parent.
     moved: HashMap<Option<usize>, Vec<NodeId>>,
+    /// Boxes standing in lines of text: the text's item, the span, the
+    /// box's item.
+    atomics: Vec<(usize, usize, usize)>,
 }
 
 const REPLACED: &[&str] = &["img", "svg", "video", "canvas", "iframe"];
@@ -257,19 +292,37 @@ impl<'d> Builder<'d, '_> {
     /// nothing added) if it holds anything that must be a box. Inline
     /// elements with backgrounds, borders or padding stay in the line, as
     /// boxes drawn around their text.
-    fn inline(&mut self, el: &'d Element, style: &Rc<Computed>, pieces: &mut Vec<Piece>, decos: &Rc<Vec<usize>>) -> bool {
-        if style.display != Show::Inline || REPLACED.contains(&el.t.as_str()) {
-            return false;
+    /// `around` is the style of what holds `el`, `raised` its
+    /// `vertical-align`, and `block` the item the line is in.
+    #[allow(clippy::too_many_arguments)]
+    fn inline(&mut self, el: &'d Element, style: &Rc<Computed>, around: &Rc<Computed>, raised: display::VAlign, block: usize, pieces: &mut Vec<Piece>, decos: &Rc<Vec<usize>>) -> Result<bool, String> {
+        if style.atomic || (style.display == Show::Inline && REPLACED.contains(&el.t.as_str())) {
+            // A box of its own, standing in the line like a character.
+            let a = self.element(el, style.clone(), Some(block))?;
+            self.items[a].line_in = Some(block);
+            let mut p = Piece::new(String::new(), around.clone(), decos);
+            p.atomic = Some(a);
+            p.valign = valign(style, self.viewport);
+            pieces.push(p);
+            return Ok(true);
+        }
+        if style.display != Show::Inline {
+            return Ok(false);
         }
         let boxed = style.has_box();
         if boxed && (style.positioned || ["transform", "filter", "boxShadow"].iter().any(|k| style.get(k).is_some_and(|v| v != "none"))) {
-            return false;
+            return Ok(false);
         }
         let start = pieces.len();
+        let mark = (self.items.len(), self.atomics.len());
         if el.t == "br" {
             pieces.push(Piece::new("\n".into(), Rc::new(Computed { white_space: WhiteSpace::Pre, ..(**style).clone() }), decos));
-            return true;
+            return Ok(true);
         }
+        let raised = match valign(style, self.viewport) {
+            display::VAlign::Baseline => raised,
+            own => own,
+        };
         let decos = if boxed {
             self.decos.push(style.clone());
             let mut d = (**decos).clone();
@@ -283,14 +336,27 @@ impl<'d> Builder<'d, '_> {
         for k in kids {
             let ok = match k {
                 Child::Text(t, s) => {
-                    pieces.push(Piece::new(t.to_string(), s, &decos));
+                    let mut p = Piece::new(t.to_string(), s, &decos);
+                    p.valign = raised;
+                    pieces.push(p);
                     true
                 }
-                Child::Element(e, s) => self.inline(e, &s, pieces, &decos),
+                Child::Element(e, s) => self.inline(e, &s, style, raised, block, pieces, &decos)?,
             };
             if !ok {
+                // Laid out as a box after all: what was made for the line
+                // inside it goes.
                 pieces.truncate(start);
-                return false;
+                for item in &self.items[mark.0..] {
+                    if let Some(cb) = item.cb
+                        && let Some(list) = self.moved.get_mut(&cb)
+                    {
+                        list.retain(|n| *n != item.node);
+                    }
+                }
+                self.items.truncate(mark.0);
+                self.atomics.truncate(mark.1);
+                return Ok(false);
             }
         }
         if boxed {
@@ -306,13 +372,13 @@ impl<'d> Builder<'d, '_> {
             pieces[start].before += edge("Left");
             pieces.last_mut().unwrap().after += edge("Right");
         }
-        true
+        Ok(true)
     }
 
     /// A run of text as one block; None if it is only white space.
     fn run(&mut self, pieces: Vec<Piece>, block: &Rc<Computed>) -> Result<Option<usize>, String> {
-        let (spans, span_decos) = spans(&pieces);
-        if spans.iter().all(|s| s.text.trim().is_empty() && s.before == 0.0 && s.after == 0.0) {
+        let (spans, span_decos, atomics) = spans(&pieces);
+        if spans.iter().all(|s| s.text.trim().is_empty() && s.before == 0.0 && s.after == 0.0 && s.atomic.is_none()) {
             return Ok(None);
         }
         // Each boxed inline element, outermost first, with its spans.
@@ -350,6 +416,11 @@ impl<'d> Builder<'d, '_> {
         let i = self.items.len();
         let taffy_node = self.taffy.new_leaf_with_context(Style::default(), Measure::Text(i)).map_err(|e| e.to_string())?;
         self.items.push(Item::new(Kind::Text(node, decos), block.clone(), taffy_node));
+        // The boxes in the lines are drawn with the text.
+        for (span, a) in atomics {
+            self.atomics.push((i, span, a));
+            self.items[i].children.push(a);
+        }
         Ok(Some(i))
     }
 
@@ -421,7 +492,7 @@ impl<'d> Builder<'d, '_> {
                 match k {
                     Child::Text(t, s) => pieces.push(Piece::new(t.to_string(), s, &Rc::default())),
                     Child::Element(e, s) => {
-                        if flow && self.inline(e, &s, &mut pieces, &Rc::default()) {
+                        if flow && self.inline(e, &s, &style, display::VAlign::Baseline, i, &mut pieces, &Rc::default())? {
                             continue;
                         }
                         if flow && !pieces.is_empty() && matches!(s.get("position"), Some("absolute" | "fixed")) {
@@ -507,16 +578,39 @@ fn collect_style_elements(dom: &[DomNode], f: &mut dyn FnMut(&str)) {
     }
 }
 
+/// Spans, the boxed inline elements each is in, and the boxes standing in
+/// the line (span, item).
+type Spans = (Vec<display::Span>, Vec<Rc<Vec<usize>>>, Vec<(usize, usize)>);
+
 /// The pieces of a run as spans: white space collapsed as each piece's
 /// `white-space` says, text transformed, styles resolved; and with each
-/// span, the boxed inline elements it is in.
-fn spans(pieces: &[Piece]) -> (Vec<display::Span>, Vec<Rc<Vec<usize>>>) {
+/// span, the boxed inline elements it is in; and which spans are boxes
+/// standing in the line, with their items.
+fn spans(pieces: &[Piece]) -> Spans {
     let mut out: Vec<display::Span> = Vec::new();
     let mut decos: Vec<Rc<Vec<usize>>> = Vec::new();
+    let mut boxes: Vec<Option<usize>> = Vec::new();
     // Whether the text so far ends in collapsible space (or is empty).
     let mut after_space = true;
     for p in pieces {
         let s = &p.style;
+        if let Some(a) = p.atomic {
+            // Sized once it is laid out (`lower`).
+            out.push(display::Span {
+                text: "\u{FFFC}".into(),
+                size: Some(s.font_size),
+                weight: Some(s.font_weight),
+                font: Some(s.font_family.to_string()),
+                italic: Some(s.italic),
+                atomic: Some(display::Atomic { width: 0.0, height: 0.0, baseline: None, min_width: 0.0 }),
+                valign: p.valign,
+                ..Default::default()
+            });
+            decos.push(p.decos.clone());
+            boxes.push(Some(a));
+            after_space = false;
+            continue;
+        }
         let collapse_spaces = matches!(s.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap | WhiteSpace::PreLine);
         let keep_newlines = matches!(s.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine);
         let mut text = String::with_capacity(p.text.len());
@@ -564,8 +658,11 @@ fn spans(pieces: &[Piece]) -> (Vec<display::Span>, Vec<Rc<Vec<usize>>>) {
             strike: s.strike,
             before: p.before,
             after: p.after,
+            valign: p.valign,
+            ..Default::default()
         });
         decos.push(p.decos.clone());
+        boxes.push(None);
     }
     // Space at the end of the run collapses away too.
     if let Some(last) = out.iter_mut().rev().find(|s| !s.text.is_empty()) {
@@ -578,7 +675,10 @@ fn spans(pieces: &[Piece]) -> (Vec<display::Span>, Vec<Rc<Vec<usize>>>) {
     out.retain(|_| *k.next().unwrap());
     let mut k = keep.iter();
     decos.retain(|_| *k.next().unwrap());
-    (out, decos)
+    let mut k = keep.iter();
+    boxes.retain(|_| *k.next().unwrap());
+    let atomics = boxes.iter().enumerate().filter_map(|(span, a)| a.map(|a| (span, a))).collect();
+    (out, decos, atomics)
 }
 
 fn capitalize(s: &str) -> String {
@@ -598,6 +698,20 @@ fn capitalize(s: &str) -> String {
 /// How big a text item is, laid out as `known` and `available` allow.
 fn measure_text(text: &mut Text, item: &Item, known: Size<Option<f32>>, available: Size<AvailableSpace>) -> Size<f32> {
     let Kind::Text(node, _) = &item.kind else { return Size::ZERO };
+    // At its narrowest, a box in the text is at its narrowest too.
+    let narrowest;
+    let node = if known.width.is_none() && available.width == AvailableSpace::MinContent && node.spans.iter().any(|s| s.atomic.is_some_and(|a| a.min_width < a.width)) {
+        let mut n = node.clone();
+        for s in &mut n.spans {
+            if let Some(a) = &mut s.atomic {
+                a.width = a.min_width;
+            }
+        }
+        narrowest = n;
+        &narrowest
+    } else {
+        node
+    };
     let limit = match (known.width, available.width) {
         (Some(w), _) => Some(w),
         (None, AvailableSpace::Definite(w)) => Some(w),
@@ -640,6 +754,7 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
         decos: Vec::new(),
         cbs: vec![(None, true)],
         moved: HashMap::new(),
+        atomics: Vec::new(),
     };
     b.taffy.disable_rounding();
     let root_style = Rc::new(Computed::root_with(b.styles.registered.clone()));
@@ -664,16 +779,65 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
         .taffy
         .new_with_children(Style { display: taffy::Display::Block, size: Size { width: length(width), height: length(height) }, ..Default::default() }, &nodes)
         .map_err(|e| e.to_string())?;
-    let items = &b.items;
-    b.taffy
-        .compute_layout_with_measure(root, Size { width: AvailableSpace::Definite(width), height: AvailableSpace::Definite(height) }, |inputs, _id, ctx, style| {
-            taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, |known, available| match ctx {
-                Some(Measure::Text(i)) => measure_text(text, &items[*i], known, available),
-                Some(Measure::Natural(w, h)) => measure_natural(known, *w, *h),
-                None => Size::ZERO,
+    // Boxes standing in lines of text first, the innermost first: the
+    // lines make room for them. Each is as wide as its content (CSS's
+    // shrink-to-fit, for a line wide enough).
+    let mut order: Vec<usize> = (0..b.atomics.len()).collect();
+    order.sort_by_key(|&k| std::cmp::Reverse(b.atomics[k].2));
+    for &k in &order {
+        let (t, span, a) = b.atomics[k];
+        // A percentage is of the block the line is in, known only once the
+        // page is laid out (below); till then the box is as narrow as can
+        // be.
+        let min = if fluid(&b.items[a].style) { None } else { Some(lay_atomic(&mut b, text, a, AvailableSpace::MinContent, None)?.width) };
+        let mut atomic = lay_atomic(&mut b, text, a, AvailableSpace::MaxContent, None)?;
+        atomic.min_width = min.unwrap_or(0.0).min(atomic.width);
+        if let Kind::Text(node, _) = &mut b.items[t].kind {
+            node.spans[span].atomic = Some(atomic);
+        }
+    }
+    let lay_page = |b: &mut Builder, text: &mut Text| -> Result<(), String> {
+        let items = &b.items;
+        b.taffy
+            .compute_layout_with_measure(root, Size { width: AvailableSpace::Definite(width), height: AvailableSpace::Definite(height) }, |inputs, _id, ctx, style| {
+                leaf(text, items, inputs, ctx, style)
             })
-        })
-        .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())
+    };
+    lay_page(&mut b, text)?;
+    // Boxes sized by a percentage, or wider than their line, laid out
+    // again within it, outermost first; then the page again.
+    let mut again = false;
+    for &k in order.iter().rev() {
+        let (t, span, a) = b.atomics[k];
+        let line = b.taffy.layout(b.items[t].node).map_err(|e| e.to_string())?.size.width;
+        let Kind::Text(node, _) = &b.items[t].kind else { continue };
+        let Some(was) = node.spans[span].atomic else { continue };
+        let fluid = fluid(&b.items[a].style);
+        if !fluid && was.width <= line + 0.01 {
+            continue;
+        }
+        // The block's height, when it is set.
+        let tall = match b.items[a].line_in {
+            Some(p) if b.items[p].style.get("height").is_some_and(|v| v != "auto") => {
+                let l = b.taffy.layout(b.items[p].node).map_err(|e| e.to_string())?;
+                Some(l.size.height - l.padding.top - l.padding.bottom - l.border.top - l.border.bottom)
+            }
+            _ => None,
+        };
+        let mut atomic = lay_atomic(&mut b, text, a, AvailableSpace::Definite(line), tall)?;
+        atomic.min_width = was.min_width;
+        if atomic != was {
+            if let Kind::Text(node, _) = &mut b.items[t].kind {
+                node.spans[span].atomic = Some(atomic);
+            }
+            b.taffy.mark_dirty(b.items[t].node).map_err(|e| e.to_string())?;
+            again = true;
+        }
+    }
+    if again {
+        lay_page(&mut b, text)?;
+    }
     if std::env::var_os("NGM_DEBUG_LAYOUT").is_some() {
         fn dump(b: &Builder, i: usize, depth: usize) {
             let item = &b.items[i];
@@ -706,24 +870,43 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
             dump(&b, t, 0);
         }
     }
-    let places = places(&b, &top)?;
+    // Where the lines put the boxes in them, from the text's parent.
+    let mut boxes = HashMap::new();
+    for &(t, span, a) in &b.atomics {
+        let lt = *b.taffy.layout(b.items[t].node).map_err(|e| e.to_string())?;
+        let Kind::Text(node, _) = &b.items[t].kind else { continue };
+        let area = vello::kurbo::Rect::new(lt.location.x as f64, lt.location.y as f64, (lt.location.x + lt.size.width) as f64, (lt.location.y + lt.size.height) as f64);
+        let placed = paint::placed(&b.items[t].style, node, area);
+        if let Some((_, r)) = text.boxes(&placed).into_iter().find(|(s, _)| *s == span) {
+            let m = b.taffy.layout(b.items[a].node).map_err(|e| e.to_string())?.margin;
+            boxes.insert(a, (r.x0 as f32 + m.left, r.y0 as f32 + m.top));
+        }
+    }
+    let places = places(&b, &top, &boxes)?;
     let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places };
     painter.page(&top)
 }
 
 /// Where each box laid out in a containing block further up than its
-/// parent is, from its parent (others are where Taffy put them).
-fn places(b: &Builder, top: &[usize]) -> Result<Vec<Option<(f32, f32)>>, String> {
-    fn walk(b: &Builder, i: usize, parent: (f32, f32), at: &mut [(f32, f32)], out: &mut [Option<(f32, f32)>]) -> Result<(), String> {
+/// parent is, from its parent, and each box in a line of text (`boxes`),
+/// from the text's parent; others are where Taffy put them.
+fn places(b: &Builder, top: &[usize], boxes: &HashMap<usize, (f32, f32)>) -> Result<Vec<Option<(f32, f32)>>, String> {
+    #[allow(clippy::too_many_arguments)]
+    fn walk(b: &Builder, i: usize, parent: (f32, f32), at: &mut [(f32, f32)], out: &mut [Option<(f32, f32)>], boxes: &HashMap<usize, (f32, f32)>) -> Result<(), String> {
         let item = &b.items[i];
         let l = b.taffy.layout(item.node).map_err(|e| e.to_string())?.location;
-        // From the page: boxes between a containing block and what it
-        // holds aren't transformed (a transform makes one).
-        at[i] = match item.cb {
-            None => (parent.0 + l.x, parent.1 + l.y),
-            Some(None) => (l.x, l.y),
-            Some(Some(cb)) => (at[cb].0 + l.x, at[cb].1 + l.y),
-        };
+        if let Some(&p) = boxes.get(&i) {
+            at[i] = (parent.0 + p.0, parent.1 + p.1);
+            out[i] = Some(p);
+        } else {
+            // From the page: boxes between a containing block and what it
+            // holds aren't transformed (a transform makes one).
+            at[i] = match item.cb {
+                None => (parent.0 + l.x, parent.1 + l.y),
+                Some(None) => (l.x, l.y),
+                Some(Some(cb)) => (at[cb].0 + l.x, at[cb].1 + l.y),
+            };
+        }
         if item.cb.is_some() {
             let mut p = (at[i].0 - parent.0, at[i].1 - parent.1);
             if let Some((probe, sx, sy)) = item.probe {
@@ -738,17 +921,81 @@ fn places(b: &Builder, top: &[usize]) -> Result<Vec<Option<(f32, f32)>>, String>
             at[i] = (parent.0 + p.0, parent.1 + p.1);
             out[i] = Some(p);
         }
+        // Text is drawn where its parent is; so are the boxes in it.
+        let inside = if matches!(item.kind, Kind::Text(..)) { parent } else { at[i] };
         for &c in &item.children {
-            walk(b, c, at[i], at, out)?;
+            walk(b, c, inside, at, out, boxes)?;
         }
         Ok(())
     }
     let mut at = vec![(0.0, 0.0); b.items.len()];
     let mut out = vec![None; b.items.len()];
     for &i in top {
-        walk(b, i, (0.0, 0.0), &mut at, &mut out)?;
+        walk(b, i, (0.0, 0.0), &mut at, &mut out, boxes)?;
     }
     Ok(out)
+}
+
+/// Lays out item `a`, a box standing in a line of text, on its own within
+/// `room` (and `tall`, the height of the block the line is in, if known):
+/// its size and baseline, for the line.
+fn lay_atomic(b: &mut Builder, text: &mut Text, a: usize, room: AvailableSpace, tall: Option<f32>) -> Result<display::Atomic, String> {
+    let node = b.items[a].node;
+    let items = &b.items;
+    let height = tall.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite);
+    b.taffy
+        .compute_layout_with_measure(node, Size { width: room, height }, |inputs, _id, ctx, style| leaf(text, items, inputs, ctx, style))
+        .map_err(|e| e.to_string())?;
+    let l = *b.taffy.layout(node).map_err(|e| e.to_string())?;
+    let m = l.margin;
+    let baseline = baseline(b, text, a)?.map(|y| y + m.top);
+    Ok(display::Atomic { width: l.size.width + m.left + m.right, height: l.size.height + m.top + m.bottom, baseline, min_width: 0.0 })
+}
+
+/// Lays out a leaf: text, or something with a natural size.
+fn leaf(text: &mut Text, items: &[Item], inputs: taffy::LayoutInput, ctx: Option<&mut Measure>, style: &Style) -> taffy::LayoutOutput {
+    taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, |known, available| match ctx {
+        Some(Measure::Text(i)) => measure_text(text, &items[*i], known, available),
+        Some(Measure::Natural(w, h)) => measure_natural(known, *w, *h),
+        None => Size::ZERO,
+    })
+}
+
+/// The baseline of item `a`, a box in a line of text, from the top of its
+/// border box; None for its bottom edge. A picture's is its bottom; an
+/// inline-block's that of its last line (if its content isn't clipped);
+/// an inline flex or grid box's that of its first.
+fn baseline(b: &Builder, text: &mut Text, a: usize) -> Result<Option<f32>, String> {
+    let item = &b.items[a];
+    if !matches!(item.kind, Kind::Box) {
+        return Ok(None);
+    }
+    let s = &item.style;
+    let last = !matches!(s.display, Show::Flex | Show::Grid);
+    let clipped = ["overflow", "overflowX", "overflowY"].iter().any(|k| s.get(k).is_some_and(|v| v != "visible"));
+    if last && clipped {
+        return Ok(None);
+    }
+    fn find(b: &Builder, text: &mut Text, i: usize, last: bool) -> Result<Option<f64>, String> {
+        let item = &b.items[i];
+        if let Kind::Text(node, _) = &item.kind {
+            let l = b.taffy.layout(item.node).map_err(|e| e.to_string())?;
+            let placed = paint::placed(&item.style, node, vello::kurbo::Rect::new(0.0, 0.0, l.size.width as f64, l.size.height as f64));
+            return Ok(text.baselines(&placed).map(|(first, end)| if last { end } else { first }));
+        }
+        let mut kids: Vec<usize> = item.children.iter().copied().filter(|&c| b.items[c].cb.is_none()).collect();
+        if last {
+            kids.reverse();
+        }
+        for c in kids {
+            if let Some(y) = find(b, text, c, last)? {
+                let at = b.taffy.layout(b.items[c].node).map_err(|e| e.to_string())?.location;
+                return Ok(Some(at.y as f64 + y));
+            }
+        }
+        Ok(None)
+    }
+    Ok(find(b, text, a, last)?.map(|y| y as f32))
 }
 
 #[cfg(test)]
@@ -799,7 +1046,7 @@ mod tests {
     #[test]
     fn whitespace_collapses() {
         let s = |t: &str| Piece::new(t.into(), Rc::new(Computed::root()), &Rc::default());
-        let (out, _) = spans(&[s("  a \n b "), s(" c  ")]);
+        let (out, _, _) = spans(&[s("  a \n b "), s(" c  ")]);
         let texts: Vec<&str> = out.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(texts, ["a b ", "c"]);
     }
@@ -927,6 +1174,65 @@ mod tests {
             let r = rects(&lowered(&json));
             assert_eq!(r.iter().find(|x| x.0 == "#ff0000ff").map(|x| x.1), Some(100.0), "{item}");
         }
+    }
+
+    /// Each text node's first span, and where the text's box starts on the
+    /// page.
+    fn texts(nodes: &[Node]) -> Vec<(String, f64, f64)> {
+        fn walk(nodes: &[Node], m: Affine, out: &mut Vec<(String, f64, f64)>) {
+            for n in nodes {
+                match n {
+                    Node::Group(g) => walk(&g.children, m * g.transform(), out),
+                    Node::Text(t) => {
+                        let p = m * vello::kurbo::Point::new(t.x, t.y);
+                        out.push((t.runs()[0].text.clone(), p.x, p.y));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(nodes, Affine::IDENTITY, &mut out);
+        out
+    }
+
+    #[test]
+    fn inline_blocks_stand_in_lines() {
+        // Words in inline-blocks flow along lines and wrap, and sit on the
+        // baseline the text around them does.
+        let word = |w: &str| format!(r##"{{"t":"span","s":{{"display":"inline-block","marginRight":10}},"c":["{w}"]}}"##);
+        let words: Vec<String> = ["one", "two", "three", "four", "five", "six"].iter().map(|w| word(w)).collect();
+        let json = format!(r##"[{{"t":"div","s":{{"width":200,"fontSize":20}},"c":["Hi ",{}]}}]"##, words.join(","));
+        let t = texts(&lowered(&json));
+        let at = |w: &str| t.iter().find(|x| x.0.starts_with(w)).map(|x| (x.1, x.2)).unwrap();
+        let (hi, one, two) = (at("Hi"), at("one"), at("two"));
+        assert!(one.0 > hi.0 && two.0 > one.0, "{t:?}");
+        assert_eq!(hi.1, one.1, "{t:?}");
+        assert_eq!(one.1, two.1, "{t:?}");
+        // Not all on the first line.
+        assert!(at("six").1 > one.1 + 15.0, "{t:?}");
+    }
+
+    #[test]
+    fn pictures_in_lines() {
+        // An inline picture sits on the baseline: the line is taller than
+        // the picture by the font's descent, as in a browser.
+        let nodes = lowered(r##"[{"t":"div","s":{"fontSize":20,"background":"#f00"},"c":[{"t":"canvas","s":{"width":50,"height":40}}]}]"##);
+        fn height(nodes: &[Node]) -> Option<f64> {
+            nodes.iter().find_map(|n| match n {
+                Node::Group(g) => height(&g.children),
+                Node::Rect { height, .. } => Some(*height),
+                _ => None,
+            })
+        }
+        let h = height(&nodes).unwrap();
+        assert!(h > 42.0 && h < 50.0, "{h}");
+        // A percentage width is of the line, and adds nothing to the
+        // narrowest the column can be.
+        let json = r##"[{"t":"div","s":{"display":"grid","gridTemplateColumns":"repeat(3, 1fr)","width":300},
+             "c":[{"t":"div","c":[{"t":"canvas","s":{"width":"100%","height":"auto"}}]},{"t":"div","s":{"height":10,"background":"#f00"}}]}]"##;
+        let r = rects(&lowered(json));
+        assert_eq!(r.iter().find(|x| x.0 == "#ff0000ff").map(|x| x.1), Some(100.0));
     }
 
     #[test]

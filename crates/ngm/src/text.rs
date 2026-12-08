@@ -6,6 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use parley::{Alignment, AlignmentOptions, FontContext, FontFamily, FontStyle, FontVariations, FontWeight, InlineBox, VerticalAlign, Layout, LayoutContext, LineHeight, PositionedLayoutItem, StyleProperty};
+
+use crate::display::{Atomic, VAlign};
 use vello::kurbo::{Affine, Rect};
 use vello::peniko::{Color, Fill};
 use vello::{Glyph, Scene};
@@ -27,6 +29,8 @@ struct RunKey {
     spacing: u32,
     before: u32,
     after: u32,
+    atomic: Option<[u32; 3]>,
+    valign: (u8, u32),
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -49,10 +53,46 @@ struct Run {
     spacing: f32,
     before: f32,
     after: f32,
+    atomic: Option<Atomic>,
+    valign: VAlign,
 }
 
 /// The character an inline box stands on in the text.
 const BOX: char = '\u{FFFC}';
+
+/// The inline boxes of run `i`: room before it, the box it is, room after
+/// it. (`fragments` finds a box's run from its id.)
+fn box_id(i: usize, which: u64) -> u64 {
+    i as u64 * 4 + which
+}
+
+fn vertical(v: VAlign) -> VerticalAlign {
+    match v {
+        VAlign::Baseline => VerticalAlign::BASELINE,
+        VAlign::Sub => VerticalAlign::SUB,
+        VAlign::Super => VerticalAlign::SUPER,
+        VAlign::TextTop => VerticalAlign::TEXT_TOP,
+        VAlign::TextBottom => VerticalAlign::TEXT_BOTTOM,
+        VAlign::Middle => VerticalAlign::MIDDLE,
+        VAlign::Top => VerticalAlign::TOP,
+        VAlign::Bottom => VerticalAlign::BOTTOM,
+        VAlign::Raise(px) => VerticalAlign::length(px),
+    }
+}
+
+fn valign_key(v: VAlign) -> (u8, u32) {
+    match v {
+        VAlign::Baseline => (0, 0),
+        VAlign::Sub => (1, 0),
+        VAlign::Super => (2, 0),
+        VAlign::TextTop => (3, 0),
+        VAlign::TextBottom => (4, 0),
+        VAlign::Middle => (5, 0),
+        VAlign::Top => (6, 0),
+        VAlign::Bottom => (7, 0),
+        VAlign::Raise(px) => (8, px.to_bits()),
+    }
+}
 
 fn runs(node: &TextNode) -> Vec<Run> {
     node.runs()
@@ -66,6 +106,8 @@ fn runs(node: &TextNode) -> Vec<Run> {
             spacing: s.letter_spacing.unwrap_or(node.letter_spacing),
             before: s.before,
             after: s.after,
+            atomic: s.atomic,
+            valign: s.valign,
         })
         .collect()
 }
@@ -277,6 +319,8 @@ impl Text {
                     spacing: r.spacing.to_bits(),
                     before: r.before.to_bits(),
                     after: r.after.to_bits(),
+                    atomic: r.atomic.map(|a| [a.width.to_bits(), a.height.to_bits(), a.baseline.map_or(u32::MAX, f32::to_bits)]),
+                    valign: valign_key(r.valign),
                 })
                 .collect(),
             max_width: max_width.map(f32::to_bits),
@@ -298,12 +342,19 @@ impl Text {
             for (i, r) in runs.iter().enumerate() {
                 let start = text.len();
                 if r.before > 0.0 {
-                    boxes.push(InlineBox { id: i as u64 * 2, index: text.len(), width: r.before, height: 0.0, baseline: None, vertical_align: VerticalAlign::BASELINE });
+                    boxes.push(InlineBox { id: box_id(i, 0), index: text.len(), width: r.before, height: 0.0, baseline: None, vertical_align: VerticalAlign::BASELINE });
                     text.push(BOX);
                 }
-                text.push_str(&r.text);
+                if let Some(a) = r.atomic {
+                    // Aligned in the line by the style around it: the
+                    // span's own, which is its parent's.
+                    boxes.push(InlineBox { id: box_id(i, 1), index: text.len(), width: a.width, height: a.height, baseline: a.baseline, vertical_align: vertical(r.valign) });
+                    text.push(BOX);
+                } else {
+                    text.push_str(&r.text);
+                }
                 if r.after > 0.0 {
-                    boxes.push(InlineBox { id: i as u64 * 2 + 1, index: text.len(), width: r.after, height: 0.0, baseline: None, vertical_align: VerticalAlign::BASELINE });
+                    boxes.push(InlineBox { id: box_id(i, 2), index: text.len(), width: r.after, height: 0.0, baseline: None, vertical_align: VerticalAlign::BASELINE });
                     text.push(BOX);
                 }
                 ranges.push(start..text.len());
@@ -333,6 +384,9 @@ impl Text {
                 }
                 if r.italic {
                     builder.push(StyleProperty::FontStyle(FontStyle::Italic), range.clone());
+                }
+                if r.atomic.is_none() && r.valign != VAlign::Baseline {
+                    builder.push(StyleProperty::VerticalAlign(vertical(r.valign)), range.clone());
                 }
             }
             let mut layout = builder.build(&text);
@@ -399,7 +453,7 @@ impl Text {
                         parts.push((run.style().brush as usize, x0, x0 + run.advance() as f64));
                     }
                     PositionedLayoutItem::InlineBox(b) => {
-                        parts.push(((b.id / 2) as usize, b.x as f64, (b.x + b.width) as f64));
+                        parts.push(((b.id / 4) as usize, b.x as f64, (b.x + b.width) as f64));
                     }
                 }
             }
@@ -420,6 +474,35 @@ impl Text {
             }
         }
         out
+    }
+
+    /// Where the boxes standing in the text are (`Span::atomic`), by
+    /// span, in the text's parent's units: their margin boxes.
+    pub fn boxes(&mut self, node: &TextNode) -> Vec<(usize, Rect)> {
+        let (x, y, _, _) = self.origin(node);
+        let layout = self.layout(node);
+        let mut out = Vec::new();
+        for line in layout.lines() {
+            for item in line.items() {
+                if let PositionedLayoutItem::InlineBox(b) = item
+                    && b.id % 4 == 1
+                {
+                    let (bx, by) = (x + b.x as f64, y + b.y as f64);
+                    out.push(((b.id / 4) as usize, Rect::new(bx, by, bx + b.width as f64, by + b.height as f64)));
+                }
+            }
+        }
+        out
+    }
+
+    /// The baselines of the text's first and last lines, in its parent's
+    /// units; None for no lines.
+    pub fn baselines(&mut self, node: &TextNode) -> Option<(f64, f64)> {
+        let (_, y, _, _) = self.origin(node);
+        let layout = self.layout(node);
+        let first = layout.lines().next()?.metrics().baseline as f64;
+        let last = layout.lines().last()?.metrics().baseline as f64;
+        Some((y + first, y + last))
     }
 
     /// The box the text covers, in its parent's units.

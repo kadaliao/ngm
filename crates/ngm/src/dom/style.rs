@@ -426,7 +426,7 @@ fn defaults(tag: &str) -> &'static [(&'static str, &'static str)] {
     match tag {
         "div" | "section" | "article" | "header" | "footer" | "main" | "nav" | "aside" | "figure" | "figcaption" | "form"
         | "address" | "details" | "summary" | "fieldset" | "dl" | "dt" | "html" | "body" | "center" | "table" | "tbody"
-        | "thead" | "tfoot" | "tr" | "td" | "th" | "caption" | "canvas" | "video" | "picture" | "iframe" | "li" => &[("display", "block")],
+        | "thead" | "tfoot" | "tr" | "td" | "th" | "caption" | "li" => &[("display", "block")],
         "p" => &[("display", "block"), ("marginTop", "1em"), ("marginBottom", "1em")],
         "h1" => &[("display", "block"), ("fontSize", "2em"), ("fontWeight", "bold"), ("marginTop", "0.67em"), ("marginBottom", "0.67em")],
         "h2" => &[("display", "block"), ("fontSize", "1.5em"), ("fontWeight", "bold"), ("marginTop", "0.83em"), ("marginBottom", "0.83em")],
@@ -446,10 +446,12 @@ fn defaults(tag: &str) -> &'static [(&'static str, &'static str)] {
         "small" => &[("display", "inline"), ("fontSize", "0.83em")],
         "code" | "kbd" | "samp" | "tt" => &[("display", "inline"), ("fontFamily", "monospace")],
         "mark" => &[("display", "inline"), ("backgroundColor", "yellow"), ("color", "black")],
-        "sub" | "sup" => &[("display", "inline"), ("fontSize", "0.83em")],
+        "sub" => &[("display", "inline"), ("fontSize", "0.83em"), ("verticalAlign", "sub")],
+        "sup" => &[("display", "inline"), ("fontSize", "0.83em"), ("verticalAlign", "super")],
         "a" => &[("display", "inline"), ("color", "#0000ee"), ("textDecorationLine", "underline")],
         "style" | "script" | "head" | "title" | "meta" | "link" | "template" | "noscript" | "base" | "audio" => &[("display", "none")],
-        "img" | "svg" => &[("display", "inline-block")],
+        // Pictures stand in lines of text as boxes (`Computed::atomic`).
+        "img" | "svg" | "canvas" | "video" | "iframe" => &[("display", "inline-block")],
         "button" => &[("display", "inline-block")],
         _ => &[("display", "inline")],
     }
@@ -491,6 +493,9 @@ pub struct Computed {
     pub registry: Arc<HashMap<String, Registered>>,
     pub root_font_size: f32,
     pub display: Display,
+    /// Laid out as a box of its own but standing in a line of text:
+    /// inline-block, inline-flex, inline-grid, inline-table.
+    pub atomic: bool,
     pub positioned: bool,
     pub z_index: Option<i32>,
     pub visible: bool,
@@ -531,6 +536,7 @@ impl Computed {
             registry,
             root_font_size: ROOT_FONT_SIZE,
             display: Display::Block,
+            atomic: false,
             positioned: false,
             z_index: None,
             visible: true,
@@ -649,10 +655,12 @@ impl Computed {
             _ => Display::Block,
         };
         // A box taken out of the flow is a block.
-        let display = match (display, get("position")) {
-            (Display::Inline | Display::InlineBlock, Some("absolute" | "fixed")) => Display::Block,
-            (d, _) => d,
+        let out_of_flow = matches!(get("position"), Some("absolute" | "fixed"));
+        let display = match display {
+            Display::Inline | Display::InlineBlock if out_of_flow => Display::Block,
+            d => d,
         };
+        let atomic = !out_of_flow && matches!(get("display"), Some("inline-block" | "inline-flex" | "inline-grid" | "inline-table"));
         let line_height = match get("lineHeight") {
             None => parent.line_height,
             Some("normal") => None,
@@ -685,6 +693,7 @@ impl Computed {
         };
         Computed {
             display,
+            atomic,
             positioned: matches!(get("position"), Some("absolute" | "relative" | "fixed" | "sticky")),
             z_index: get("zIndex").and_then(css::number).map(|z| z as i32),
             visible: match get("visibility") {

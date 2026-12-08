@@ -212,6 +212,23 @@ pub fn layout_style(c: &Computed, u: &Units, calcs: &Calcs) -> Style {
     s
 }
 
+/// A run of text set in `b`, the box Taffy gave it: as it is drawn.
+pub fn placed(style: &Computed, node: &TextNode, b: KRect) -> TextNode {
+    let mut n = node.clone();
+    let wraps = style.white_space.wraps();
+    n.max_width = if wraps { Some(b.width() as f32 + 0.02) } else { None };
+    n.x = match n.align.as_deref() {
+        Some("center") => b.x0 + b.width() / 2.0,
+        Some("right") => b.x1,
+        _ => b.x0,
+    };
+    n.y = b.y0;
+    if !wraps && n.align.as_deref() == Some("justify") {
+        n.align = Some("left".into());
+    }
+    n
+}
+
 // ---------------------------------------------------------------- order
 
 /// Children about in the order they are painted, for where only their
@@ -1222,6 +1239,10 @@ impl Lowering<'_, '_> {
                 self.inline_boxes(item, node, decos, b, out)?;
             }
             self.text_nodes(item, node, b, out, true);
+            // The boxes in its lines, placed from the text's parent.
+            for &c in &item.children {
+                self.item(c, out, up, false)?;
+            }
             return Ok(());
         }
         let s = item.style.clone();
@@ -1449,6 +1470,9 @@ impl Lowering<'_, '_> {
                 s.color = Some("#000000ff".into());
             }
             self.text_nodes(item, &solid, KRect::new(x, y, x + w, y + h), out, false);
+            for &c in &item.children {
+                self.text_only(c, out)?;
+            }
             return Ok(());
         }
         let mut inner = Vec::new();
@@ -1560,19 +1584,7 @@ impl Lowering<'_, '_> {
 
     /// A run of text placed in its box `b`.
     fn placed(&self, item: &Item, node: &TextNode, b: KRect) -> TextNode {
-        let mut n = node.clone();
-        let wraps = item.style.white_space.wraps();
-        n.max_width = if wraps { Some(b.width() as f32 + 0.02) } else { None };
-        n.x = match n.align.as_deref() {
-            Some("center") => b.x0 + b.width() / 2.0,
-            Some("right") => b.x1,
-            _ => b.x0,
-        };
-        n.y = b.y0;
-        if !wraps && n.align.as_deref() == Some("justify") {
-            n.align = Some("left".into());
-        }
-        n
+        placed(&item.style, node, b)
     }
 
     fn text_nodes(&mut self, item: &Item, node: &TextNode, b: KRect, out: &mut Vec<Node>, shadows: bool) {
@@ -1580,18 +1592,7 @@ impl Lowering<'_, '_> {
         if !s.visible {
             return;
         }
-        let mut n = node.clone();
-        let wraps = s.white_space.wraps();
-        n.max_width = if wraps { Some(b.width() as f32 + 0.02) } else { None };
-        n.x = match n.align.as_deref() {
-            Some("center") => b.x0 + b.width() / 2.0,
-            Some("right") => b.x1,
-            _ => b.x0,
-        };
-        n.y = b.y0;
-        if !wraps && n.align.as_deref() == Some("justify") {
-            n.align = Some("left".into());
-        }
+        let n = placed(s, node, b);
         if shadows {
             let u = s.units(self.viewport);
             for sh in s.text_shadows.iter().rev() {

@@ -130,6 +130,7 @@ until explained:
 | Compositing | bench/remotion | 30 | 2.45 |
 | Positioning | bench/remotion | 30 | 1.39 |
 | Clipping | bench/remotion | 30 | 1.80 |
+| Typography | bench/remotion | 60 | 5.81 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -199,6 +200,20 @@ are noise: look at `uptime` first.
   a `1fr` grid column holding one wider than the rest. Patched in grid,
   flex and block layout (vendor/README.md); a test covers each
   (`percentage_sized_pictures_dont_widen_columns`).
+- **A box in a line of text** (inline-block, inline-flex, a picture) is
+  laid out on its own before the page, as a Taffy root, innermost first
+  (`lower`, `lay_atomic`); its span in the text is a U+FFFC with a parley
+  `InlineBox` of its margin box, with its baseline (its last line's, or
+  its first for flex and grid; a picture's bottom) and `vertical-align`.
+  It is drawn as a child of the text item, where parley put it
+  (`places`). A percentage width is of the line, known only after the
+  page is laid out: such boxes, and any wider than their line, are laid
+  out again within it and the page once more. At min-content, the text
+  counts each box at its narrowest (0 for a percentage).
+- **Remotion's `spring()` from critical damping up is a critically damped
+  spring**: `damping: 200` settles as fast as `damping: 20`. Measured
+  from Remotion's render (bars as wide as springs); solving the
+  overdamped equation instead made `damping: 200` take seconds.
 - **`clip-path` is a clip with a path** (`display::Clip::path`, SVG path
   data in the box's own coordinates), so the renderer treats it like
   `overflow`: on an element that blends too, it is held and cut inside the

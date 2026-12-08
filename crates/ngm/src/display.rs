@@ -227,6 +227,45 @@ pub struct Span {
     pub before: f32,
     #[serde(default)]
     pub after: f32,
+    /// A box standing in the line in place of text (an inline-block, a
+    /// picture…): the text makes room for it, and whoever made the span
+    /// draws it.
+    #[serde(default, rename = "box")]
+    pub atomic: Option<Atomic>,
+    /// `vertical-align`: text or a box raised or lowered in its line.
+    #[serde(default)]
+    pub valign: VAlign,
+}
+
+/// The size of a box in a line of text.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
+pub struct Atomic {
+    /// Its margin box.
+    pub width: f32,
+    pub height: f32,
+    /// Its baseline, from the top of its margin box; None is its bottom.
+    #[serde(default)]
+    pub baseline: Option<f32>,
+    /// The narrowest it can be: what it adds to the min-content width of
+    /// the text (0 for a picture sized by a percentage).
+    #[serde(default)]
+    pub min_width: f32,
+}
+
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum VAlign {
+    #[default]
+    Baseline,
+    Sub,
+    Super,
+    TextTop,
+    TextBottom,
+    Middle,
+    Top,
+    Bottom,
+    /// Raised by this many pixels (lowered when negative).
+    Raise(f32),
 }
 
 impl TextNode {
