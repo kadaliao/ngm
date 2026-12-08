@@ -647,6 +647,11 @@ impl Computed {
             Some("contents") => Display::Contents,
             _ => Display::Block,
         };
+        // A box taken out of the flow is a block.
+        let display = match (display, get("position")) {
+            (Display::Inline | Display::InlineBlock, Some("absolute" | "fixed")) => Display::Block,
+            (d, _) => d,
+        };
         let line_height = match get("lineHeight") {
             None => parent.line_height,
             Some("normal") => None,

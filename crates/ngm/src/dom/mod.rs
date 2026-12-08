@@ -158,6 +158,19 @@ struct Item<'d> {
     style: Rc<Computed>,
     node: NodeId,
     children: Vec<usize>,
+    /// For a box positioned against an ancestor further up than its
+    /// parent: that ancestor (None: the page), which lays it out.
+    cb: Option<Option<usize>>,
+    /// For such a box with no inset on an axis: a stand-in left in the
+    /// parent, where the box would have been (its static position), and
+    /// which axes take their place from it.
+    probe: Option<(NodeId, bool, bool)>,
+}
+
+impl<'d> Item<'d> {
+    fn new(kind: Kind<'d>, style: Rc<Computed>, node: NodeId) -> Item<'d> {
+        Item { kind, style, node, children: Vec::new(), cb: None, probe: None }
+    }
 }
 
 /// A child once `display: contents` is seen through: text with the style
@@ -194,6 +207,12 @@ struct Builder<'d, 'a> {
     calcs: paint::Calcs,
     /// Inline elements drawn with a box of their own.
     decos: Vec<Rc<Computed>>,
+    /// The boxes absolutely positioned boxes are placed in, innermost
+    /// last (None: the page), and whether fixed ones are placed there too.
+    cbs: Vec<(Option<usize>, bool)>,
+    /// Nodes to lay out in a containing block (None: the page) rather
+    /// than in their parent.
+    moved: HashMap<Option<usize>, Vec<NodeId>>,
 }
 
 const REPLACED: &[&str] = &["img", "svg", "video", "canvas", "iframe"];
@@ -330,12 +349,20 @@ impl<'d> Builder<'d, '_> {
         };
         let i = self.items.len();
         let taffy_node = self.taffy.new_leaf_with_context(Style::default(), Measure::Text(i)).map_err(|e| e.to_string())?;
-        self.items.push(Item { kind: Kind::Text(node, decos), style: block.clone(), node: taffy_node, children: Vec::new() });
+        self.items.push(Item::new(Kind::Text(node, decos), block.clone(), taffy_node));
         Ok(Some(i))
     }
 
-    fn element(&mut self, el: &'d Element, style: Rc<Computed>) -> Result<usize, String> {
+    /// Lays out `el`, a child of item `parent` (None: the page).
+    fn element(&mut self, el: &'d Element, style: Rc<Computed>, parent: Option<usize>) -> Result<usize, String> {
         let units = style.units(self.viewport);
+        // The box an absolutely positioned one is placed in.
+        let cb = match style.get("position") {
+            Some("absolute") => self.cbs.last().map(|c| c.0),
+            Some("fixed") => self.cbs.iter().rev().find(|c| c.1).map(|c| c.0),
+            _ => None,
+        }
+        .filter(|cb| *cb != parent);
         let mut layout = paint::layout_style(&style, &units, &self.calcs);
         let tag = el.t.as_str();
         let (kind, measure) = match tag {
@@ -373,19 +400,32 @@ impl<'d> Builder<'d, '_> {
                     }
                 }
             }
-            self.items.push(Item { kind, style: style.clone(), node: NodeId::from(0u64), children: Vec::new() });
+            self.items.push(Item::new(kind, style.clone(), NodeId::from(0u64)));
             self.taffy.new_leaf_with_context(layout, m).map_err(|e| e.to_string())?
         } else {
-            self.items.push(Item { kind, style: style.clone(), node: NodeId::from(0u64), children: Vec::new() });
+            self.items.push(Item::new(kind, style.clone(), NodeId::from(0u64)));
+            // Boxes positioned inside this one, absolutely (any positioned
+            // box) or fixed too (a transformed or filtered one).
+            let fixed_cb = paint::contains_fixed(&style);
+            let cb_here = style.positioned || fixed_cb;
+            if cb_here {
+                self.cbs.push((Some(i), fixed_cb));
+            }
             let mut kids = Vec::new();
             self.children(&el.c, &style, &mut kids);
             let flow = matches!(style.display, Show::Block | Show::Inline | Show::InlineBlock);
             let mut pieces: Vec<Piece> = Vec::new();
+            // Boxes out of the flow don't end a line of text around them.
+            let mut out_of_flow = Vec::new();
             for k in kids {
                 match k {
                     Child::Text(t, s) => pieces.push(Piece::new(t.to_string(), s, &Rc::default())),
                     Child::Element(e, s) => {
                         if flow && self.inline(e, &s, &mut pieces, &Rc::default()) {
+                            continue;
+                        }
+                        if flow && !pieces.is_empty() && matches!(s.get("position"), Some("absolute" | "fixed")) {
+                            out_of_flow.push(self.element(e, s, Some(i))?);
                             continue;
                         }
                         // Flex and grid items each stand alone; so do blocks.
@@ -394,7 +434,8 @@ impl<'d> Builder<'d, '_> {
                                 children.push(t);
                             }
                         }
-                        children.push(self.element(e, s)?);
+                        children.append(&mut out_of_flow);
+                        children.push(self.element(e, s, Some(i))?);
                     }
                 }
             }
@@ -403,12 +444,46 @@ impl<'d> Builder<'d, '_> {
                     children.push(t);
                 }
             }
-            let nodes: Vec<NodeId> = children.iter().map(|&c| self.items[c].node).collect();
+            children.append(&mut out_of_flow);
+            if cb_here {
+                self.cbs.pop();
+            }
+            let mut nodes = self.laid_out(&children);
+            nodes.extend(self.moved.remove(&Some(i)).unwrap_or_default());
             self.taffy.new_with_children(layout, &nodes).map_err(|e| e.to_string())?
         };
         self.items[i].node = node;
         self.items[i].children = children;
+        if let Some(cb) = cb {
+            // Laid out in its containing block, painted where it is.
+            self.moved.entry(cb).or_default().push(node);
+            self.items[i].cb = Some(cb);
+            let auto = |a: &str, b: &str| [a, b].iter().all(|k| matches!(style.get(k), None | Some("auto")));
+            let (sx, sy) = (auto("left", "right"), auto("top", "bottom"));
+            if sx || sy {
+                let mut probe = paint::layout_style(&style, &units, &self.calcs);
+                probe.inset = taffy::Rect { left: LengthPercentageAuto::auto(), right: LengthPercentageAuto::auto(), top: LengthPercentageAuto::auto(), bottom: LengthPercentageAuto::auto() };
+                probe.display = taffy::Display::Block;
+                let probe = self.taffy.new_leaf(probe).map_err(|e| e.to_string())?;
+                self.items[i].probe = Some((probe, sx, sy));
+            }
+        }
         Ok(i)
+    }
+
+    /// The Taffy nodes of `children` that their parent lays out: boxes
+    /// placed in a containing block further up leave a stand-in, if any.
+    fn laid_out(&self, children: &[usize]) -> Vec<NodeId> {
+        children
+            .iter()
+            .filter_map(|&c| {
+                let item = &self.items[c];
+                match item.cb {
+                    None => Some(item.node),
+                    Some(_) => item.probe.map(|p| p.0),
+                }
+            })
+            .collect()
     }
 }
 
@@ -554,7 +629,18 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
     collect_style_elements(dom, &mut |css| inline_sheets.push(assets.sheet(css, env)));
     let styles = if inline_sheets.is_empty() { styles.clone() } else { styles.with(inline_sheets) };
     let tree = Tree::new(dom);
-    let mut b = Builder { items: Vec::new(), taffy: TaffyTree::new(), assets, viewport: (width, height), tree, styles, calcs: paint::Calcs::default(), decos: Vec::new() };
+    let mut b = Builder {
+        items: Vec::new(),
+        taffy: TaffyTree::new(),
+        assets,
+        viewport: (width, height),
+        tree,
+        styles,
+        calcs: paint::Calcs::default(),
+        decos: Vec::new(),
+        cbs: vec![(None, true)],
+        moved: HashMap::new(),
+    };
     b.taffy.disable_rounding();
     let root_style = Rc::new(Computed::root_with(b.styles.registered.clone()));
     // The page's html and body, for what they pass down.
@@ -569,10 +655,11 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
     let mut top = Vec::new();
     for k in kids {
         if let Child::Element(e, s) = k {
-            top.push(b.element(e, s)?);
+            top.push(b.element(e, s, None)?);
         }
     }
-    let nodes: Vec<NodeId> = top.iter().map(|&i| b.items[i].node).collect();
+    let mut nodes = b.laid_out(&top);
+    nodes.extend(b.moved.remove(&None).unwrap_or_default());
     let root = b
         .taffy
         .new_with_children(Style { display: taffy::Display::Block, size: Size { width: length(width), height: length(height) }, ..Default::default() }, &nodes)
@@ -619,10 +706,47 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
             dump(&b, t, 0);
         }
     }
-    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos };
-    let mut out = Vec::new();
-    for i in paint::stacking(&b.items, &top) {
-        painter.item(i, &mut out)?;
+    let places = places(&b, &top)?;
+    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places };
+    painter.page(&top)
+}
+
+/// Where each box laid out in a containing block further up than its
+/// parent is, from its parent (others are where Taffy put them).
+fn places(b: &Builder, top: &[usize]) -> Result<Vec<Option<(f32, f32)>>, String> {
+    fn walk(b: &Builder, i: usize, parent: (f32, f32), at: &mut [(f32, f32)], out: &mut [Option<(f32, f32)>]) -> Result<(), String> {
+        let item = &b.items[i];
+        let l = b.taffy.layout(item.node).map_err(|e| e.to_string())?.location;
+        // From the page: boxes between a containing block and what it
+        // holds aren't transformed (a transform makes one).
+        at[i] = match item.cb {
+            None => (parent.0 + l.x, parent.1 + l.y),
+            Some(None) => (l.x, l.y),
+            Some(Some(cb)) => (at[cb].0 + l.x, at[cb].1 + l.y),
+        };
+        if item.cb.is_some() {
+            let mut p = (at[i].0 - parent.0, at[i].1 - parent.1);
+            if let Some((probe, sx, sy)) = item.probe {
+                let stand_in = b.taffy.layout(probe).map_err(|e| e.to_string())?.location;
+                if sx {
+                    p.0 = stand_in.x;
+                }
+                if sy {
+                    p.1 = stand_in.y;
+                }
+            }
+            at[i] = (parent.0 + p.0, parent.1 + p.1);
+            out[i] = Some(p);
+        }
+        for &c in &item.children {
+            walk(b, c, at[i], at, out)?;
+        }
+        Ok(())
+    }
+    let mut at = vec![(0.0, 0.0); b.items.len()];
+    let mut out = vec![None; b.items.len()];
+    for &i in top {
+        walk(b, i, (0.0, 0.0), &mut at, &mut out)?;
     }
     Ok(out)
 }
@@ -630,6 +754,7 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vello::kurbo::Affine;
 
     fn dom(json: &str) -> Vec<DomNode> {
         serde_json::from_str(json).unwrap()
@@ -708,6 +833,81 @@ mod tests {
         // The mask goes on the blurred picture.
         assert!(g.effects.is_empty());
         assert!(!group(&g.children[0]).effects.is_empty());
+    }
+
+    /// Every rect's top left in the page, in paint order, by color.
+    fn rects(nodes: &[Node]) -> Vec<(String, f64, f64)> {
+        fn walk(nodes: &[Node], m: Affine, out: &mut Vec<(String, f64, f64)>) {
+            for n in nodes {
+                match n {
+                    Node::Group(g) => walk(&g.children, m * g.transform(), out),
+                    Node::Rect { x, y, style, .. } => {
+                        if let Some(display::Paint::Color(c)) = &style.fill {
+                            let p = m * vello::kurbo::Point::new(*x, *y);
+                            out.push((c.clone(), p.x, p.y));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(nodes, Affine::IDENTITY, &mut out);
+        out
+    }
+
+    #[test]
+    fn containing_blocks() {
+        // The blue box is placed in the positioned box, past the one
+        // between; the red one has no insets across, so it stays where
+        // the flow put it.
+        let nodes = lowered(
+            r##"[{"t":"div","s":{"position":"relative","marginLeft":10,"width":300,"height":150,"background":"#000"},
+                 "c":[{"t":"div","s":{"marginLeft":20,"padding":5,"height":50,"background":"#111"},
+                       "c":[{"t":"div","s":{"position":"absolute","right":0,"bottom":0,"width":"10%","height":10,"background":"#00f"}},
+                            {"t":"div","s":{"position":"absolute","top":100,"width":10,"height":10,"background":"#f00"}}]}]},
+                {"t":"div","s":{"transform":"translateX(50px)","marginTop":10},
+                 "c":[{"t":"div","s":{"position":"fixed","left":0,"top":0,"width":5,"height":5,"background":"#0f0"}}]}]"##,
+        );
+        let r = rects(&nodes);
+        let at = |c: &str| r.iter().find(|x| x.0 == c).map(|x| (x.1, x.2)).unwrap();
+        assert_eq!(at("#0000ffff"), (10.0 + 300.0 - 30.0, 140.0));
+        assert_eq!(at("#ff0000ff"), (10.0 + 20.0 + 5.0, 100.0));
+        // Fixed in a transformed box: placed in it.
+        assert_eq!(at("#00ff00ff"), (50.0, 160.0));
+    }
+
+    #[test]
+    fn stacking_contexts() {
+        // Green has z-index 2 inside a box that isn't a stacking context:
+        // it goes over red (z-index 1) in the box after.
+        let nodes = lowered(
+            r##"[{"t":"div","s":{"position":"absolute","inset":0},
+                 "c":[{"t":"div","s":{"position":"absolute","zIndex":2,"width":10,"height":10,"background":"#0f0"}}]},
+                {"t":"div","s":{"position":"absolute","inset":0},
+                 "c":[{"t":"div","s":{"position":"absolute","zIndex":1,"width":10,"height":10,"background":"#f00"}},
+                      {"t":"div","s":{"position":"relative","zIndex":-1,"width":10,"height":10,"background":"#00f"}}]},
+                {"t":"div","s":{"width":10,"height":10,"background":"#fff"}}]"##,
+        );
+        let order: Vec<String> = rects(&nodes).into_iter().map(|r| r.0).collect();
+        assert_eq!(order, ["#0000ffff", "#ffffffff", "#ff0000ff", "#00ff00ff"]);
+    }
+
+    #[test]
+    fn clips_apply_from_the_containing_block_up() {
+        let nodes = lowered(
+            r##"[{"t":"div","s":{"position":"relative"},
+                 "c":[{"t":"div","s":{"overflow":"hidden","width":10,"height":10},
+                       "c":[{"t":"div","s":{"position":"absolute","width":50,"height":50,"background":"#f00"}}]}]}]"##,
+        );
+        fn clipped(nodes: &[Node], inside: bool) -> Option<bool> {
+            nodes.iter().find_map(|n| match n {
+                Node::Group(g) => clipped(&g.children, inside || g.clip.is_some()),
+                Node::Rect { .. } => Some(inside),
+                _ => None,
+            })
+        }
+        assert_eq!(clipped(&nodes, false), Some(false));
     }
 
     #[test]

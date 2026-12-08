@@ -128,6 +128,7 @@ until explained:
 | Chart | bench/data | 80 | 2.19 |
 | Families | bench/data | 0 | 1.31 |
 | Compositing | bench/remotion | 30 | 2.45 |
+| Positioning | bench/remotion | 30 | 1.39 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -170,10 +171,21 @@ are noise: look at `uptime` first.
   puts it on the background: `multiply` over nothing keeps its color.
   `Painter::draw` wraps the frame in a layer when something at the top
   level blends (`display::blends`).
-- **Every Vello layer isolates, clip layers too.** An element with
-  `mix-blend-mode` inside an `overflow: hidden` box that isn't a stacking
-  context blends only with what that box holds; Chromium blends it with
-  everything under the box. Where the box has a background, the two agree.
+- **Every Vello layer isolates, clip layers too**, but CSS's `overflow`
+  clip doesn't: something blending inside it blends with what is under
+  the clipping box. `emit` holds such clips back (`Painter::held`): what
+  doesn't blend is drawn in clip layers a run at a time, and a blending
+  group cuts its own layer to the held clips (DestIn) before it is put
+  down.
+- **Taffy lays out an absolutely positioned box in its parent.** The
+  builder moves its node to its containing block (`Builder::cbs`), leaves a
+  zero-size stand-in in the parent for axes with no inset (the static
+  position), and `places` works out where the box is from its parent.
+- **Positioned boxes are painted by their stacking context**, not their
+  parent: `Lowering::item` hands them up (`paint::Layered`) through boxes
+  that aren't stacking contexts, which only move them, and clip them only
+  from their containing block up; `stack` puts a context's boxes in paint
+  order (negative z-index, flow, the rest by z-index and document order).
 - **Chromium draws a transition hint as nine stops on its curve** with
   straight lines between (`paint::hinted`); the exact curve was up to 7/255
   off.
@@ -185,8 +197,10 @@ are noise: look at `uptime` first.
 
 - `<canvas>` 2D (including `measureText`, which some layout code uses).
 - Chromium's 13px default size for `font-family: monospace` alone.
-- 3D transforms, `position: absolute` against an ancestor further up than
-  the parent (see README "Not yet").
+- 3D transforms, floats (see README "Not yet").
+- In a stacking context, the flow is painted box by box (background, then
+  its text); Chromium paints all block backgrounds first, then all text.
+  They differ only where a later block overlaps earlier text.
 - Preview: frames are shown without the `finish` grade; a render started
   from the page reports time, not progress.
 - Effect layers of a kind aren't batched into one dispatch; each Vello

@@ -81,6 +81,11 @@ pub struct Painter {
     /// Videos being drawn, by file: readers (one for each place the file
     /// plays at once), each with its last frame as a brush.
     videos: HashMap<String, Vec<(crate::media::VideoReader, Option<(usize, ImageBrush)>)>>,
+    /// Clips held back while `emit` draws inside them: something under
+    /// them blends with what is outside, which a clip layer would hide
+    /// from it (Vello's layers all draw on their own). Each is a shape,
+    /// its fill rule and where it is.
+    held: Vec<(BezPath, Fill, Affine)>,
 }
 
 fn texture(gpu: &Gpu, label: &str, w: u32, h: u32, usage: wgpu::TextureUsages) -> wgpu::Texture {
@@ -177,6 +182,7 @@ impl Painter {
             scenes: Vec::new(),
             images: HashMap::new(),
             videos: HashMap::new(),
+            held: Vec::new(),
         })
     }
 
@@ -359,7 +365,26 @@ impl Painter {
     /// `transform` places them in the frame.
     #[allow(clippy::too_many_arguments)]
     fn emit(&mut self, scenes: &mut Vec<Scene>, at: usize, nodes: &[Node], transform: Affine, base: Affine, layers: &[Layer], next: &mut usize, tier: usize) -> Result<(), String> {
-        for node in nodes {
+        let mut rest = nodes;
+        while let Some(node) = rest.first() {
+            if !self.held.is_empty() && !display::blends(std::slice::from_ref(node)) {
+                // Under held clips, what doesn't blend is drawn in clip
+                // layers as usual, a run at a time.
+                let end = rest.iter().position(|n| display::blends(std::slice::from_ref(n))).unwrap_or(rest.len());
+                let held = std::mem::take(&mut self.held);
+                for (shape, fill, at_) in &held {
+                    scenes[at].push_clip_layer(*fill, *at_, shape);
+                }
+                let drawn = self.emit(scenes, at, &rest[..end], transform, base, layers, next, tier);
+                for _ in &held {
+                    scenes[at].pop_layer();
+                }
+                self.held = held;
+                drawn?;
+                rest = &rest[end..];
+                continue;
+            }
+            rest = &rest[1..];
             let Node::Group(g) = node else {
                 self.shape(&mut scenes[at], node, base * transform)?;
                 continue;
@@ -378,11 +403,20 @@ impl Painter {
                 *next += count_layers(&g.children);
                 continue;
             }
+            // A clip with something blending under it is held back.
+            let hold = g.clip.is_some() && !g.isolates() && display::blends(&g.children);
             if let Some(c) = &g.clip {
                 let reach = area.map(|a| t.inverse().transform_rect_bbox(a));
                 let (shape, fill) = clip_shape(c, reach);
-                scenes[at].push_clip_layer(fill, base * t, &shape);
+                if hold {
+                    self.held.push((shape, fill, base * t));
+                } else {
+                    scenes[at].push_clip_layer(fill, base * t, &shape);
+                }
             }
+            // A blending group under held clips draws its inside without
+            // them, and cuts its layer to them before it is put down.
+            let held = if blend.is_some() { std::mem::take(&mut self.held) } else { Vec::new() };
             if g.effects.is_empty() {
                 if let Some(area) = area.filter(|_| layered) {
                     let area = area.inflate(1.0, 1.0);
@@ -398,6 +432,7 @@ impl Painter {
                         self.emit(scenes, at, mask, t, base, layers, next, tier)?;
                         scenes[at].pop_layer();
                     }
+                    cut(&mut scenes[at], &held, base, &area);
                     scenes[at].pop_layer();
                 } else {
                     self.emit(scenes, at, &g.children, t, base, layers, next, tier)?;
@@ -411,7 +446,12 @@ impl Painter {
                     // The children, moved so the layer's area starts at its
                     // cell, and made smaller when the layer is drawn smaller.
                     let into_cell = Affine::translate((cx, cy)) * Affine::scale(1.0 / s) * Affine::translate((-area.x0, -area.y0));
-                    self.emit(scenes, at + 1, &g.children, t, into_cell, layers, next, tier)?;
+                    // The cell is drawn on its own: clips held for the frame
+                    // don't reach into it.
+                    let outside = std::mem::take(&mut self.held);
+                    let drawn = self.emit(scenes, at + 1, &g.children, t, into_cell, layers, next, tier);
+                    self.held = outside;
+                    drawn?;
                     let scene = &mut scenes[at];
                     let own = faded || blend.is_some();
                     if own {
@@ -421,6 +461,7 @@ impl Painter {
                     let from_cell = Affine::translate((area.x0, area.y0)) * Affine::scale(s) * Affine::translate((-cx, -cy));
                     scene.fill(Fill::NonZero, base, &image, Some(from_cell), &area);
                     if own {
+                        cut(scene, &held, base, &area);
                         scene.pop_layer();
                     }
                 } else {
@@ -428,7 +469,12 @@ impl Painter {
                     *next += count_layers(&g.children);
                 }
             }
-            if g.clip.is_some() {
+            if blend.is_some() {
+                self.held = held;
+            }
+            if hold {
+                self.held.pop();
+            } else if g.clip.is_some() {
                 scenes[at].pop_layer();
             }
         }
@@ -546,6 +592,15 @@ fn stroke_of(style: &Style) -> Stroke {
         s = s.with_dashes(style.dash_offset, dash.iter().copied());
     }
     s
+}
+
+/// Cuts the layer being drawn, over `area`, to the inside of each clip.
+fn cut(scene: &mut Scene, clips: &[(BezPath, Fill, Affine)], base: Affine, area: &Rect) {
+    for (shape, fill, at) in clips {
+        scene.push_layer(Fill::NonZero, Compose::DestIn, 1.0, base, area);
+        scene.fill(*fill, *at, Color::BLACK, None, shape);
+        scene.pop_layer();
+    }
 }
 
 /// A group's `blend` as Vello's.

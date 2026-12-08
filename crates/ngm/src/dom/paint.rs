@@ -214,9 +214,11 @@ pub fn layout_style(c: &Computed, u: &Units, calcs: &Calcs) -> Style {
 
 // ---------------------------------------------------------------- order
 
-/// Children in the order they are painted: negative z-index first, then
+/// Children about in the order they are painted, for where only their
+/// text matters (`background-clip: text`): negative z-index first, then
 /// what is in the flow, then positioned (and otherwise layered) boxes,
-/// then positive z-index; document order within each.
+/// then positive z-index; document order within each. Painting itself
+/// orders boxes by stacking context (`stack`).
 pub fn stacking(items: &[Item], list: &[usize]) -> Vec<usize> {
     let mut out = list.to_vec();
     out.sort_by_key(|&i| {
@@ -236,9 +238,18 @@ pub fn stacking(items: &[Item], list: &[usize]) -> Vec<usize> {
     out
 }
 
-/// Whether the element is a stacking context of its own, besides being
-/// positioned with a z-index: what blends inside it blends only with what
-/// is inside it, and it is painted with the positioned boxes.
+/// Whether the element is the containing block of fixed boxes inside it
+/// (and so of absolutely positioned ones too): transformed or filtered.
+pub fn contains_fixed(s: &Computed) -> bool {
+    ["transform", "translate", "rotate", "scale", "perspective", "filter", "backdropFilter"].iter().any(|k| s.get(k).is_some_and(|v| v != "none"))
+        || s.get("willChange").is_some_and(|v| css::split(v, ',').iter().any(|w| matches!(*w, "transform" | "perspective" | "filter")))
+        || s.get("contain").is_some_and(|v| css::split(v, ' ').iter().any(|w| matches!(*w, "paint" | "layout" | "strict" | "content")))
+}
+
+/// Whether the element is a stacking context of its own (a flex or grid
+/// item with a z-index is one too, which only its parent knows): it paints
+/// the positioned boxes inside it, and what blends inside it blends only
+/// with what is inside it.
 fn stacking_context(s: &Computed) -> bool {
     (s.positioned && s.z_index.is_some())
         || matches!(s.get("position"), Some("fixed" | "sticky"))
@@ -965,13 +976,80 @@ pub struct Lowering<'a, 'd> {
     pub viewport: (f32, f32),
     pub text: &'a mut crate::text::Text,
     pub decos: &'a [std::rc::Rc<Computed>],
+    /// Where boxes laid out further up than their parent are, from it.
+    pub places: &'a [Option<(f32, f32)>],
+}
+
+/// A box painted in the stacking context it belongs to rather than inside
+/// its parent: positioned, or a stacking context itself. Handed up, it is
+/// placed in the coordinates of the box it was handed to.
+pub struct Layered {
+    /// Paint order: below the flow (negative z-index), with it, or above
+    /// (positive), then z-index, then document order.
+    order: (u8, i32, usize),
+    node: Node,
+    /// Whether the clips of the boxes it is handed through apply: those
+    /// from its containing block up.
+    clipped: bool,
+    /// Its containing block, when that is further up than its parent.
+    cb: Option<usize>,
+}
+
+/// The boxes of a stacking context in paint order: those below the flow,
+/// the flow, the rest. Those the context's overflow clips go in `clip`.
+fn stack(flow: Vec<Node>, mut layered: Vec<Layered>, clip: Option<Clip>) -> Vec<Node> {
+    layered.sort_by_key(|l| l.order);
+    let below = layered.iter().take_while(|l| l.order.0 == 0).count();
+    let mut rest = layered.split_off(below);
+    let mut parts: Vec<(Node, bool)> = layered.into_iter().map(|l| (l.node, l.clipped)).collect();
+    parts.extend(flow.into_iter().map(|n| (n, true)));
+    parts.extend(rest.drain(..).map(|l| (l.node, l.clipped)));
+    let Some(clip) = clip else { return parts.into_iter().map(|p| p.0).collect() };
+    let mut out = Vec::new();
+    let mut run = Vec::new();
+    for (node, clipped) in parts {
+        if clipped {
+            run.push(node);
+            continue;
+        }
+        if !run.is_empty() {
+            let mut g = group(std::mem::take(&mut run));
+            g.clip = Some(clip.clone());
+            out.push(Node::Group(g));
+        }
+        out.push(node);
+    }
+    if !run.is_empty() {
+        let mut g = group(run);
+        g.clip = Some(clip);
+        out.push(Node::Group(g));
+    }
+    out
 }
 
 impl Lowering<'_, '_> {
-    pub fn item(&mut self, i: usize, out: &mut Vec<Node>) -> Result<(), String> {
+    /// The page's boxes, painted as the stacking context at the root.
+    pub fn page(&mut self, top: &[usize]) -> Result<Vec<Node>, String> {
+        let (mut flow, mut layered) = (Vec::new(), Vec::new());
+        for &i in top {
+            self.item(i, &mut flow, &mut layered, false)?;
+        }
+        Ok(stack(flow, layered, None))
+    }
+
+    /// Where box `i` is from its parent.
+    fn location(&self, i: usize, l: &taffy::Layout) -> (f64, f64) {
+        let (x, y) = self.places[i].unwrap_or((l.location.x, l.location.y));
+        (x as f64, y as f64)
+    }
+
+    /// Lowers box `i` (and what it holds) into `out` if it is painted in
+    /// the flow of its parent, or into `up` if it is painted in a stacking
+    /// context further up. `in_grid`: its parent is a flex or grid box.
+    pub fn item(&mut self, i: usize, out: &mut Vec<Node>, up: &mut Vec<Layered>, in_grid: bool) -> Result<(), String> {
         let item = &self.items[i];
         let l = *self.taffy.layout(item.node).map_err(|e| e.to_string())?;
-        let (x, y, w, h) = (l.location.x as f64, l.location.y as f64, l.size.width as f64, l.size.height as f64);
+        let ((x, y), w, h) = (self.location(i, &l), l.size.width as f64, l.size.height as f64);
         if let Kind::Text(node, decos) = &item.kind {
             let b = KRect::new(x, y, x + w, y + h);
             if !decos.is_empty() && item.style.visible {
@@ -1055,16 +1133,38 @@ impl Lowering<'_, '_> {
             }
             _ => {}
         }
-        for c in stacking(self.items, &item.children) {
-            self.item(c, &mut content)?;
+        // What it holds: boxes in its flow stay in it; positioned ones and
+        // stacking contexts are painted by the stacking context they are
+        // in, this one if it is one.
+        let sc = stacking_context(&s) || (in_grid && s.z_index.is_some());
+        let grid = matches!(s.display, Show::Flex | Show::Grid);
+        let mut layered = Vec::new();
+        for &c in &item.children {
+            self.item(c, &mut content, &mut layered, grid)?;
+        }
+        for l in &mut layered {
+            // Clips apply from a box's containing block up.
+            if l.cb == Some(i) {
+                l.clipped = true;
+            }
         }
         let clips = !matches!(s.get("overflowX"), None | Some("visible")) || !matches!(s.get("overflowY"), None | Some("visible")) || matches!(item.kind, Kind::Svg(_));
-        if clips && !content.is_empty() {
-            let mut g = group(content);
-            g.clip = Some(clip(padding_box, &r_padding, false));
-            children.push(Node::Group(g));
+        let own_clip = clips.then(|| clip(padding_box, &r_padding, false));
+        if sc {
+            children.extend(stack(content, layered, own_clip));
         } else {
-            children.extend(content);
+            children.extend(stack(content, Vec::new(), own_clip.clone()));
+            // Not a stacking context: nothing changes its coordinates but
+            // where it is, so what it hands up only moves.
+            for mut l in layered {
+                let mut g = group(vec![l.node]);
+                g.matrix = Some(Affine::translate((x, y)).as_coeffs());
+                if l.clipped {
+                    g.clip = own_clip.clone();
+                }
+                l.node = Node::Group(g);
+                up.push(l);
+            }
         }
         if children.is_empty() {
             return Ok(());
@@ -1075,7 +1175,7 @@ impl Lowering<'_, '_> {
         g.opacity = s.opacity as f64;
         g.effects = filters(&s, &u);
         g.blend = s.get("mixBlendMode").filter(|v| *v != "normal").map(str::to_string);
-        g.isolate = stacking_context(&s) && crate::display::blends(&g.children);
+        g.isolate = sc && crate::display::blends(&g.children);
         if let Some((mask, luminance)) = self.mask(&s, &u, bx, padding_box, content_box)? {
             if !g.effects.is_empty() {
                 // The mask goes on the filtered picture, so the filters
@@ -1087,7 +1187,17 @@ impl Lowering<'_, '_> {
             g.mask = Some(mask);
             g.luminance = luminance;
         }
-        out.push(Node::Group(g));
+        if sc || s.positioned {
+            let order = match s.z_index.filter(|_| sc) {
+                Some(z) if z < 0 => (0, z, i),
+                Some(z) if z > 0 => (2, z, i),
+                _ => (1, 0, i),
+            };
+            let cb = self.items[i].cb.flatten();
+            up.push(Layered { order, node: Node::Group(g), clipped: self.items[i].cb.is_none(), cb });
+        } else {
+            out.push(Node::Group(g));
+        }
         Ok(())
     }
 
@@ -1162,7 +1272,7 @@ impl Lowering<'_, '_> {
     fn text_only(&mut self, i: usize, out: &mut Vec<Node>) -> Result<(), String> {
         let item = &self.items[i];
         let l = *self.taffy.layout(item.node).map_err(|e| e.to_string())?;
-        let (x, y, w, h) = (l.location.x as f64, l.location.y as f64, l.size.width as f64, l.size.height as f64);
+        let ((x, y), w, h) = (self.location(i, &l), l.size.width as f64, l.size.height as f64);
         if let Kind::Text(node, _) = &item.kind {
             let mut solid = node.clone();
             for s in &mut solid.spans {
