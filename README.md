@@ -139,9 +139,12 @@ An entry imports its own files by relative path, and these modules:
 
 | | |
 |---|---|
-| `"ngm"`, `"remotion"` | `useCurrentFrame`, `useVideoConfig`, `interpolate`, `interpolateColors`, `spring`, `measureSpring`, `Easing`, `random`, `AbsoluteFill`, `Sequence`, `Series`, `Loop`, `Freeze`, `Img`, `Video`, `OffthreadVideo`, `Audio`, `staticFile` (files in `public/`), `registerRoot`, `Composition` (with `calculateMetadata` and `lazyComponent`), `Still`, `Folder`, `getInputProps`, `delayRender`, `continueRender`, `cancelRender` |
+| `"ngm"`, `"remotion"` | `useCurrentFrame`, `useVideoConfig`, `interpolate`, `interpolateColors`, `spring`, `measureSpring`, `Easing`, `random`, `AbsoluteFill`, `Sequence`, `Series`, `Loop`, `Freeze`, `Img`, `Video`, `OffthreadVideo`, `Audio`, `staticFile` (files in `public/`), `registerRoot`, `Composition` (with `calculateMetadata` and `lazyComponent`), `Still`, `Folder`, `getInputProps`, `delayRender`, `continueRender`, `cancelRender`, `VERSION` (of the `remotion` installed) |
 | `"react"` | React 19, as the runtime embeds it |
 | `"ngm/draw"` | the drawing API (below) |
+
+A name imported from `"remotion"` that isn't in that list stops the render
+with the file and line that imports it.
 
 Data works as on a page. `fetch()` reads the project's files (`staticFile()`
 names) and URLs (each GET is made once per render); `calculateMetadata()` can

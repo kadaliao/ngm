@@ -282,16 +282,34 @@ impl Script {
         } else {
             let source = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
             if in_node_modules(path) && matches!(ext.as_str(), "js" | "mjs" | "cjs") {
-                // Packages ship plain JavaScript already.
+                // Packages ship plain JavaScript already; those that use
+                // Remotion's API have their imports of it checked.
+                if source.contains("remotion\"") || source.contains("remotion'") {
+                    let allocator = Allocator::default();
+                    let source_type = SourceType::from_path(path).unwrap_or_default().with_jsx(true);
+                    let parsed = Parser::new(&allocator, &source, source_type).parse();
+                    check_remotion_imports(path, &source, &parsed.program, self.remotion_version().as_deref())?;
+                }
                 source
             } else {
-                let (js, map) = compile(path, &source)?;
+                let (js, map) = compile(path, &source, self.remotion_version().as_deref())?;
                 self.maps.lock().unwrap().insert(path.to_path_buf(), Arc::new(map));
                 js
             }
         };
         self.compiled.lock().unwrap().insert(path.to_path_buf(), js.clone());
         Ok(js)
+    }
+
+    /// The version of remotion the project has installed (else the one
+    /// its package.json asks for): Remotion's `VERSION`.
+    fn remotion_version(&self) -> Option<String> {
+        npm::version(&self.project, "remotion").or_else(|| {
+            let pkg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(self.project.join("package.json")).ok()?).ok()?;
+            let v = ["dependencies", "devDependencies"].iter().find_map(|k| pkg.get(*k)?.get("remotion")?.as_str())?;
+            let v = v.trim_start_matches(|c: char| !c.is_ascii_digit());
+            (!v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')).then(|| v.to_string())
+        })
     }
 
     /// Where a place in a compiled file (1-based line and column, as
@@ -352,7 +370,9 @@ impl Script {
             .filter(|(i, l)| l.trim() != "in the component tree:" || lines.get(i + 1).is_some_and(|n| n.starts_with("    ")))
             .map(|(_, l)| *l)
             .collect();
-        let mut out = kept.join("\n").trim_end().to_string();
+        // Other places in the project, from it too.
+        let project = format!("{}/", self.project.display());
+        let mut out = kept.join("\n").trim_end().replace(&project, "");
         if let Some((path, l, c)) = first {
             if let Ok(text) = std::fs::read_to_string(&path) {
                 let lines: Vec<&str> = text.lines().collect();
@@ -374,7 +394,62 @@ impl Script {
 
 /// TypeScript and JSX to plain JavaScript (nothing else is lowered), and
 /// where each piece came from.
-fn compile(path: &Path, source: &str) -> Result<(String, Vec<[u32; 4]>), String> {
+/// What a file imports from "remotion" (or "ngm") by name, values only
+/// (imports used only as types are gone after the transform), with where.
+fn remotion_imports(program: &oxc::ast::ast::Program) -> Vec<(String, u32)> {
+    use oxc::ast::ast::{ImportDeclarationSpecifier, Statement};
+    let from_remotion = |s: oxc::str::JSStr| s == "remotion" || s == "ngm";
+    let mut out = Vec::new();
+    for stmt in &program.body {
+        match stmt {
+            Statement::ImportDeclaration(d) if from_remotion(d.source.value) && !d.import_kind.is_type() => {
+                for s in d.specifiers.iter().flatten() {
+                    match s {
+                        ImportDeclarationSpecifier::ImportSpecifier(s) if !s.import_kind.is_type() => out.push((s.imported.name().to_string(), s.span.start)),
+                        ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => out.push(("default".to_string(), s.span.start)),
+                        _ => {}
+                    }
+                }
+            }
+            Statement::ExportFromDeclaration(d) if from_remotion(d.source.value) && !d.export_kind.is_type() => {
+                for s in &d.specifiers {
+                    if !s.export_kind.is_type() {
+                        out.push((s.local.name().to_string(), s.span.start));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Each name a file imports from "remotion" that ngm's version doesn't
+/// have, said where it is imported (QuickJS would say only which).
+fn check_remotion_imports(path: &Path, source: &str, program: &oxc::ast::ast::Program, version: Option<&str>) -> Result<(), String> {
+    for (name, at) in remotion_imports(program) {
+        if API.contains(&name.as_str()) || (name == "VERSION" && version.is_some()) {
+            continue;
+        }
+        let before = &source[..(at as usize).min(source.len())];
+        let line = before.matches('\n').count() + 1;
+        let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+        let why = if name == "VERSION" {
+            "it is the version of remotion the project has installed, and it has none (nor one in package.json)".to_string()
+        } else if name == "default" {
+            "\"remotion\" has no default export; import names from it".to_string()
+        } else {
+            format!(
+                "ngm runs its own version of Remotion's API, written from its docs, and that isn't in it yet. It has: {}",
+                API.join(", ")
+            )
+        };
+        return Err(format!("{}:{line}:{col}: {name} from \"remotion\": {why}", path.display()));
+    }
+    Ok(())
+}
+
+fn compile(path: &Path, source: &str, version: Option<&str>) -> Result<(String, Vec<[u32; 4]>), String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     if !matches!(ext, "ts" | "mts" | "tsx" | "jsx" | "js" | "mjs") {
         return Err(format!("{}: can't import a .{ext} file (yet)", path.display()));
@@ -391,6 +466,7 @@ fn compile(path: &Path, source: &str) -> Result<(String, Vec<[u32; 4]>), String>
     if let Some(e) = transformed.diagnostics.errors().next() {
         return Err(format!("{}: {}", path.display(), e.clone().with_source_code(source.to_string())));
     }
+    check_remotion_imports(path, source, &program, version)?;
     let options = CodegenOptions { source_map_path: Some(path.to_path_buf()), ..CodegenOptions::default() };
     let out = Codegen::new().with_options(options).build(&program);
     let mut map: Vec<[u32; 4]> = out.map.map(|m| m.get_tokens().map(|t| [t.get_dst_line(), t.get_dst_col(), t.get_src_line(), t.get_src_col()]).collect()).unwrap_or_default();
@@ -402,15 +478,34 @@ struct Modules {
     script: Script,
 }
 
+thread_local! {
+    /// The last import that failed, whole: QuickJS cuts the messages it
+    /// throws at a couple of hundred bytes.
+    static IMPORT_ERROR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+fn import_error(message: String) -> String {
+    IMPORT_ERROR.with(|e| *e.borrow_mut() = Some(message.clone()));
+    message
+}
+
 impl Resolver for Modules {
     fn resolve<'js>(&mut self, _ctx: &Ctx<'js>, base: &str, name: &str, _attributes: Option<ImportAttributes<'js>>) -> rquickjs::Result<String> {
-        resolve_name(base, name, npm::Kind::Import).map_err(|e| rquickjs::Error::new_resolving_message(base, name, e))
+        resolve_name(base, name, npm::Kind::Import).map_err(|e| {
+            import_error(format!("{base}: import {name:?}: {e}"));
+            rquickjs::Error::new_resolving_message(base, name, e)
+        })
     }
 }
 
 impl Loader for Modules {
     fn load<'js>(&mut self, ctx: &Ctx<'js>, name: &str, _attributes: Option<ImportAttributes<'js>>) -> rquickjs::Result<Module<'js, Declared>> {
         let source = match builtin(name) {
+            // Remotion's VERSION, where the project has one.
+            Some(s) if name == "ngm" => match self.script.remotion_version() {
+                Some(v) => format!("{s}\nexport const VERSION = {};", serde_json::to_string(&v).unwrap()),
+                None => s,
+            },
             Some(s) => s,
             None => {
                 let path = Path::new(name);
@@ -418,7 +513,7 @@ impl Loader for Modules {
                 if matches!(ext, "js" | "cjs") && self.script.is_commonjs(path) {
                     commonjs_wrapper(ctx, name)?
                 } else {
-                    self.script.source(path).map_err(|e| rquickjs::Error::new_loading_message(name, e))?
+                    self.script.source(path).map_err(|e| rquickjs::Error::new_loading_message(name, import_error(e)))?
                 }
             }
         };
@@ -473,7 +568,7 @@ fn commonjs_source(script: &Script, path: &str) -> Result<String, String> {
         if !script.is_commonjs(p) {
             return Err(format!("{path} is an ES module, which require() can't load; import it instead"));
         }
-        if in_node_modules(p) { text } else { compile(p, &text)?.0 }
+        if in_node_modules(p) { text } else { compile(p, &text, script.remotion_version().as_deref())?.0 }
     };
     Ok(format!("(function (exports, require, module, __filename, __dirname) {{\n{body}\n}})"))
 }
@@ -587,8 +682,14 @@ pub struct Instance {
 }
 
 fn js_error(ctx: &rquickjs::Ctx, e: rquickjs::Error) -> String {
-    let caught = Err::<(), _>(e).catch(ctx).unwrap_err();
-    caught.to_string()
+    let caught = Err::<(), _>(e).catch(ctx).unwrap_err().to_string();
+    // An import that failed: its message whole.
+    if caught.contains("Error loading module") || caught.contains("Error resolving module") {
+        if let Some(whole) = IMPORT_ERROR.with(|e| e.borrow_mut().take()) {
+            return format!("Error: {whole}");
+        }
+    }
+    caught
 }
 
 impl Instance {
@@ -1139,5 +1240,35 @@ mod tests {
         write(&dir, "src/missing.tsx", r#"import { x } from "@/nowhere"; export const y = x;"#);
         let e = find_name(&dir.join("src/missing.tsx").to_string_lossy(), "@/nowhere", npm::Kind::Import).unwrap_err();
         assert!(e.contains("alias") && e.contains("nowhere"), "{e}");
+    }
+
+    #[test]
+    fn names_remotion_lacks_are_errors_where_imported() {
+        let dir = temp("remotion-names");
+        write(&dir, "package.json", r#"{ "dependencies": { "remotion": "^4.0.200" } }"#);
+        // VERSION is the version asked for; types are left alone.
+        let path = write(
+            &dir,
+            "index.tsx",
+            r##"import { Composition, registerRoot, VERSION, type CalculateMetadataFunction } from "remotion";
+            import type { VideoConfig } from "remotion";
+            const Video = () => <div>{VERSION}</div>;
+            registerRoot(() => <Composition id="V" component={Video} width={320} height={180} fps={30} durationInFrames={1} />);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(None, None).unwrap();
+        let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
+        assert!(serde_json::to_string(&dom).unwrap().contains("4.0.200"));
+        // A name ngm's "remotion" lacks: where it is imported, whole.
+        let path = write(
+            &dir,
+            "other.tsx",
+            r##"import { Composition, registerRoot } from "remotion";
+            import { useBufferState } from "remotion";
+            registerRoot(() => { useBufferState(); return null; });"##,
+        );
+        let e = Script::load(&path).map(|_| ()).unwrap_err();
+        assert!(e.contains("other.tsx:2:22: useBufferState from \"remotion\"") && e.ends_with("useVideoConfig"), "{e}");
     }
 }
