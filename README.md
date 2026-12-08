@@ -235,8 +235,11 @@ in perspective and in `preserve-3d` (about 0.8/255);
 0.3/255); [`Generated.tsx`](bench/remotion/src/Generated.tsx) for
 `::before` and `::after` (about 0.3/255);
 [`Leading.tsx`](bench/remotion/src/Leading.tsx) for the height of lines
-whose inline elements have sizes and line heights of their own (about
-0.7/255). A background or mask image ngm can't draw, such as
+whose inline elements have sizes and line heights of their own, raised
+text in raised text too (about 0.8/255);
+[`Stage.tsx`](bench/remotion/src/Stage.tsx) for what a composition's own
+children are laid out in, a column of flex items as big as the video, as
+in Remotion (about 1.0/255). A background or mask image ngm can't draw, such as
 `image-set()` or `cross-fade()`, stops the render with an error saying so;
 so does a `clip-path: url(#…)` (an SVG `<clipPath>`).
 

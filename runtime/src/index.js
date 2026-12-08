@@ -165,7 +165,9 @@ globalThis.__ngm_frame = (i) => {
   root ??= createRoot();
   const config = { id: c.id, width: c.width, height: c.height, fps: c.fps, durationInFrames: frames, defaultProps: c.defaultProps ?? {}, props: c.props };
   const timeline = { frame: i, config };
-  const stage = { position: "relative", width: c.width, height: c.height, overflow: "hidden" };
+  // As Remotion's own: the composition's children are flex items in a
+  // column as big as the video (a root with `flex: 1` fills it).
+  const stage = { position: "relative", width: c.width, height: c.height, overflow: "hidden", display: "flex", flexDirection: "column" };
   root.render(h(TimelineContext.Provider, { value: timeline }, h("div", { style: stage }, h(c.component, c.props))));
   return settled();
 };

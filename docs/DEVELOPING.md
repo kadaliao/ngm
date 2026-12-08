@@ -168,6 +168,7 @@ until explained:
 | Perspective | bench/remotion | 0 | 0.78 |
 | Generated | bench/remotion | 0 | 0.25 |
 | Leading | bench/remotion | 0 | 0.77 |
+| Stage | bench/remotion | 0 | 1.01 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -433,6 +434,12 @@ are noise: look at `uptime` first.
 - **A box's own opacity is its group's**: text takes only the opacity of
   the inline elements it is in (`Piece::alpha`). Text straight in a faded
   box was faded twice.
+- **A composition's children are flex items in a column** as big as
+  the video (`runtime/src/index.js`, the stage), as in Remotion: text
+  straight in it is an item of its own line, a `<div>` with no width is
+  the video's width, a `<span>` too, and `flex: 1` takes the height
+  left. As a plain block, a span was as narrow as its text, text and
+  spans ran together on one line, and `flex: 1` was nothing.
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma
