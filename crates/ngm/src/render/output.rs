@@ -83,16 +83,19 @@ const I420_WGSL: &str = r#"
 @group(0) @binding(2) var<storage, read_write> out: array<u32>;
 
 // One invocation per 8x2 block: four words of Y, one of U, one of V.
+// Rows are `stride` bytes (the width, up to a multiple of 8); past the
+// width, the last column is repeated.
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(src);
-    if (id.x >= dims.x / 8u || id.y >= dims.y / 2u) { return; }
+    let stride = (dims.x + 7u) / 8u * 8u;
+    if (id.x >= stride / 8u || id.y >= dims.y / 2u) { return; }
     let x0 = id.x * 8u;
     let y0 = id.y * 2u;
     var px: array<vec3f, 16>;
     for (var r = 0u; r < 2u; r++) {
         for (var k = 0u; k < 8u; k++) {
-            let p = vec2u(x0 + k, y0 + r);
+            let p = vec2u(min(x0 + k, dims.x - 1u), y0 + r);
             px[r * 8u + k] = finish(textureLoad(src, p, 0).rgb, p);
         }
     }
@@ -100,7 +103,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         for (var w = 0u; w < 2u; w++) {
             let b = r * 8u + w * 4u;
             let word = pack4x8unorm(vec4f(luma(px[b]), luma(px[b + 1u]), luma(px[b + 2u]), luma(px[b + 3u])));
-            out[((y0 + r) * dims.x + x0 + w * 4u) / 4u] = word;
+            out[((y0 + r) * stride + x0 + w * 4u) / 4u] = word;
         }
     }
     var u: vec4f;
@@ -111,9 +114,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         u[k] = uv.x;
         v[k] = uv.y;
     }
-    let luma_words = dims.x * dims.y / 4u;
-    let chroma_words = dims.x * dims.y / 16u;
-    let at = (id.y * (dims.x / 2u) + id.x * 4u) / 4u;
+    let luma_words = stride * dims.y / 4u;
+    let chroma_words = stride * dims.y / 16u;
+    let at = (id.y * (stride / 2u) + id.x * 4u) / 4u;
     out[luma_words + at] = pack4x8unorm(u);
     out[luma_words + chroma_words + at] = pack4x8unorm(v);
 }
@@ -271,8 +274,14 @@ impl Output {
         Output { width, height, finish, look, nv12_bind, y, uv, i420, i420_bind, i420_buffer, rgba, rgba_bind, rgba_buffer }
     }
 
+    /// The bytes of an I420 frame's rows: the width up to a multiple of 8,
+    /// so that its chroma rows are whole words.
+    pub fn i420_stride(width: u32) -> u32 {
+        width.div_ceil(8) * 8
+    }
+
     pub fn i420_bytes(width: u32, height: u32) -> u64 {
-        width as u64 * height as u64 * 3 / 2
+        Self::i420_stride(width) as u64 * height as u64 * 3 / 2
     }
 
     /// Sets the finish for frame `index` (its grain changes 24 times a second).
@@ -318,6 +327,6 @@ impl Output {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("i420"), timestamp_writes: None });
         pass.set_pipeline(&self.i420);
         pass.set_bind_group(0, &self.i420_bind, &[]);
-        pass.dispatch_workgroups((self.width / 8).div_ceil(8), (self.height / 2).div_ceil(8), 1);
+        pass.dispatch_workgroups((Self::i420_stride(self.width) / 8).div_ceil(8), (self.height / 2).div_ceil(8), 1);
     }
 }

@@ -106,11 +106,16 @@ fn run(args: &[String]) -> Result<(), String> {
         print!("{USAGE}");
         return Ok(());
     };
+    // `ngm render --help` and the like: the usage, not an error.
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        print!("{USAGE}");
+        return Ok(());
+    }
     match command.as_str() {
         "render" => render(&parse(&args[1..])?),
         "still" => still(&parse(&args[1..])?),
         "preview" => preview(&parse(&args[1..])?),
-        "-h" | "--help" | "help" => {
+        "help" => {
             print!("{USAGE}");
             Ok(())
         }

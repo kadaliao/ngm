@@ -6,13 +6,13 @@
 typedef struct {
     x264_t *enc;
     x264_picture_t in, out;
-    int width, height;
+    int width, height, stride;
 } shim_t;
 
 // Opens an encoder for I420 frames: CRF rate control, Rec. 709 limited range,
 // keyframes only where the caller forces them, NALs length-prefixed (4 bytes),
 // parameter sets only from shim_headers.
-shim_t *shim_open(int width, int height, int fps, const char *preset, float crf, int threads) {
+shim_t *shim_open(int width, int height, int stride, int fps, const char *preset, float crf, int threads) {
     x264_param_t p;
     if (x264_param_default_preset(&p, preset, NULL) < 0) return NULL;
     p.i_width = width;
@@ -49,6 +49,7 @@ shim_t *shim_open(int width, int height, int fps, const char *preset, float crf,
     s->in.img.i_plane = 3;
     s->width = width;
     s->height = height;
+    s->stride = stride;
     return s;
 }
 
@@ -62,8 +63,8 @@ int shim_headers(shim_t *s, const uint8_t **data) {
     return size;
 }
 
-// Encodes one tightly packed I420 frame (or, with frame NULL, drains a delayed
-// one). Returns the size of the output frame, 0 if none came out, or < 0.
+// Encodes one I420 frame, its luma rows `stride` bytes and its chroma rows
+// half that (or, with frame NULL, drains a delayed one). Returns the size of the output frame, 0 if none came out, or < 0.
 // The output's NALs are contiguous; *data stays valid until the next call.
 int shim_encode(shim_t *s, const uint8_t *frame, int64_t pts, int idr,
                 const uint8_t **data, int64_t *out_pts, int64_t *out_dts, int *keyframe) {
@@ -71,7 +72,7 @@ int shim_encode(shim_t *s, const uint8_t *frame, int64_t pts, int idr,
     int n;
     int size;
     if (frame) {
-        int w = s->width, h = s->height;
+        int w = s->stride, h = s->height;
         s->in.img.plane[0] = (uint8_t *)frame;
         s->in.img.plane[1] = (uint8_t *)frame + w * h;
         s->in.img.plane[2] = (uint8_t *)frame + w * h + (w / 2) * (h / 2);

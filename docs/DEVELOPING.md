@@ -482,6 +482,11 @@ are noise: look at `uptime` first.
   own. Text, clip paths and masks aren't snapped. Drawn as laid out, a
   box at 10.5 had soft edges where Chromium's are hard: Compositing fell
   from 1.36 to 0.84, Chart from 1.13 to 0.82.
+- **Any even size renders** (1080×1920, 1366×768). The x264 path packs
+  I420 rows in 8-pixel blocks of whole words, so its rows are the width
+  up to a multiple of 8 (`Output::i420_stride`, the last column repeated)
+  and x264 is given the stride; VideoToolbox's NV12 surfaces take any even
+  width. An odd size stops the render: H.264's 4:2:0 can't hold it.
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma

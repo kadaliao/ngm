@@ -254,8 +254,14 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
     if cfg!(not(feature = "x264")) && settings.x264 {
         return Err("this build has no x264 (built without the `x264` feature)".into());
     }
-    if meta.width % 16 != 0 || meta.height % 2 != 0 {
-        return Err(format!("the frame size must be a multiple of 16 wide and 2 high, not {}x{}", meta.width, meta.height));
+    if meta.width % 2 != 0 || meta.height % 2 != 0 {
+        return Err(format!(
+            "an H.264 video's width and height must be even, and {}x{} isn't: make the composition {}x{}",
+            meta.width,
+            meta.height,
+            meta.width + meta.width % 2,
+            meta.height + meta.height % 2
+        ));
     }
     let frames = meta.frames;
     if frames == 0 {
@@ -317,7 +323,7 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
     let (free_tx, free_rx) = channel::<usize>();
     #[cfg(feature = "x264")]
     let (x_tx, x_thread) = if settings.x264 {
-        let mut encoder = super::x264::Encoder::new(w, h, fps, &settings.preset, settings.crf, settings.x264_threads)?;
+        let mut encoder = super::x264::Encoder::new(w, h, Output::i420_stride(w), fps, &settings.preset, settings.crf, settings.x264_threads)?;
         let params = encoder.parameter_sets()?;
         let mut collector = Collector::new(placements[X264].clone(), mp4.clone(), Some(params));
         for slot in 0..X264_SLOTS {

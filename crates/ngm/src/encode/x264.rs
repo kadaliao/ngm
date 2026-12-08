@@ -3,7 +3,7 @@
 use std::ffi::{CString, c_char, c_int, c_void};
 
 unsafe extern "C" {
-    fn shim_open(width: c_int, height: c_int, fps: c_int, preset: *const c_char, crf: f32, threads: c_int) -> *mut c_void;
+    fn shim_open(width: c_int, height: c_int, stride: c_int, fps: c_int, preset: *const c_char, crf: f32, threads: c_int) -> *mut c_void;
     fn shim_headers(s: *mut c_void, data: *mut *const u8) -> c_int;
     fn shim_encode(
         s: *mut c_void,
@@ -35,13 +35,15 @@ pub struct Encoder {
 unsafe impl Send for Encoder {}
 
 impl Encoder {
-    pub fn new(width: u32, height: u32, fps: u32, preset: &str, crf: f32, threads: Option<u32>) -> Result<Encoder, String> {
+    /// For I420 frames whose luma rows are `stride` bytes (at least the
+    /// width, even), the chroma rows half that.
+    pub fn new(width: u32, height: u32, stride: u32, fps: u32, preset: &str, crf: f32, threads: Option<u32>) -> Result<Encoder, String> {
         let preset_c = CString::new(preset).map_err(|e| e.to_string())?;
-        let raw = unsafe { shim_open(width as c_int, height as c_int, fps as c_int, preset_c.as_ptr(), crf, threads.unwrap_or(0) as c_int) };
+        let raw = unsafe { shim_open(width as c_int, height as c_int, stride as c_int, fps as c_int, preset_c.as_ptr(), crf, threads.unwrap_or(0) as c_int) };
         if raw.is_null() {
             return Err(format!("x264 refused preset {preset}"));
         }
-        Ok(Encoder { raw, frame_bytes: width as usize * height as usize * 3 / 2 })
+        Ok(Encoder { raw, frame_bytes: stride as usize * height as usize * 3 / 2 })
     }
 
     /// The SPS and PPS, without length prefixes.
