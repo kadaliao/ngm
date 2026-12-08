@@ -1,7 +1,8 @@
 //! The frame's last step on the GPU: the RGBA picture to what an encoder
-//! takes (NV12 planes for VideoToolbox, planar I420 bytes for x264), with
-//! the composition's finish applied to each pixel on the way. A grade over
-//! the whole picture costs no pass of its own this way.
+//! takes (NV12 planes for VideoToolbox, planar I420 bytes for x264), or to
+//! RGBA bytes for a still or the preview, with the composition's finish
+//! applied to each pixel on the way. A grade over the whole picture costs
+//! no pass of its own this way.
 
 use vello::wgpu;
 
@@ -118,6 +119,20 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 }
 "#;
 
+const RGBA_WGSL: &str = r#"
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> look: Look;
+@group(0) @binding(2) var<storage, read_write> out: array<u32>;
+
+// One invocation a pixel, finished, opaque as in a video.
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    let dims = textureDimensions(src);
+    if (id.x >= dims.x || id.y >= dims.y) { return; }
+    out[id.y * dims.x + id.x] = pack4x8unorm(vec4f(finish(textureLoad(src, id.xy, 0).rgb, id.xy), 1.0));
+}
+"#;
+
 /// The conversion passes for one drawer's frame texture.
 pub struct Output {
     width: u32,
@@ -131,6 +146,10 @@ pub struct Output {
     i420_bind: wgpu::BindGroup,
     /// Planar I420 bytes, for copying into a readback buffer.
     pub i420_buffer: wgpu::Buffer,
+    rgba: wgpu::ComputePipeline,
+    rgba_bind: wgpu::BindGroup,
+    /// RGBA bytes, row after row, for copying into a readback buffer.
+    pub rgba_buffer: wgpu::Buffer,
 }
 
 impl Output {
@@ -222,7 +241,34 @@ impl Output {
                 wgpu::BindGroupEntry { binding: 2, resource: i420_buffer.as_entire_binding() },
             ],
         });
-        Output { width, height, finish, look, nv12_bind, y, uv, i420, i420_bind, i420_buffer }
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rgba"),
+            source: wgpu::ShaderSource::Wgsl(format!("{COMMON_WGSL}{RGBA_WGSL}").into()),
+        });
+        let rgba = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("rgba"),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let rgba_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rgba"),
+            size: width as u64 * height as u64 * 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let rgba_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rgba"),
+            layout: &rgba.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(frame) },
+                wgpu::BindGroupEntry { binding: 1, resource: look.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: rgba_buffer.as_entire_binding() },
+            ],
+        });
+        Output { width, height, finish, look, nv12_bind, y, uv, i420, i420_bind, i420_buffer, rgba, rgba_bind, rgba_buffer }
     }
 
     pub fn i420_bytes(width: u32, height: u32) -> u64 {
@@ -258,6 +304,14 @@ impl Output {
             pass.set_bind_group(0, &self.nv12_bind, &[]);
             pass.draw(0..3, 0..1);
         }
+    }
+
+    /// The finished frame as RGBA bytes, into `rgba_buffer`.
+    pub fn rgba(&self, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("rgba"), timestamp_writes: None });
+        pass.set_pipeline(&self.rgba);
+        pass.set_bind_group(0, &self.rgba_bind, &[]);
+        pass.dispatch_workgroups(self.width.div_ceil(8), self.height.div_ceil(8), 1);
     }
 
     pub fn i420(&self, encoder: &mut wgpu::CommandEncoder) {

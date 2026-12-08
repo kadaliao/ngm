@@ -34,7 +34,7 @@ registerRoot(() => <Composition id="Hello" component={Hello} width={1920} height
 
 ```sh
 ngm render hello.tsx -o hello.mp4            # the whole video
-ngm still hello.tsx --time 1.5 -o a.png      # one frame, as the encoder sees it
+ngm still hello.tsx --time 1.5 -o a.png      # one frame, as a PNG
 ngm render src/index.ts Cards -o cards.mp4   # an existing Remotion project's entry and composition
 ngm preview src/index.ts                     # a page to look at it while writing it
 ```
@@ -194,7 +194,7 @@ network; after that the files are kept in `~/Library/Caches/ngm` (or
 `$NGM_CACHE`), and rendering works offline. A font that can't be had
 stops the render with an error, rather than letting the video come out in
 another font.
-[`bench/fonts`](bench/fonts) is the test: about 3.6/255 from Chromium.
+[`bench/fonts`](bench/fonts) is the test: about 2.5/255 from Chromium.
 
 What the layout and drawing understand, from stylesheets and inline
 styles:
@@ -209,19 +209,19 @@ styles:
 
 To check the CSS against Chromium, [`bench/remotion/src/Features.tsx`](bench/remotion/src/Features.tsx)
 has a tile for each feature above; `python3 bench/compare.py Features`
-renders it with both and reports the difference (now 2/255 on average,
+renders it with both and reports the difference (now 0.9/255 on average,
 nearly all of it text anti-aliasing). [`bench/tailwind`](bench/tailwind) is
 a Tailwind 4 project set up as Remotion's template does, with lucide-react,
 clsx and tailwind-merge: `python3 bench/compare.py Showcase --project
-bench/tailwind` (also about 2/255).
+bench/tailwind` (about 1.5/255).
 [`Compositing.tsx`](bench/remotion/src/Compositing.tsx) does the same for
 blend modes, masks and gradients (`python3 bench/compare.py Compositing`,
-about 2.5/255), and [`Positioning.tsx`](bench/remotion/src/Positioning.tsx)
-for containing blocks, z-index and clipping (about 1.4/255);
+about 1.4/255), and [`Positioning.tsx`](bench/remotion/src/Positioning.tsx)
+for containing blocks, z-index and clipping (about 0.4/255);
 [`Borders.tsx`](bench/remotion/src/Borders.tsx) for border and outline
-styles (about 0.8/255);
+styles (about 0.5/255);
 [`Clipping.tsx`](bench/remotion/src/Clipping.tsx) for `clip-path` (about
-1.8/255). A background or mask image ngm can't draw, such as
+0.3/255). A background or mask image ngm can't draw, such as
 `image-set()` or `cross-fade()`, stops the render with an error saying so;
 so does a `clip-path: url(#…)` (an SVG `<clipPath>`).
 
@@ -381,7 +381,7 @@ How it was measured:
 
 The scenes above use ngm's drawing API. ngm also renders the Remotion
 project itself, unchanged (`ngm render bench/remotion/src/index.ts Cards`):
-the frames come out within 2/255 on average of Remotion's own (cards; 4/255
+the frames come out within 1/255 on average of Remotion's own (cards; 2.6/255
 for dense, where text is anti-aliased differently), and the times, medians
 of three runs on the same machine, are:
 

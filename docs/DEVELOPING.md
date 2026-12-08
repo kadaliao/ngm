@@ -146,21 +146,21 @@ until explained:
 
 | Composition | Project | Frame | Mean diff |
 |---|---|---|---|
-| Features | bench/remotion | 60 | 2.06 |
-| Cards | bench/remotion | 30 | 1.35 |
-| Dense | bench/remotion | 30 | 2.97 |
-| Showcase | bench/tailwind (v4) | 60 | 2.44 |
-| Showcase | bench/tailwind3 | 60 | 2.44 |
-| Type | bench/fonts | 60 | 3.62 |
-| Media | bench/media | 60 | 4.78 |
-| Chart | bench/data | 80 | 2.19 |
-| Families | bench/data | 0 | 1.31 |
-| Compositing | bench/remotion | 30 | 2.45 |
-| Positioning | bench/remotion | 30 | 1.39 |
-| Clipping | bench/remotion | 30 | 1.80 |
+| Features | bench/remotion | 60 | 0.91 |
+| Cards | bench/remotion | 30 | 0.96 |
+| Dense | bench/remotion | 30 | 2.56 |
+| Showcase | bench/tailwind (v4) | 60 | 1.51 |
+| Showcase | bench/tailwind3 | 60 | 1.56 |
+| Type | bench/fonts | 60 | 2.45 |
+| Media | bench/media | 60 | 3.86 |
+| Chart | bench/data | 80 | 1.20 |
+| Families | bench/data | 0 | 1.15 |
+| Compositing | bench/remotion | 30 | 1.36 |
+| Positioning | bench/remotion | 30 | 0.35 |
+| Clipping | bench/remotion | 30 | 0.32 |
 | Typography | bench/remotion | 60 | stops: `text-decoration-color` |
-| Transforms | bench/remotion | 60 | 1.38 |
-| Borders | bench/remotion | 0 | 0.83 |
+| Transforms | bench/remotion | 60 | 0.40 |
+| Borders | bench/remotion | 0 | 0.50 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -298,10 +298,12 @@ are noise: look at `uptime` first.
   line from the outer corner through the inner one, carried on to take
   in the inner corner's curve. Border and outline widths are whole
   pixels: under 1 is 1, above it floored.
-- **`ngm still` goes through I420** (4:2:0, limited range) like a video
-  frame, so a 1px colored line next to another color comes out with
-  their chroma averaged; Remotion's still is the screenshot. Compare
-  numbers include that.
+- **A still is the picture, not a video frame.** `ngm still` and the
+  preview read the frame back as RGBA with the finish applied
+  (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma
+  averages a 1px colored line with its neighbor. Remotion's still is the
+  screenshot, so comparing I420 stills cost 1 to 1.5/255 of nothing but
+  that (the numbers above fell by it in December 2026).
 
 ## Not done yet
 
@@ -311,8 +313,7 @@ are noise: look at `uptime` first.
 - In a stacking context, the flow is painted box by box (background, then
   its text); Chromium paints all block backgrounds first, then all text.
   They differ only where a later block overlaps earlier text.
-- Preview: frames are shown without the `finish` grade; a render started
-  from the page reports time, not progress.
+- Preview: a render started from the page reports time, not progress.
 - Effect layers of a kind aren't batched into one dispatch; each Vello
   renderer reserves about 165 MB whatever the scene.
 - Other platforms.

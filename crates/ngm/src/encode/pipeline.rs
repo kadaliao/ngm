@@ -538,56 +538,32 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
     })
 }
 
-/// Frame `index` as the encoder would get it (finish applied), as RGBA
-/// bytes: drawn, converted to I420, read back and converted back.
+/// Frame `index` with the finish applied, as RGBA bytes: the picture
+/// itself, not a video frame's (no chroma shared between pixels).
 pub fn still(script: &Script, meta: &Meta, index: u64) -> Result<Vec<u8>, String> {
-    if meta.width % 16 != 0 || meta.height % 2 != 0 {
-        return Err(format!("the frame size must be a multiple of 16 wide and 2 high, not {}x{}", meta.width, meta.height));
-    }
     let gpu = Gpu::new()?;
     let mut d = Drawer::new(gpu.clone(), script, meta)?;
     d.draw(index, meta.fps)?;
-    let bytes = Output::i420_bytes(meta.width, meta.height);
-    let slot = ring(&gpu.device, 1, bytes);
+    let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("still"),
+        size: d.output.rgba_buffer.size(),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
     let mut enc = gpu.device.create_command_encoder(&Default::default());
-    d.output.i420(&mut enc);
-    enc.copy_buffer_to_buffer(&d.output.i420_buffer, 0, &slot[0], 0, bytes);
+    d.output.rgba(&mut enc);
+    enc.copy_buffer_to_buffer(&d.output.rgba_buffer, 0, &readback, 0, readback.size());
     gpu.wait(gpu.queue.submit([enc.finish()]))?;
-    map(&gpu.device, &slot[0])?;
-    let data = slot[0].slice(..).get_mapped_range().map_err(|e| format!("mapped range: {e}"))?;
-    Ok(i420_to_rgba(&data, meta.width as usize, meta.height as usize))
+    map(&gpu.device, &readback)?;
+    let data = readback.slice(..).get_mapped_range().map_err(|e| format!("mapped range: {e}"))?;
+    Ok(data.to_vec())
 }
 
-/// Rec. 709 limited range back to RGB.
-fn i420_to_rgba(data: &[u8], w: usize, h: usize) -> Vec<u8> {
-    let (y_plane, rest) = data.split_at(w * h);
-    let (u_plane, v_plane) = rest.split_at(w * h / 4);
-    let mut out = vec![0u8; w * h * 4];
-    for j in 0..h {
-        for i in 0..w {
-            let y = (y_plane[j * w + i] as f32 - 16.0) / 219.0;
-            let c = (j / 2) * (w / 2) + i / 2;
-            let cb = (u_plane[c] as f32 - 128.0) / 224.0;
-            let cr = (v_plane[c] as f32 - 128.0) / 224.0;
-            let r = y + 1.5748 * cr;
-            let g = y - 0.1873 * cb - 0.4681 * cr;
-            let b = y + 1.8556 * cb;
-            let px = &mut out[(j * w + i) * 4..][..4];
-            for (k, v) in [r, g, b].into_iter().enumerate() {
-                px[k] = (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            }
-            px[3] = 255;
-        }
-    }
-    out
-}
-
-/// Frames one at a time, in any order, for looking at: the drawing as it
-/// is (without the finish), read back as RGBA.
+/// Frames one at a time, in any order, for looking at: as a still has
+/// them (finish applied), read back as RGBA.
 pub struct Preview {
     drawer: Drawer,
     readback: wgpu::Buffer,
-    stride: u32,
     pub meta: Meta,
 }
 
@@ -595,39 +571,25 @@ impl Preview {
     pub fn new(script: &Script, meta: &Meta) -> Result<Preview, String> {
         let gpu = Gpu::new()?;
         let drawer = Drawer::new(gpu.clone(), script, meta)?;
-        let stride = (meta.width * 4).div_ceil(256) * 256;
         let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("preview"),
-            size: stride as u64 * meta.height as u64,
+            size: drawer.output.rgba_buffer.size(),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        Ok(Preview { drawer, readback, stride, meta: meta.clone() })
+        Ok(Preview { drawer, readback, meta: meta.clone() })
     }
 
     /// Frame `index` as RGBA rows.
     pub fn frame(&mut self, index: u64) -> Result<Vec<u8>, String> {
-        let (w, h) = (self.meta.width, self.meta.height);
         self.drawer.draw(index, self.meta.fps)?;
         let gpu = self.drawer.painter.gpu.clone();
         let mut enc = gpu.device.create_command_encoder(&Default::default());
-        enc.copy_texture_to_buffer(
-            self.drawer.painter.frame.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &self.readback,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(self.stride), rows_per_image: Some(h) },
-            },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        );
+        self.drawer.output.rgba(&mut enc);
+        enc.copy_buffer_to_buffer(&self.drawer.output.rgba_buffer, 0, &self.readback, 0, self.readback.size());
         gpu.wait(gpu.queue.submit([enc.finish()]))?;
         map(&gpu.device, &self.readback)?;
-        let mut out = Vec::with_capacity((w * h * 4) as usize);
-        {
-            let data = self.readback.slice(..).get_mapped_range().map_err(|e| format!("mapped range: {e}"))?;
-            for row in data.chunks(self.stride as usize).take(h as usize) {
-                out.extend_from_slice(&row[..(w * 4) as usize]);
-            }
-        }
+        let out = self.readback.slice(..).get_mapped_range().map_err(|e| format!("mapped range: {e}"))?.to_vec();
         self.readback.unmap();
         Ok(out)
     }
