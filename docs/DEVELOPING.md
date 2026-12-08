@@ -149,33 +149,33 @@ until explained:
 
 | Composition | Project | Frame | Mean diff |
 |---|---|---|---|
-| Features | bench/remotion | 60 | 0.69 |
+| Features | bench/remotion | 60 | 0.65 |
 | Cards | bench/remotion | 30 | 0.94 |
-| Dense | bench/remotion | 30 | 1.44 |
-| Showcase | bench/tailwind (v4) | 60 | 1.43 |
-| Showcase | bench/tailwind3 | 60 | 1.46 |
-| Type | bench/fonts | 60 | 2.45 |
-| Media | bench/media | 60 | 3.83 |
-| Chart | bench/data | 80 | 0.65 |
-| Families | bench/data | 0 | 1.15 |
-| Compositing | bench/remotion | 30 | 0.83 |
-| Positioning | bench/remotion | 30 | 0.35 |
-| Clipping | bench/remotion | 30 | 0.32 |
-| Typography | bench/remotion | 60 | 1.50 |
+| Dense | bench/remotion | 30 | 1.41 |
+| Showcase | bench/tailwind (v4) | 60 | 1.38 |
+| Showcase | bench/tailwind3 | 60 | 1.41 |
+| Type | bench/fonts | 60 | 2.40 |
+| Media | bench/media | 60 | 3.82 |
+| Chart | bench/data | 80 | 0.64 |
+| Families | bench/data | 0 | 1.13 |
+| Compositing | bench/remotion | 30 | 0.77 |
+| Positioning | bench/remotion | 30 | 0.33 |
+| Clipping | bench/remotion | 30 | 0.30 |
+| Typography | bench/remotion | 60 | 1.46 |
 | Transforms | bench/remotion | 60 | 0.33 |
-| Borders | bench/remotion | 0 | 0.50 |
-| Decorations | bench/remotion | 0 | 3.39 |
-| Breaks | bench/remotion | 0 | 2.73 |
+| Borders | bench/remotion | 0 | 0.49 |
+| Decorations | bench/remotion | 0 | 3.38 |
+| Breaks | bench/remotion | 0 | 2.75 |
 | Grids | bench/remotion | 0 | 0.21 |
-| Perspective | bench/remotion | 0 | 0.75 |
+| Perspective | bench/remotion | 0 | 0.73 |
 | Generated | bench/remotion | 0 | 0.25 |
 | Leading | bench/remotion | 0 | 0.75 |
-| Stage | bench/remotion | 0 | 1.01 |
-| Canvas | bench/remotion | 0 | 0.46 |
-| Pictures | bench/remotion | 0 | 0.33 |
-| Vectors | bench/remotion | 30 | 0.48 |
-| Lists | bench/remotion | 0 | 0.40 |
-| Patterns | bench/remotion | 0 | 0.32 |
+| Stage | bench/remotion | 0 | 1.00 |
+| Canvas | bench/remotion | 0 | 0.43 |
+| Pictures | bench/remotion | 0 | 0.32 |
+| Vectors | bench/remotion | 30 | 0.46 |
+| Lists | bench/remotion | 0 | 0.39 |
+| Patterns | bench/remotion | 0 | 0.26 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -631,6 +631,13 @@ are noise: look at `uptime` first.
   source holds unless a group says `linear` (an SVG filter's
   `color-interpolation-filters: linearRGB`). Blurring in linear light
   made Dense's soft cards 1/255 off all over (2.52 to 1.44).
+- **Curves are flattened to 0.05px** (`vendor/vello_shaders`, Vello's
+  0.25px as published). Line segments lie inside a convex curve, so the
+  coarser tolerance left every curved edge, glyphs' too, lighter than
+  its coverage; the finer one took 0.02 to 0.06 off most numbers above
+  (December 2026), at no measurable cost. Chromium's own circles and
+  rounded corners are a little fuller still (Skia covers by distance
+  from pixel centers).
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma

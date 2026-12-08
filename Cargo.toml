@@ -9,9 +9,11 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/kadaliao/ngm"
 
 # Taffy with calc() resolved (see vendor/taffy/src/tree/taffy_tree.rs,
-# resolve_calc_value).
+# resolve_calc_value) and Vello's shaders flattening curves more finely
+# (vendor/README.md).
 [patch.crates-io]
 taffy = { path = "vendor/taffy" }
+vello_shaders = { path = "vendor/vello_shaders" }
 
 [profile.release]
 debug = 1

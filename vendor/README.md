@@ -32,3 +32,18 @@ published on crates.io, with these changes:
   was as narrow as its narrowest word but only one line tall.
 
 Benches, tests and examples are left out.
+
+## vello_shaders 0.12.1
+
+[Vello](https://github.com/linebender/vello)'s shaders (MIT or Apache-2.0,
+see `vello_shaders/LICENSE-MIT` and `LICENSE-APACHE`; the shaders also
+under the Unlicense), as published on crates.io, with one change:
+
+- Curves are flattened to within 0.05px, not 0.25px (`shader/flatten.wgsl`,
+  the two `tol`). The line segments lie inside a convex curve, so a coarse
+  tolerance made every curved edge lighter than its true coverage: an
+  edge pixel of a 10px circle came out 0.87 covered where exactly it is
+  about 0.95, and Chromium's edges are a little fuller than exact.
+  Measured against Chromium: Features 0.69 to 0.65, Typography 1.50 to
+  1.46, Type 2.45 to 2.40, Showcase 1.43 to 1.38 (mostly glyph edges).
+  No difference in render time was measurable.
