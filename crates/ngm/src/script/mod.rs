@@ -428,6 +428,33 @@ fn commonjs_source(script: &Script, path: &str) -> Result<String, String> {
 /// `global`, require()) and of the page (style sheets imported).
 /// Timers, text encoding, base64 and fetch(), as a page has them.
 const WEB: &str = include_str!("web.js");
+/// Intl (numbers, plurals, dates), with its locale tables: a line per
+/// locale, the tag and a tab first (made by intl-data.mjs).
+const INTL: &str = include_str!("intl.js");
+const INTL_DATA: &str = include_str!("intl.data");
+
+/// A locale's line of `INTL_DATA`, or "".
+fn intl_data(key: &str) -> &'static str {
+    INTL_DATA
+        .lines()
+        .find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix('\t')))
+        .unwrap_or("")
+}
+
+/// The computer's time zone, as dates in it are named: TZ, or where
+/// /etc/localtime points ("" if neither says).
+fn time_zone() -> String {
+    if let Ok(tz) = std::env::var("TZ") {
+        let tz = tz.trim_start_matches(':');
+        if !tz.is_empty() && !tz.starts_with('/') {
+            return tz.to_string();
+        }
+    }
+    std::fs::read_link("/etc/localtime")
+        .ok()
+        .and_then(|p| p.to_str().and_then(|s| s.split_once("zoneinfo/").map(|(_, z)| z.to_string())))
+        .unwrap_or_default()
+}
 
 const PRELUDE: &str = r#"
 globalThis.queueMicrotask ??= (f) => Promise.resolve().then(f);
@@ -562,8 +589,13 @@ impl Instance {
             })
             .map_err(|e| e.to_string())?;
             globals.set("__ngm_log", log).map_err(|e| e.to_string())?;
+            let data = Function::new(ctx.clone(), |key: String| intl_data(&key)).map_err(|e| e.to_string())?;
+            globals.set("__ngm_intl_data", data).map_err(|e| e.to_string())?;
+            let zone = Function::new(ctx.clone(), time_zone).map_err(|e| e.to_string())?;
+            globals.set("__ngm_time_zone", zone).map_err(|e| e.to_string())?;
             ctx.eval::<(), _>(PRELUDE).map_err(|e| js_error(&ctx, e))?;
             ctx.eval::<(), _>(WEB).map_err(|e| js_error(&ctx, e))?;
+            ctx.eval::<(), _>(INTL).map_err(|e| js_error(&ctx, e))?;
             // The runtime first, so require() can hand out React.
             Module::evaluate(ctx.clone(), "ngm:boot-entry", "import \"ngm:boot\";")
                 .and_then(|p| p.finish::<()>())
@@ -819,6 +851,44 @@ mod tests {
         let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
         let text = serde_json::to_string(&dom).unwrap();
         assert!(text.contains("0.264 0.845 0.845 0.340 0.702 0.669 23 28"), "{text}");
+    }
+
+    #[test]
+    fn numbers_and_dates_as_chromium_writes_them() {
+        // intl-data.mjs checks intl.js against Chromium case by case; this
+        // checks that a render has it, and that what it lacks stops it.
+        let dir = temp("intl");
+        let path = write(
+            &dir,
+            "I.tsx",
+            r##"import { Composition, registerRoot } from "remotion";
+            const C = () => <div>{[
+              (1871).toLocaleString(),
+              (1234.5).toLocaleString("de-DE", { style: "currency", currency: "EUR" }),
+              new Intl.NumberFormat("en", { notation: "compact" }).format(1234),
+              (0.256).toLocaleString(undefined, { style: "percent" }),
+              new Date(2026, 11, 8, 15, 4, 5).toLocaleString(),
+              new Date(2026, 11, 8).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" }),
+              new Intl.DateTimeFormat("zh-CN", { dateStyle: "full", timeZone: "UTC" }).format(Date.UTC(2026, 11, 8)),
+              new Intl.PluralRules("en", { type: "ordinal" }).select(22),
+            ].join(" | ")}</div>;
+            const Bad = () => <div>{(1).toLocaleString("sw-KE")}</div>;
+            registerRoot(() => <>
+              <Composition id="I" component={C} width={16} height={16} fps={30} durationInFrames={1} />
+              <Composition id="Bad" component={Bad} width={16} height={16} fps={30} durationInFrames={1} />
+            </>);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(Some("I"), None).unwrap();
+        let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
+        let text = serde_json::to_string(&dom).unwrap();
+        let expected = "1,871 | 1.234,50\u{a0}€ | 1.2K | 26% | 12/8/2026, 3:04:05 PM | December 8, 2026 | 2026年12月8日星期二 | two";
+        assert!(text.contains(expected), "{text}");
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(Some("Bad"), None).unwrap();
+        let err = instance.frame(0).err().expect("an unknown locale stops the render");
+        assert!(err.contains("can't format for the locale \"sw-KE\""), "{err}");
     }
 
     #[test]

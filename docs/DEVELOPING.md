@@ -33,6 +33,10 @@ crates/ngm/src/
                      waits on promises/timers/delayRender, natives (__ngm_*)
     web.js           timers (virtual time), TextEncoder/Decoder, atob/btoa,
                      fetch/Headers/Response, console; include_str!'d
+    intl.js          Intl (NumberFormat, DateTimeFormat, PluralRules) and
+                     toLocaleString, from intl.data's locale tables
+    intl-data.mjs    writes intl.data from Remotion's Chromium and checks
+                     intl.js against it (node intl-data.mjs)
     runtime.js       BUILT from runtime/ (committed; do not edit by hand)
     npm.rs           package resolution (exports, browser, module, main),
                      CommonJS detection, path cleaning
@@ -130,7 +134,7 @@ until explained:
 | Compositing | bench/remotion | 30 | 2.45 |
 | Positioning | bench/remotion | 30 | 1.39 |
 | Clipping | bench/remotion | 30 | 1.80 |
-| Typography | bench/remotion | 60 | 5.81 |
+| Typography | bench/remotion | 60 | 5.99 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -214,6 +218,14 @@ are noise: look at `uptime` first.
   spring**: `damping: 200` settles as fast as `damping: 20`. Measured
   from Remotion's render (bars as wide as springs); solving the
   overdamped equation instead made `damping: 200` take seconds.
+- **QuickJS has no `Intl`**, and `toLocaleString()` there gives "1871"
+  where Chromium gives "1,871". `intl.js` formats from tables that
+  `intl-data.mjs` reads out of Remotion's Chromium (over the DevTools
+  protocol) and then checks it against that Chromium, case by case (about
+  337,000; all must match). Node's ICU won't do for either: Chromium 158
+  groups fr-CH numbers with spaces where Node 26 has apostrophes, and puts
+  a plain space before "PM" where Node has U+202F. Run it after changing
+  `intl.js` or the locales.
 - **`clip-path` is a clip with a path** (`display::Clip::path`, SVG path
   data in the box's own coordinates), so the renderer treats it like
   `overflow`: on an element that blends too, it is held and cut inside the

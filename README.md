@@ -145,6 +145,20 @@ render with its label. `console.log` and the rest print to the terminal;
 `TextEncoder`, `TextDecoder`, `atob` and `btoa` are there too.
 [`bench/data`](bench/data) is the test.
 
+Numbers and dates are written as Chromium writes them: `toLocaleString()`
+(on numbers and dates), `toLocaleDateString()`, `toLocaleTimeString()`,
+`Intl.NumberFormat` (decimal, percent and currency; compact, scientific and
+engineering notation; digits, rounding, grouping and signs),
+`Intl.DateTimeFormat` (the fields, `dateStyle`, `timeStyle`, 12- and 24-hour
+clocks, in the computer's time zone, UTC or a fixed offset) and
+`Intl.PluralRules`, in 78 locales: English, German, French, Spanish,
+Italian, Portuguese, Dutch, the Nordic languages, Polish, Czech, Hungarian,
+Romanian, Greek, Russian, Ukrainian, Turkish, Hebrew, Japanese, Chinese,
+Korean, Indonesian, Malay, Vietnamese, Hindi and Arabic (Latin digits), and
+Thai numbers, with their common regions. A locale, option or time zone that
+isn't there stops the render and says so, rather than writing the number
+some other way.
+
 Pictures (PNG, JPEG, WebP, GIF, AVIF) can also be imported as files:
 `import logo from "./logo.png"` gives its path. TypeScript and JSX are
 compiled when a file is loaded ([oxc](https://oxc.rs)).
