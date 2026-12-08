@@ -160,7 +160,6 @@ const NOT_DONE: &[(&str, &[&str], &str)] = &[
     ("textFit", &["none"], ""),
     ("textUnderlinePosition", &["auto"], ""),
     ("transformBox", &["view-box", "border-box"], ""),
-    ("transformStyle", &["flat"], ""),
     ("webkitTransformOriginX", &["50%"], "use transform-origin"),
     ("webkitTransformOriginY", &["50%"], "use transform-origin"),
     ("webkitTransformOriginZ", &["0", "0px"], "use transform-origin"),

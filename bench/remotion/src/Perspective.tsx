@@ -1,6 +1,7 @@
 // A compatibility check like Features: boxes turned in 3D and seen in
 // perspective (the parent's `perspective`, `perspective()` in a
-// transform, `perspective-origin`, flip cards with hidden backs), to
+// transform, `perspective-origin`, flip cards with hidden backs, boxes
+// sharing one 3D space with `transform-style: preserve-3d`), to
 // compare ngm's render with Chromium's (`bench/compare.py Perspective`).
 
 import type { CSSProperties, ReactNode } from "react";
@@ -73,6 +74,44 @@ export const Perspective = () => (
     </Stage>
     <Stage label="perspective with a 2D turn only" style={{ perspective: 300 }}>
       <div style={{ ...card, transform: "rotate(15deg) scale(0.9)" }}>Flat</div>
+    </Stage>
+    <Stage label="preserve-3d flip at 150deg" style={{ perspective: 1000 }}>
+      <div style={{ position: "relative", width: 220, height: 140, transformStyle: "preserve-3d", transform: "rotateY(150deg)" }}>
+        <div style={{ ...card, position: "absolute", inset: 0, backfaceVisibility: "hidden" }}>Front</div>
+        <div style={{ ...card, position: "absolute", inset: 0, background: "#16a34a", backfaceVisibility: "hidden", transform: "rotateY(180deg)" }}>Back</div>
+      </div>
+    </Stage>
+    <Stage label="preserve-3d flip at 40deg" style={{ perspective: 1000 }}>
+      <div style={{ position: "relative", width: 220, height: 140, transformStyle: "preserve-3d", transform: "rotateY(40deg)" }}>
+        <div style={{ ...card, position: "absolute", inset: 0, backfaceVisibility: "hidden" }}>Front</div>
+        <div style={{ ...card, position: "absolute", inset: 0, background: "#16a34a", backfaceVisibility: "hidden", transform: "rotateY(180deg)" }}>Back</div>
+      </div>
+    </Stage>
+    <Stage label="a cube" style={{ perspective: 600 }}>
+      <div style={{ position: "relative", width: 100, height: 100, transformStyle: "preserve-3d", transform: "rotateX(-25deg) rotateY(35deg)" }}>
+        {[["#2563eb", "translateZ(50px)"], ["#16a34a", "rotateY(180deg) translateZ(50px)"], ["#dc2626", "rotateY(90deg) translateZ(50px)"], ["#d97706", "rotateY(-90deg) translateZ(50px)"], ["#7c3aed", "rotateX(90deg) translateZ(50px)"], ["#0891b2", "rotateX(-90deg) translateZ(50px)"]].map(([c, t], i) => (
+          <div key={i} style={{ position: "absolute", inset: 0, background: c, border: "2px solid #0f172a", color: "white", fontSize: 28, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center", transform: t }}>{i + 1}</div>
+        ))}
+      </div>
+    </Stage>
+    <Stage label="depth over document order" style={{ perspective: 800 }}>
+      <div style={{ position: "relative", width: 200, height: 120, transformStyle: "preserve-3d", transform: "rotateY(25deg)" }}>
+        <div style={{ ...card, position: "absolute", left: 0, top: 0, width: 140, height: 90, transform: "translateZ(40px)" }}>Near</div>
+        <div style={{ ...card, position: "absolute", left: 60, top: 30, width: 140, height: 90, background: "#d97706", transform: "translateZ(-40px)" }}>Far</div>
+      </div>
+    </Stage>
+    <Stage label="nested preserve-3d" style={{ perspective: 700 }}>
+      <div style={{ position: "relative", width: 200, height: 120, background: "#cbd5e1", transformStyle: "preserve-3d", transform: "rotateX(30deg)" }}>
+        <div style={{ position: "absolute", left: 30, top: 20, width: 140, height: 80, background: "#f59e0b", transformStyle: "preserve-3d", transform: "translateZ(50px) rotateY(30deg)" }}>
+          <div style={{ ...card, position: "absolute", left: 20, top: 10, width: 100, height: 60, transform: "translateZ(30px)" }}>Up</div>
+        </div>
+      </div>
+    </Stage>
+    <Stage label="preserve-3d flattened by opacity" style={{ perspective: 800 }}>
+      <div style={{ position: "relative", width: 200, height: 120, opacity: 0.8, transformStyle: "preserve-3d", transform: "rotateY(20deg)" }}>
+        <div style={{ ...card, position: "absolute", left: 0, top: 0, width: 140, height: 90, transform: "translateZ(40px)" }}>Near</div>
+        <div style={{ ...card, position: "absolute", left: 60, top: 30, width: 140, height: 90, background: "#d97706", transform: "translateZ(-40px)" }}>Far</div>
+      </div>
     </Stage>
   </AbsoluteFill>
 );

@@ -1054,7 +1054,7 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
     }
     let places = places(&b, &top, &boxes)?;
     let seq = sequence(&b.items);
-    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places, seq: &seq };
+    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places, seq: &seq, contexts: Vec::new() };
     painter.page(&top)
 }
 
@@ -1329,6 +1329,28 @@ mod tests {
         let (_, top_left) = at(0.0, 0.0);
         let (_, top_right) = at(200.0, 0.0);
         assert!(top_left < -0.5 && top_right > 0.5, "{top_left} {top_right}");
+    }
+
+    #[test]
+    fn boxes_in_one_3d_space() {
+        // preserve-3d: the nearer box is drawn last whatever the document
+        // says; a back turned to the viewer and hidden isn't drawn.
+        let nodes = lowered(r##"[{"t":"div","s":{"perspective":"800px"},"c":[{"t":"div","s":{"position":"relative","width":100,"height":100,"transformStyle":"preserve-3d","transform":"rotateY(20deg)"},"c":[
+            {"t":"div","s":{"position":"absolute","inset":0,"background":"#ff0000","transform":"translateZ(40px)"}},
+            {"t":"div","s":{"position":"absolute","inset":0,"background":"#0000ff","transform":"translateZ(-40px)"}},
+            {"t":"div","s":{"position":"absolute","inset":0,"background":"#00ff00","backfaceVisibility":"hidden","transform":"rotateY(180deg)"}}]}]}]"##);
+        let colors: Vec<String> = rects(&nodes).into_iter().map(|r| r.0).collect();
+        assert_eq!(colors, ["#0000ffff", "#ff0000ff"]);
+        // Boxes that cut through each other stop.
+        let lower = |json: &str| {
+            let mut text = Text::default();
+            let assets = Assets::new(PathBuf::from("/nonexistent"));
+            lower(&dom(json), &mut text, &assets, &Styles::default(), 400.0, 200.0).map(|_| ())
+        };
+        let e = lower(r##"[{"t":"div","s":{"position":"relative","width":100,"height":100,"transformStyle":"preserve-3d"},"c":[
+            {"t":"div","s":{"position":"absolute","inset":0,"background":"red","transform":"rotateY(30deg)"}},
+            {"t":"div","s":{"position":"absolute","inset":0,"background":"blue","transform":"rotateY(-30deg)"}}]}]"##).unwrap_err();
+        assert!(e.contains("cut through each other"), "{e}");
     }
 
     #[test]

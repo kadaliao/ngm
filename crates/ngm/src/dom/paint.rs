@@ -424,7 +424,8 @@ pub fn contains_fixed(s: &Computed) -> bool {
 /// the positioned boxes inside it, and what blends inside it blends only
 /// with what is inside it.
 fn stacking_context(s: &Computed) -> bool {
-    (s.positioned && s.z_index.is_some())
+    s.get("transformStyle") == Some("preserve-3d")
+        || (s.positioned && s.z_index.is_some())
         || matches!(s.get("position"), Some("fixed" | "sticky"))
         || s.opacity < 1.0
         || s.get("isolation") == Some("isolate")
@@ -1364,6 +1365,168 @@ pub fn check_transform(c: &Computed, viewport: (f32, f32)) -> Result<(), String>
     transform4(c, &c.units(viewport), 100.0, 100.0).map(|_| ())
 }
 
+/// A box in a 3D rendering context, drawn flat in `group` and placed by
+/// `m` (in the space of the box it is a plane of, then of the context's
+/// root's parent).
+pub struct Plane {
+    m: css::M4,
+    group: Group,
+    size: (f64, f64),
+    back_hidden: bool,
+    /// Where it is in paint order, for planes in one plane.
+    seq: usize,
+    says: String,
+}
+
+/// The planes a box with `transform-style: preserve-3d` collects.
+pub struct Context3 {
+    owner: usize,
+    planes: Vec<Plane>,
+}
+
+/// Whether a box keeps its children in 3D: `preserve-3d`, unless
+/// something makes Chromium flatten it (opacity, a filter, a clip, a mask,
+/// blending, isolation, overflow).
+fn preserves_3d(s: &Computed) -> Result<bool, String> {
+    if s.get("transformStyle") != Some("preserve-3d") {
+        return Ok(false);
+    }
+    let overflow = [s.get("overflowX"), s.get("overflowY")];
+    if overflow.contains(&Some("clip")) {
+        return Err("ngm can't do `overflow: clip` with `transform-style: preserve-3d` yet".into());
+    }
+    Ok(s.opacity >= 1.0
+        && ["filter", "backdropFilter", "clipPath", "maskImage"].iter().all(|k| s.get(k).is_none_or(|v| v == "none"))
+        && s.get("mixBlendMode").is_none_or(|v| v == "normal")
+        && s.get("isolation") != Some("isolate")
+        && overflow.iter().all(|o| matches!(o, None | Some("visible"))))
+}
+
+/// `g`, a box `size` big, placed by `m`: an affine map, or a projection
+/// (opacity and blending then go on the projection).
+fn place(m: &css::M4, size: (f64, f64), mut g: Group, says: impl Fn() -> String) -> Result<Group, String> {
+    if let Some(a) = css::project(m) {
+        g.matrix = Some(a.as_coeffs());
+        return Ok(g);
+    }
+    // The plane z = 0 of the box: (x, y, 1) to (X, Y, W).
+    let h3 = [m[0][0], m[0][1], m[0][3], m[1][0], m[1][1], m[1][3], m[3][0], m[3][1], m[3][3]];
+    let (w, h) = size;
+    if [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].iter().any(|(x, y)| h3[6] * x + h3[7] * y + h3[8] <= 1e-6) {
+        return Err(format!("ngm can't draw a box that passes behind the viewer in perspective yet (`{}`)", says()));
+    }
+    let mut outer = group(Vec::new());
+    outer.project = Some(h3);
+    outer.opacity = std::mem::replace(&mut g.opacity, 1.0);
+    outer.blend = g.blend.take();
+    outer.children = vec![Node::Group(g)];
+    Ok(outer)
+}
+
+/// A context's planes drawn back to front, those turned away with their
+/// backs hidden left out. One is behind another when it is all on the far
+/// side of the other's plane (as seen, after perspective); planes in one
+/// plane go in paint order. Planes that cut through each other where they
+/// overlap stop the render.
+fn draw_planes(planes: Vec<Plane>) -> Result<Vec<Node>, String> {
+    type V3 = [f64; 3];
+    let planes: Vec<Plane> = planes.into_iter().filter(|p| !(p.back_hidden && css::faces_back(&p.m))).collect();
+    let mut seen: Vec<(Plane, [V3; 4])> = Vec::new();
+    for p in planes {
+        let (w, h) = p.size;
+        let mut c = [[0.0; 3]; 4];
+        for (k, (x, y)) in [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)].into_iter().enumerate() {
+            let m = &p.m;
+            let at = |r: usize| m[r][0] * x + m[r][1] * y + m[r][3];
+            let ww = at(3);
+            if ww <= 1e-6 {
+                return Err(format!("ngm can't draw a box that passes behind the viewer in perspective yet (`{}`)", p.says));
+            }
+            c[k] = [at(0) / ww, at(1) / ww, at(2) / ww];
+        }
+        seen.push((p, c));
+    }
+    let sub = |a: V3, b: V3| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: V3, b: V3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    // A plane's normal toward the viewer (None when seen edge on), and
+    // which side of it each corner of another is on.
+    let normal = |c: &[V3; 4]| {
+        let (u, v) = (sub(c[1], c[0]), sub(c[3], c[0]));
+        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        let len = dot(n, n).sqrt();
+        (len > 1e-9 && n[2].abs() / len > 1e-6).then(|| {
+            let s = n[2].signum() / len;
+            [n[0] * s, n[1] * s, n[2] * s]
+        })
+    };
+    const EPS: f64 = 0.01;
+    // Some(true): b is in front of a's plane, Some(false): behind, None:
+    // through it or in it.
+    let side = |a: &[V3; 4], b: &[V3; 4]| -> Option<Option<bool>> {
+        let n = normal(a)?;
+        let d: Vec<f64> = b.iter().map(|q| dot(n, sub(*q, a[0]))).collect();
+        Some(if d.iter().all(|v| v.abs() <= EPS) {
+            None
+        } else if d.iter().all(|v| *v >= -EPS) {
+            Some(true)
+        } else if d.iter().all(|v| *v <= EPS) {
+            Some(false)
+        } else {
+            None
+        })
+    };
+    let seen: Vec<(Plane, [V3; 4])> = seen.into_iter().filter(|(_, c)| normal(c).is_some()).collect();
+    let n = seen.len();
+    let bounds = |c: &[V3; 4]| {
+        let xs = c.iter().map(|p| p[0]);
+        let ys = c.iter().map(|p| p[1]);
+        (xs.clone().fold(f64::MAX, f64::min), ys.clone().fold(f64::MAX, f64::min), xs.fold(f64::MIN, f64::max), ys.fold(f64::MIN, f64::max))
+    };
+    // first[b] lists the planes drawn before b.
+    let mut first: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for a in 0..n {
+        for b in a + 1..n {
+            let (ca, cb) = (&seen[a].1, &seen[b].1);
+            let coplanar = |x: &[V3; 4], y: &[V3; 4]| normal(x).is_some_and(|nx| y.iter().all(|q| dot(nx, sub(*q, x[0])).abs() <= EPS));
+            let order = if coplanar(ca, cb) {
+                Some(seen[a].0.seq <= seen[b].0.seq)
+            } else {
+                match (side(ca, cb).flatten(), side(cb, ca).flatten()) {
+                    (Some(front), _) => Some(front),
+                    (None, Some(front)) => Some(!front),
+                    (None, None) => {
+                        let (ba, bb) = (bounds(ca), bounds(cb));
+                        if ba.0 < bb.2 && bb.0 < ba.2 && ba.1 < bb.3 && bb.1 < ba.3 {
+                            return Err(format!("ngm can't draw boxes that cut through each other in `transform-style: preserve-3d` yet (`{}` and `{}`)", seen[a].0.says, seen[b].0.says));
+                        }
+                        None
+                    }
+                }
+            };
+            // true: a is drawn first.
+            match order {
+                Some(true) => first[b].push(a),
+                Some(false) => first[a].push(b),
+                None => {}
+            }
+        }
+    }
+    // Back to front; of those free to go, the first in paint order.
+    let mut done = vec![false; n];
+    let mut out = Vec::new();
+    let mut slots: Vec<Option<Plane>> = seen.into_iter().map(|(p, _)| Some(p)).collect();
+    for _ in 0..n {
+        let next = (0..n)
+            .filter(|&k| !done[k] && first[k].iter().all(|&f| done[f]))
+            .min_by_key(|&k| slots[k].as_ref().map_or(usize::MAX, |p| p.seq))
+            .ok_or("ngm can't put these boxes in `transform-style: preserve-3d` in depth order (each is in front of another)")?;
+        done[next] = true;
+        let p = slots[next].take().expect("drawn once");
+        out.push(Node::Group(place(&p.m, p.size, p.group, || p.says.clone())?));
+    }
+    Ok(out)
+}
+
 /// The element's transforms as its style gives them, for messages.
 fn transform_says(c: &Computed) -> String {
     ["translate", "rotate", "scale", "transform"].iter().filter_map(|k| c.get(k).filter(|v| *v != "none").map(|v| format!("{}: {v}", k))).collect::<Vec<_>>().join("; ")
@@ -1382,6 +1545,8 @@ pub struct Lowering<'a, 'd> {
     pub places: &'a [Option<(f32, f32)>],
     /// Each item's place in the document as `order` has it.
     pub seq: &'a [usize],
+    /// The 3D rendering contexts being collected, innermost last.
+    pub contexts: Vec<Context3>,
 }
 
 /// A box painted in the stacking context it belongs to rather than inside
@@ -1441,16 +1606,13 @@ impl Lowering<'_, '_> {
         Ok(stack(flow, layered, None))
     }
 
-    /// How box `i`, at `at` in its parent and `size` big, is placed in
-    /// its parent: its transform, in the parent's `perspective` if it has
-    /// one. Ok: a projection (`display::Group::project`); Err: a plain
-    /// affine map.
-    fn placement(&self, i: usize, s: &Computed, u: &Units, at: (f64, f64), size: (f64, f64)) -> Result<Result<[f64; 9], Affine>, String> {
+    /// How box `i`, at `at` in its parent, is placed in its parent's
+    /// space: its transform, in the parent's `perspective` if it has one.
+    fn placement(&self, i: usize, s: &Computed, u: &Units, at: (f64, f64), size: (f64, f64)) -> Result<css::M4, String> {
         let (w, h) = size;
-        let Some(own) = transform4(s, u, w, h).ok().flatten() else { return Ok(Err(Affine::translate(at))) };
+        let own = transform4(s, u, w, h).ok().flatten().unwrap_or(css::IDENTITY4);
         let mut m = css::mul4(&css::translate4(at.0, at.1, 0.0), &own);
-        let parent = self.items[i].parent.map(|p| &self.items[p]);
-        if let Some(p) = parent {
+        if let Some(p) = self.items[i].parent.map(|p| &self.items[p]) {
             let ps = &p.style;
             if let Some(d) = ps.get("perspective").filter(|v| *v != "none") {
                 let pu = ps.units(self.viewport);
@@ -1464,16 +1626,7 @@ impl Lowering<'_, '_> {
                 m = css::mul4(&p4, &m);
             }
         }
-        if let Some(a) = css::project(&m) {
-            return Ok(Err(a));
-        }
-        // The plane z = 0 of the box: (x, y, 1) to (X, Y, W).
-        let h3 = [m[0][0], m[0][1], m[0][3], m[1][0], m[1][1], m[1][3], m[3][0], m[3][1], m[3][3]];
-        let behind = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].iter().any(|(x, y)| h3[6] * x + h3[7] * y + h3[8] <= 1e-6);
-        if behind {
-            return Err(format!("ngm can't draw a box that passes behind the viewer in perspective yet (`{}`)", transform_says(s)));
-        }
-        Ok(Ok(h3))
+        Ok(m)
     }
 
     /// Where box `i` is from its parent.
@@ -1503,8 +1656,16 @@ impl Lowering<'_, '_> {
         }
         let s = item.style.clone();
         let u = s.units(self.viewport);
+        let back_hidden = s.get("backfaceVisibility") == Some("hidden");
+        // In its parent's 3D rendering context, a box of its own is a plane
+        // of it, painted on its own; whether its back shows is known at
+        // the context's root. One that keeps 3D collects its children's.
+        let in_context = self.contexts.last().is_some_and(|c| item.parent == Some(c.owner))
+            && item.line_in.is_none()
+            && (s.positioned || stacking_context(&s) || back_hidden);
+        let preserve = preserves_3d(&s)?;
         // Turned away, with its back hidden: nothing of it is drawn.
-        if s.get("backfaceVisibility") == Some("hidden") && transform4(&s, &u, w, h).ok().flatten().is_some_and(|m| css::faces_back(&m)) {
+        if !in_context && back_hidden && transform4(&s, &u, w, h).ok().flatten().is_some_and(|m| css::faces_back(&m)) {
             return Ok(());
         }
         let bx = KRect::new(0.0, 0.0, w, h);
@@ -1583,12 +1744,16 @@ impl Lowering<'_, '_> {
         // What it holds: boxes in its flow stay in it; positioned ones and
         // stacking contexts are painted by the stacking context they are
         // in, this one if it is one.
-        let sc = stacking_context(&s) || (in_grid && s.z_index.is_some());
+        let sc = stacking_context(&s) || (in_grid && s.z_index.is_some()) || in_context;
         let grid = matches!(s.display, Show::Flex | Show::Grid);
         let mut layered = Vec::new();
+        if preserve {
+            self.contexts.push(Context3 { owner: i, planes: Vec::new() });
+        }
         for &c in &item.children {
             self.item(c, &mut content, &mut layered, grid)?;
         }
+        let planes = if preserve { self.contexts.pop().map(|c| c.planes).unwrap_or_default() } else { Vec::new() };
         for l in &mut layered {
             // Clips apply from a box's containing block up.
             if l.cb == Some(i) {
@@ -1616,14 +1781,11 @@ impl Lowering<'_, '_> {
         if s.visible {
             self.outline(&s, &u, bx, &r, &mut children);
         }
-        if children.is_empty() {
+        if children.is_empty() && planes.is_empty() {
             return Ok(());
         }
         let mut g = group(children);
-        let placed = self.placement(i, &s, &u, (x, y), (w, h))?;
-        if let Err(m) = placed {
-            g.matrix = Some(m.as_coeffs());
-        }
+        let m4 = self.placement(i, &s, &u, (x, y), (w, h))?;
         g.opacity = s.opacity as f64;
         g.effects = filters(&s, &u);
         g.blend = s.get("mixBlendMode").filter(|v| *v != "normal").map(str::to_string);
@@ -1643,15 +1805,25 @@ impl Lowering<'_, '_> {
             g.mask = Some(mask);
             g.luminance = luminance;
         }
-        if let Ok(h) = placed {
-            // Seen in perspective: drawn flat, then projected; how it
-            // goes onto what is under it goes with the projection.
-            let mut outer = group(Vec::new());
-            outer.project = Some(h);
-            outer.opacity = std::mem::replace(&mut g.opacity, 1.0);
-            outer.blend = g.blend.take();
-            outer.children = vec![Node::Group(g)];
-            g = outer;
+        if in_context || preserve {
+            // Planes in this box's own space: itself, then those of its
+            // context; then in its parent's.
+            let mut list = Vec::new();
+            if !g.children.is_empty() {
+                list.push(Plane { m: css::IDENTITY4, group: g, size: (w, h), back_hidden, seq: self.seq[i], says: transform_says(&s) });
+            }
+            list.extend(planes);
+            for p in &mut list {
+                p.m = css::mul4(&m4, &p.m);
+            }
+            if in_context {
+                self.contexts.last_mut().expect("in a context").planes.extend(list);
+                return Ok(());
+            }
+            // The root of the context: its planes, back to front.
+            g = group(draw_planes(list)?);
+        } else {
+            g = place(&m4, (w, h), g, || transform_says(&s))?;
         }
         if sc || s.positioned {
             let n = self.seq[i];
@@ -1763,9 +1935,9 @@ impl Lowering<'_, '_> {
         if !inner.is_empty() {
             let u = item.style.units(self.viewport);
             let mut g = group(inner);
-            match self.placement(i, &item.style.clone(), &u, (x, y), (w, h))? {
-                Err(m) => g.matrix = Some(m.as_coeffs()),
-                Ok(_) => return Err(format!("ngm can't draw text in perspective inside `background-clip: text` yet (`{}`)", transform_says(&item.style))),
+            match css::project(&self.placement(i, &item.style.clone(), &u, (x, y), (w, h))?) {
+                Some(m) => g.matrix = Some(m.as_coeffs()),
+                None => return Err(format!("ngm can't draw text in perspective inside `background-clip: text` yet (`{}`)", transform_says(&item.style))),
             }
             out.push(Node::Group(g));
         }

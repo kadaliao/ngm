@@ -164,7 +164,7 @@ until explained:
 | Decorations | bench/remotion | 0 | 3.39 |
 | Breaks | bench/remotion | 0 | 2.98 |
 | Grids | bench/remotion | 0 | 0.24 |
-| Perspective | bench/remotion | 0 | 0.55 |
+| Perspective | bench/remotion | 0 | 0.78 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -380,6 +380,18 @@ are noise: look at `uptime` first.
   `larger`) is 13/16 of what it is in other families. px, rem and
   calc() of lengths aren't touched: `<code>` in 40px text stays 40px,
   in an `<h1>` of the default 2em it is 26px, at the default 13px.
+- **`preserve-3d` makes planes** (`paint::Context3`, `draw_planes`): a
+  box that keeps 3D (nothing flattens it: opacity, filters, clips,
+  masks, blending, isolation, overflow) collects each child that is a
+  box of its own (positioned, a stacking context, or with its back
+  hidden) as a plane with a 4×4 matrix in its space, and its own
+  content as another; at the context's root they are multiplied into
+  the root's parent's space, those turned away with hidden backs left
+  out, and drawn back to front. One plane is behind another when its
+  corners are all on the far side of the other's plane, after
+  perspective (z / w grows toward the viewer); planes in one plane go
+  in paint order. Planes that cut through each other where they
+  overlap would need splitting (Chromium splits them): an error.
 - **A box's own opacity is its group's**: text takes only the opacity of
   the inline elements it is in (`Piece::alpha`). Text straight in a faded
   box was faded twice.
@@ -399,8 +411,9 @@ are noise: look at `uptime` first.
   `min-`/`max-` sizes (Taffy takes lengths there). All stop the render.
 - `word-break: keep-all` in Japanese: ICU4X breaks between 々 and a
   small kana, Chromium doesn't.
-- `transform-style: preserve-3d`, a box in perspective that passes behind
-  the viewer, floats (see README "Not yet").
+- Boxes in `preserve-3d` that cut through each other, a box in
+  perspective that passes behind the viewer, floats (see README "Not
+  yet").
 - In a stacking context, the flow is painted box by box (background, then
   its text); Chromium paints all block backgrounds first, then all text.
   They differ only where a later block overlaps earlier text.
