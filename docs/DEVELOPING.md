@@ -690,7 +690,9 @@ are noise: look at `uptime` first.
   (as Skia runs a filter: scaled, then turned). Drawn in the frame's
   pixels as given, `blur(4px)` on a box at `scale(2)` was half as soft as
   Chromium's. A blur under an uneven scale (anisotropic in Chromium)
-  stops the render. `drop-shadow()`'s blur length is the standard
+  stops the render, unless the two are within 1% (a box turned a little
+  in perspective): then it is blurred with their geometric mean, as an
+  edge moves by at most 0.242·Δσ/σ, 0.6/255 there. `drop-shadow()`'s blur length is the standard
   deviation (measured: σ ≈ 8 for 8px), twice a box or text shadow's.
 - **CSS filters work on sRGB-encoded values** in Chromium, not linear
   light: a blur from red to green passes through (122, 133, 0), not

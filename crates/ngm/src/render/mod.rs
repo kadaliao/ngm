@@ -958,7 +958,10 @@ fn in_frame(effects: &[Effect], t: Affine) -> Result<Vec<Effect>, String> {
         Effect::Shadow { blur, .. } => *blur > 0.0,
         Effect::Color { .. } => false,
     });
-    if blurs && (sx - sy).abs() > 1e-3 * sx.max(sy) {
+    // Blurred with the mean of the two: an edge's value moves by at most
+    // 0.242 Δσ/σ (at a σ from it), so scales 1% apart are within 0.6/255
+    // of Chromium's blur, which has one σ each way.
+    if blurs && (sx - sy).abs() > 1e-2 * sx.max(sy) {
         return Err(format!("ngm can't blur a box scaled more one way than the other yet ({:.3} across, {:.3} down)", sx, sy));
     }
     Ok(effects
@@ -1104,8 +1107,11 @@ mod tests {
         // Turned a quarter: the shadow's offset turns too.
         let out = in_frame(&e, Affine::rotate(std::f64::consts::FRAC_PI_2)).unwrap();
         assert!(matches!(out[1], Effect::Shadow { x, y, .. } if x.abs() < 1e-9 && (y - 6.0).abs() < 1e-9));
-        // A blur under an uneven scale can't be drawn yet.
+        // A blur under an uneven scale can't be drawn yet; scales 1% apart
+        // are blurred with their mean.
         assert!(in_frame(&e, Affine::scale_non_uniform(2.0, 1.0)).is_err());
+        let out = in_frame(&e, Affine::scale_non_uniform(0.800, 0.801)).unwrap();
+        assert!(matches!(out[0], Effect::Blur { radius } if (radius - 8.0 * (0.8f64 * 0.801).sqrt()).abs() < 1e-9));
     }
 
     #[test]
