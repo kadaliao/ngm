@@ -219,6 +219,9 @@ pub struct Span {
     /// OpenType features, as CSS writes them: `"tnum" 1, "liga" 0`.
     #[serde(default)]
     pub features: Option<String>,
+    /// An outline drawn along the glyphs' edges (-webkit-text-stroke).
+    #[serde(default)]
+    pub stroke: Option<TextStroke>,
     /// Lines through the text: underline and line-through.
     #[serde(default)]
     pub underline: bool,
@@ -238,6 +241,18 @@ pub struct Span {
     /// `vertical-align`: text or a box raised or lowered in its line.
     #[serde(default)]
     pub valign: VAlign,
+}
+
+/// A line along the edges of glyphs, centered on them, with sharp
+/// corners (as Chromium draws -webkit-text-stroke).
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+pub struct TextStroke {
+    pub width: f32,
+    pub color: String,
+    /// Drawn before the fill (paint-order: stroke), so the fill covers
+    /// its inner half.
+    #[serde(default)]
+    pub first: bool,
 }
 
 /// The size of a box in a line of text.

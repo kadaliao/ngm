@@ -1599,6 +1599,13 @@ impl Lowering<'_, '_> {
                 let px = |l: &Length| l.px(&u, 0.0).unwrap_or(0.0) as f64;
                 let color = sh.color.unwrap_or(s.color);
                 let mut copy = n.clone();
+                // The shadow is of the stroke too.
+                let ink = if px(&sh.blur) <= 0.0 { hex(color) } else { "#000000ff".into() };
+                for span in &mut copy.spans {
+                    if let Some(st) = &mut span.stroke {
+                        st.color = ink.clone();
+                    }
+                }
                 if px(&sh.blur) <= 0.0 {
                     for span in &mut copy.spans {
                         span.color = Some(hex(color));

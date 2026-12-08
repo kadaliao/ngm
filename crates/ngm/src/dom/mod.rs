@@ -655,6 +655,10 @@ fn spans(pieces: &[Piece]) -> Result<Spans, String> {
             italic: Some(s.italic),
             letter_spacing: Some(s.letter_spacing),
             features: s.features()?,
+            stroke: (s.stroke_width > 0.0).then(|| {
+                let c = s.stroke_color.unwrap_or(s.color);
+                display::TextStroke { width: s.stroke_width, color: css::hex([c[0], c[1], c[2], c[3] * s.opacity]), first: s.stroke_first }
+            }),
             underline: s.underline,
             strike: s.strike,
             before: p.before,

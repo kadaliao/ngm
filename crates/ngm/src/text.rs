@@ -8,8 +8,8 @@ use std::sync::Arc;
 use parley::{Alignment, AlignmentOptions, FontContext, FontFamily, FontFeatures, FontStyle, FontVariations, FontWeight, InlineBox, VerticalAlign, Layout, LayoutContext, LineHeight, PositionedLayoutItem, StyleProperty};
 
 use crate::display::{Atomic, VAlign};
-use vello::kurbo::{Affine, Rect};
-use vello::peniko::{Color, Fill};
+use vello::kurbo::{Affine, Join, Rect, Stroke};
+use vello::peniko::{Color, Fill, StyleRef};
 use vello::{Glyph, Scene};
 
 use crate::display::TextNode;
@@ -535,13 +535,33 @@ impl Text {
                 let i = run.style().brush as usize;
                 let paint = colors.get(i).copied().unwrap_or(color);
                 let coords: Vec<i16> = r.normalized_coords().iter().map(|c| c.to_bits()).collect();
-                scene
-                    .draw_glyphs(r.font())
-                    .font_size(r.font_size())
-                    .transform(transform)
-                    .normalized_coords(&coords)
-                    .brush(paint)
-                    .draw(Fill::NonZero, run.positioned_glyphs().map(|g| Glyph { id: g.id, x: g.x, y: g.y }));
+                let glyphs: Vec<Glyph> = run.positioned_glyphs().map(|g| Glyph { id: g.id, x: g.x, y: g.y }).collect();
+                let draw = |scene: &mut Scene, style: StyleRef<'_>, brush: Color| {
+                    scene
+                        .draw_glyphs(r.font())
+                        .font_size(r.font_size())
+                        .transform(transform)
+                        .normalized_coords(&coords)
+                        .brush(brush)
+                        .draw(style, glyphs.iter().copied());
+                };
+                // -webkit-text-stroke: over the fill, or under it.
+                let stroke = match spans.get(i).and_then(|s| s.stroke.as_ref()) {
+                    Some(st) => Some((st, crate::display::color(&st.color)?.multiply_alpha(opacity))),
+                    None => None,
+                };
+                let outline = stroke.map(|(st, _)| Stroke::new(st.width as f64).with_join(Join::Miter).with_miter_limit(4.0));
+                if let (Some((st, c)), Some(k)) = (stroke, &outline)
+                    && st.first
+                {
+                    draw(scene, k.into(), c);
+                }
+                draw(scene, Fill::NonZero.into(), paint);
+                if let (Some((st, c)), Some(k)) = (stroke, &outline)
+                    && !st.first
+                {
+                    draw(scene, k.into(), c);
+                }
                 let Some(span) = spans.get(i) else { continue };
                 // Lines through the text, from the size alone: the fonts' own
                 // metrics would differ only slightly.

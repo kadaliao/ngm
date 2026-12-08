@@ -285,6 +285,20 @@ fn expand(name: &str, value: &str, out: &mut HashMap<String, String>) {
         }
         "webkitTextFillColor" => set("textFillColor", value),
         "webkitFontFeatureSettings" => set("fontFeatureSettings", value),
+        "webkitTextStrokeWidth" => set("textStrokeWidth", value),
+        "webkitTextStrokeColor" => set("textStrokeColor", value),
+        "webkitTextStroke" => {
+            let (mut width, mut color) = ("0", "currentcolor");
+            for w in css::split(value, ' ') {
+                if css::length(w).is_some() || matches!(w, "thin" | "medium" | "thick") {
+                    width = w;
+                } else {
+                    color = w;
+                }
+            }
+            set("textStrokeWidth", width);
+            set("textStrokeColor", color);
+        }
         // Each part to its own property; what isn't named is reset.
         "fontVariant" => {
             let mut parts: [Vec<&str>; 5] = Default::default();
@@ -540,6 +554,12 @@ pub struct Computed {
     /// font-variant-numeric, -ligatures, -caps, -position, -east-asian,
     /// font-kerning and font-feature-settings, as written.
     pub font_variants: Rc<[Rc<str>; 7]>,
+    /// -webkit-text-stroke: its width, and its color (None: currentcolor,
+    /// the element's own `color`).
+    pub stroke_width: f32,
+    pub stroke_color: Option<Rgba>,
+    /// paint-order puts the stroke under the fill.
+    pub stroke_first: bool,
 }
 
 pub const ROOT_FONT_SIZE: f32 = 16.0;
@@ -606,6 +626,9 @@ impl Computed {
             strike: false,
             text_fill: None,
             font_variants: Rc::new(["normal", "normal", "normal", "normal", "normal", "auto", "normal"].map(Rc::from)),
+            stroke_width: 0.0,
+            stroke_color: None,
+            stroke_first: false,
         }
     }
 
@@ -788,6 +811,31 @@ impl Computed {
                 Rc::new(v)
             } else {
                 parent.font_variants.clone()
+            },
+            stroke_width: match get("textStrokeWidth") {
+                None => parent.stroke_width,
+                Some("thin") => 1.0,
+                Some("medium") => 3.0,
+                Some("thick") => 5.0,
+                Some(v) => css::length(v).and_then(|l| l.px(&units, font_size)).unwrap_or(parent.stroke_width).max(0.0),
+            },
+            stroke_color: match get("textStrokeColor") {
+                None => parent.stroke_color,
+                Some("currentcolor") => None,
+                Some(v) => css::color(v).or(parent.stroke_color),
+            },
+            stroke_first: match get("paintOrder") {
+                None => parent.stroke_first,
+                Some(v) => {
+                    // What isn't listed follows, in the normal order.
+                    let mut order: Vec<&str> = v.split_whitespace().filter(|w| *w != "normal").collect();
+                    for w in ["fill", "stroke", "markers"] {
+                        if !order.contains(&w) {
+                            order.push(w);
+                        }
+                    }
+                    order.iter().position(|w| *w == "stroke") < order.iter().position(|w| *w == "fill")
+                }
             },
             vars,
             registry: parent.registry.clone(),
@@ -987,6 +1035,20 @@ mod tests {
         // What a browser would make up when the font lacks it is an error.
         let caps = at(&root, &[("fontVariant", "small-caps")]);
         assert!(caps.features().unwrap_err().contains("font-variant-caps: small-caps"));
+    }
+
+    #[test]
+    fn text_strokes() {
+        let at = |parent: &Computed, pairs: &[(&str, &str)]| Computed::of(parent, "span", &decls(pairs), (100.0, 100.0));
+        let root = Computed::root();
+        let a = at(&root, &[("color", "red"), ("webkitTextStroke", "#00f 3px")]);
+        assert_eq!((a.stroke_width, a.stroke_color, a.stroke_first), (3.0, Some([0.0, 0.0, 1.0, 1.0]), false));
+        // Inherited; currentcolor is the element's own color.
+        let b = at(&a, &[("webkitTextStrokeColor", "currentcolor"), ("color", "lime"), ("paintOrder", "stroke")]);
+        assert_eq!((b.stroke_width, b.stroke_color, b.stroke_first), (3.0, None, true));
+        assert!(!at(&b, &[("paintOrder", "markers fill")]).stroke_first);
+        assert!(at(&b, &[("paintOrder", "markers stroke fill")]).stroke_first);
+        assert_eq!(at(&root, &[("webkitTextStrokeWidth", "thin")]).stroke_width, 1.0);
     }
 
     #[test]
