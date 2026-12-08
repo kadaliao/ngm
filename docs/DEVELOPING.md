@@ -166,7 +166,7 @@ until explained:
 | Decorations | bench/remotion | 0 | 3.39 |
 | Breaks | bench/remotion | 0 | 2.73 |
 | Grids | bench/remotion | 0 | 0.21 |
-| Perspective | bench/remotion | 0 | 0.78 |
+| Perspective | bench/remotion | 0 | 0.75 |
 | Generated | bench/remotion | 0 | 0.25 |
 | Leading | bench/remotion | 0 | 0.75 |
 | Stage | bench/remotion | 0 | 1.01 |
@@ -563,6 +563,15 @@ are noise: look at `uptime` first.
   y = 40.49 and 40.5; text moved by a fractional transform does the
   same (Chart: 0.82 to 0.65). Rounding scaled text too made Dense's
   scaled cards worse.
+- **Filters work in the element's space** (`render::in_frame`): a group's
+  effects are given in its own units and the renderer runs them in the
+  frame's pixels, so each is taken there by the group's transform: a blur
+  grows with the scale, a shadow's offset turns and scales with the box
+  (as Skia runs a filter: scaled, then turned). Drawn in the frame's
+  pixels as given, `blur(4px)` on a box at `scale(2)` was half as soft as
+  Chromium's. A blur under an uneven scale (anisotropic in Chromium)
+  stops the render. `drop-shadow()`'s blur length is the standard
+  deviation (measured: σ ≈ 8 for 8px), twice a box or text shadow's.
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma

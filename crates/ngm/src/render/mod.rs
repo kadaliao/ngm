@@ -59,6 +59,8 @@ struct Layer {
     depth: usize,
     /// For a group in perspective, how it is drawn flat and projected.
     warp: Option<Warp>,
+    /// Its effects in the frame's pixels (`in_frame`).
+    effects: Vec<Effect>,
 }
 
 /// A group in perspective is drawn flat into its cell, `size` big, then
@@ -345,7 +347,7 @@ impl Painter {
                 }
                 Node::Group(g) => {
                     let t = transform * g.transform();
-                    let reach: f64 = g.effects.iter().map(Effect::reach).sum::<f64>().ceil();
+                    let reach: f64 = in_frame(&g.effects, t)?.iter().map(Effect::reach).sum::<f64>().ceil();
                     let mut inner = self.bounds(&g.children, t)?.map(|b| b.inflate(reach, reach));
                     // What a clip keeps out can't be seen.
                     if let (Some(c), Some(b)) = (&g.clip, inner) {
@@ -394,7 +396,7 @@ impl Painter {
                     None => Rect::ZERO,
                 };
                 let (Some(f), true) = (flat, area.width() >= 1.0 && area.height() >= 1.0) else {
-                    out.push(Layer { area: None, scale: 1, cell: (0, 0), depth, warp: None });
+                    out.push(Layer { area: None, scale: 1, cell: (0, 0), depth, warp: None, effects: Vec::new() });
                     self.measure(&g.children, Affine::IDENTITY, Rect::ZERO, depth + 1, out)?;
                     continue;
                 };
@@ -412,14 +414,15 @@ impl Painter {
                 // A pixel of the area to the frame, to the group's units, to the cell.
                 let back = inverse3(&m).ok_or(BEHIND)?;
                 let matrix = mul3(&mul3(&m3(flat_at), &back), &m3(Affine::translate((area.x0, area.y0))));
-                out.push(Layer { area: Some(area), scale: 1, cell: (0, 0), depth, warp: Some(Warp { size, canvas: g.bitmap.is_some(), nearest: g.pixelated, flat: flat_at, matrix }) });
+                out.push(Layer { area: Some(area), scale: 1, cell: (0, 0), depth, warp: Some(Warp { size, canvas: g.bitmap.is_some(), nearest: g.pixelated, flat: flat_at, matrix }), effects: Vec::new() });
                 let inside = Rect::new(0.0, 0.0, size.0 as f64, size.1 as f64);
                 self.measure(&g.children, flat_at, inside, depth + 1, out)?;
             } else if !g.effects.is_empty() {
-                let reach: f64 = g.effects.iter().map(Effect::reach).sum::<f64>().ceil();
+                let effects = in_frame(&g.effects, t)?;
+                let reach: f64 = effects.iter().map(Effect::reach).sum::<f64>().ceil();
                 let visible = view.inflate(reach, reach);
                 let area = self.bounds(&g.children, t)?.map(|b| b.inflate(reach, reach).intersect(visible).expand()).filter(|r| r.width() >= 1.0 && r.height() >= 1.0);
-                out.push(Layer { area, scale: effects::prescale(&g.effects), cell: (0, 0), depth, warp: None });
+                out.push(Layer { area, scale: effects::prescale(&effects), cell: (0, 0), depth, warp: None, effects });
                 self.measure(&g.children, t, view, depth + 1, out)?;
             } else {
                 self.measure(&g.children, t, view, depth, out)?;
@@ -820,10 +823,10 @@ impl Painter {
             let params = RenderParams { base_color: Color::TRANSPARENT, width: extent.0, height: extent.1, antialiasing_method: AaConfig::Area };
             let t = self.tiers[tier].as_ref().expect("allocated in draw");
             self.vello.render_to_texture(&gpu.device, &gpu.queue, &scenes[depth + 1], &t.source_view, &params).map_err(|e| format!("Vello: {e}"))?;
-            for (g, l) in groups.iter().zip(layers).filter(|(_, l)| l.depth == depth) {
+            for (_, l) in groups.iter().zip(layers).filter(|(_, l)| l.depth == depth) {
                 match (l.size(), &l.warp, l.area) {
                     (Some(_), Some(w), Some(area)) => self.effects.warp(l.cell, w.size, (area.width() as u32, area.height() as u32), &w.matrix, w.canvas, w.nearest, tier)?,
-                    (Some(size), None, _) => self.effects.layer(&g.effects, l.cell, size, tier, l.scale)?,
+                    (Some(size), None, _) => self.effects.layer(&l.effects, l.cell, size, tier, l.scale)?,
                     _ => {}
                 }
             }
@@ -906,6 +909,33 @@ fn blend_mode(name: &str) -> Result<BlendMode, String> {
 
 /// Whether nothing of a group can show: fully transparent, or scaled to
 /// nothing. The walks skip such groups, and all of them alike.
+/// A group's effects, given in its own units, in the frame's pixels:
+/// `t` takes its units to the frame. Filters work in the element's space
+/// (Chromium's, as Skia runs them: scaled, then turned with it), so a
+/// blur grows with the scale and a shadow's offset turns with the box.
+fn in_frame(effects: &[Effect], t: Affine) -> Result<Vec<Effect>, String> {
+    let [a, b, c, d, _, _] = t.as_coeffs();
+    let (sx, sy) = (a.hypot(b), c.hypot(d));
+    let s = (sx * sy).sqrt();
+    let blurs = effects.iter().any(|e| match e {
+        Effect::Blur { radius } | Effect::Glow { radius, .. } => *radius > 0.0,
+        Effect::Shadow { blur, .. } => *blur > 0.0,
+        Effect::Color { .. } => false,
+    });
+    if blurs && (sx - sy).abs() > 1e-3 * sx.max(sy) {
+        return Err(format!("ngm can't blur a box scaled more one way than the other yet ({:.3} across, {:.3} down)", sx, sy));
+    }
+    Ok(effects
+        .iter()
+        .map(|e| match e {
+            Effect::Blur { radius } => Effect::Blur { radius: radius * s },
+            Effect::Glow { radius, color, strength } => Effect::Glow { radius: radius * s, color: color.clone(), strength: *strength },
+            Effect::Shadow { x, y, blur, color, only } => Effect::Shadow { x: a * x + c * y, y: b * x + d * y, blur: blur * s, color: color.clone(), only: *only },
+            Effect::Color { .. } => e.clone(),
+        })
+        .collect())
+}
+
 fn hidden(g: &Group) -> bool {
     g.opacity <= 0.0 || g.transform().determinant().abs() < 1e-12
 }
@@ -966,7 +996,20 @@ fn effect_groups(nodes: &[Node]) -> Vec<&Group> {
 
 #[cfg(test)]
 mod tests {
-    use super::pack;
+    use super::{in_frame, pack, Affine, Effect};
+
+    #[test]
+    fn effects_scale_and_turn_with_their_group() {
+        let e = [Effect::Blur { radius: 8.0 }, Effect::Shadow { x: 6.0, y: 0.0, blur: 4.0, color: "#fff".into(), only: false }];
+        let out = in_frame(&e, Affine::scale(2.0)).unwrap();
+        assert!(matches!(out[0], Effect::Blur { radius } if radius == 16.0));
+        assert!(matches!(out[1], Effect::Shadow { x, y, blur, .. } if x == 12.0 && y == 0.0 && blur == 8.0));
+        // Turned a quarter: the shadow's offset turns too.
+        let out = in_frame(&e, Affine::rotate(std::f64::consts::FRAC_PI_2)).unwrap();
+        assert!(matches!(out[1], Effect::Shadow { x, y, .. } if x.abs() < 1e-9 && (y - 6.0).abs() < 1e-9));
+        // A blur under an uneven scale can't be drawn yet.
+        assert!(in_frame(&e, Affine::scale_non_uniform(2.0, 1.0)).is_err());
+    }
 
     #[test]
     fn packs_in_shelves() {

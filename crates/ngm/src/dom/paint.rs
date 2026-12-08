@@ -1276,7 +1276,10 @@ fn filters(c: &Computed, u: &Units) -> Vec<Effect> {
             "drop-shadow" => {
                 if let Some(s) = css::shadows(args).into_iter().next() {
                     let px = |l: &Length| l.px(u, 0.0).unwrap_or(0.0) as f64;
-                    out.push(Effect::Shadow { x: px(&s.x), y: px(&s.y), blur: px(&s.blur), color: hex(s.color.unwrap_or(c.color)), only: false });
+                    // Its blur length is the standard deviation (Filter
+                    // Effects; measured in Chromium), where a shadow's
+                    // blur is twice it.
+                    out.push(Effect::Shadow { x: px(&s.x), y: px(&s.y), blur: 2.0 * px(&s.blur), color: hex(s.color.unwrap_or(c.color)), only: false });
                 }
             }
             "opacity" => {
