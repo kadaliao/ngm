@@ -138,9 +138,8 @@ const NOT_DONE: &[(&str, &[&str], &str)] = &[
     ("fontVariantAlternates", &["normal"], ""),
     ("fontVariantEmoji", &["normal"], ""),
     ("fontVariationSettings", &["normal"], ""),
-    ("grid", &["none"], "use grid-template-columns and grid-template-rows"),
-    ("gridTemplate", &["none"], "use grid-template-columns and grid-template-rows"),
-    ("gridTemplateAreas", &["none"], "place items with grid-row and grid-column"),
+    ("grid", &["none"], "use grid-template-columns, grid-template-rows and grid-template-areas"),
+    ("gridTemplate", &["none"], "use grid-template-columns, grid-template-rows and grid-template-areas"),
     ("hyphens", &["manual", "none"], ""),
     ("imageOrientation", &["from-image"], ""),
     ("imageRendering", &["auto", "smooth", "high-quality"], ""),
@@ -149,8 +148,6 @@ const NOT_DONE: &[(&str, &[&str], &str)] = &[
     ("objectViewBox", &["none"], ""),
     ("offset", &["none", "auto"], ""),
     ("offsetPath", &["none"], ""),
-    ("order", &["0"], "put the elements in the order they are to be shown"),
-    ("webkitOrder", &["0"], "put the elements in the order they are to be shown"),
     ("overflowClipMargin", &["0", "0px", "padding-box"], ""),
     ("positionArea", &["none"], ""),
     ("textAlignLast", &["auto"], ""),
@@ -317,6 +314,37 @@ pub fn check(name: &str, value: &str, cx: &Context) -> Result<(), String> {
             }
         }
         // A percentage is of the space's own width.
+        // Taffy reads grids; what it can't read (subgrid, masonry) stops.
+        "gridTemplateColumns" | "gridTemplateRows" => {
+            let u = super::css::Units { font_size: 16.0, root_font_size: 16.0, viewport: (1920.0, 1080.0) };
+            if lower == "none" || super::paint::grid_tracks(value, &u).is_some() {
+                Ok(())
+            } else {
+                cant("")
+            }
+        }
+        "gridAutoColumns" | "gridAutoRows" => {
+            let u = super::css::Units { font_size: 16.0, root_font_size: 16.0, viewport: (1920.0, 1080.0) };
+            if super::paint::grid_tracks(value, &u).is_some_and(|t| t.line_names.iter().all(|n| n.is_empty())) {
+                Ok(())
+            } else {
+                cant("")
+            }
+        }
+        "gridRowStart" | "gridRowEnd" | "gridColumnStart" | "gridColumnEnd" => {
+            if value.parse::<taffy::style::GridPlacement<String>>().is_ok() {
+                Ok(())
+            } else {
+                cant("")
+            }
+        }
+        "gridAutoFlow" => {
+            if value.parse::<taffy::style::GridAutoFlow>().is_ok() {
+                Ok(())
+            } else {
+                cant("")
+            }
+        }
         "wordSpacing" => {
             if lower.contains('%') && !matches!(lower.as_str(), "0%" | "-0%") {
                 cant("give it in px or em")
@@ -975,7 +1003,7 @@ fn content_valid(v: &str) -> bool {
 }
 
 /// The strings a value holds, in order; None if anything else is there.
-fn strings(v: &str) -> Option<Vec<String>> {
+pub fn strings(v: &str) -> Option<Vec<String>> {
     let mut out = Vec::new();
     let mut rest = v.trim();
     while !rest.is_empty() {
@@ -988,6 +1016,11 @@ fn strings(v: &str) -> Option<Vec<String>> {
         rest = rest[end + 1..].trim_start();
     }
     Some(out)
+}
+
+/// Whether a grid-template-areas value (its strings) is one Chromium takes.
+pub fn areas_valid_value(v: &str) -> bool {
+    strings(v).is_some_and(|rows| areas_valid(&rows))
 }
 
 /// Whether grid-template-areas' rows are all as long, with names of
@@ -1035,7 +1068,7 @@ fn font_valid(v: &str) -> bool {
 }
 
 /// A row of grid-template-areas: names and `.`s (a run of dots is one).
-fn area_cells(row: &str) -> Vec<String> {
+pub fn area_cells(row: &str) -> Vec<String> {
     let mut cells = Vec::new();
     for word in row.split_whitespace() {
         if word.chars().all(|c| c == '.') {

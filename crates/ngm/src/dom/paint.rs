@@ -3,7 +3,7 @@
 //! the group that holds it. Also the translation of CSS into Taffy styles.
 
 use taffy::prelude::*;
-use taffy::style::{GridAutoFlow, GridPlacement, GridTemplateComponent, Overflow, TrackSizingFunction};
+use taffy::style::{GridAutoFlow, GridPlacement, GridTemplateArea, GridTemplateAreas, GridTemplateComponent, GridTemplateTracks, Overflow, TrackSizingFunction};
 use vello::kurbo::{Affine, BezPath, Point, Rect as KRect, Shape};
 
 use super::css::{self, Direction, Image, Length, RadialSize, Rgba, Units};
@@ -341,13 +341,15 @@ pub fn layout_style(c: &Computed, u: &Units, calcs: &Calcs) -> Style {
     let gap = |k: &str| lp(get(k).filter(|v| *v != "normal"), u, calcs);
     s.gap = Size { width: gap("columnGap"), height: gap("rowGap") };
     // Grid.
-    let template = |v: Option<&str>| -> Vec<GridTemplateComponent<String>> {
-        let Some(v) = v.filter(|v| *v != "none") else { return Vec::new() };
-        let v = grid_lengths(v, u);
-        css::split(&v, ' ').into_iter().filter(|t| !t.starts_with('[')).filter_map(|t| t.parse().ok()).collect()
+    // Tracks and the names of the lines between them (support::check
+    // stops what Taffy can't read).
+    let template = |v: Option<&str>| -> (Vec<GridTemplateComponent<String>>, Vec<Vec<String>>) {
+        let Some(v) = v.filter(|v| *v != "none") else { return Default::default() };
+        grid_tracks(v, u).map(|t| (t.tracks, t.line_names)).unwrap_or_default()
     };
-    s.grid_template_columns = template(get("gridTemplateColumns"));
-    s.grid_template_rows = template(get("gridTemplateRows"));
+    (s.grid_template_columns, s.grid_template_column_names) = template(get("gridTemplateColumns"));
+    (s.grid_template_rows, s.grid_template_row_names) = template(get("gridTemplateRows"));
+    s.grid_template_areas = get("gridTemplateAreas").and_then(grid_areas);
     let auto_tracks = |v: Option<&str>| -> Vec<TrackSizingFunction> {
         v.map(|v| css::split(&grid_lengths(v, u), ' ').into_iter().filter_map(|t| t.parse().ok()).collect()).unwrap_or_default()
     };
@@ -759,6 +761,34 @@ fn mixed(stops: Vec<(f64, css::Rgba)>, space: Option<&str>) -> Vec<(f64, String)
         out.push((t, hex(c)));
     }
     out
+}
+
+/// A grid template as Taffy reads it: its tracks and the names of its
+/// lines. None for what Taffy can't read.
+pub fn grid_tracks(v: &str, u: &Units) -> Option<GridTemplateTracks<String, GridTemplateComponent<String>>> {
+    grid_lengths(v, u).parse().ok()
+}
+
+/// grid-template-areas as Taffy takes it: each name's rectangle, in
+/// lines counted from 1. None for none or what isn't a grid of names
+/// (support::valid drops that first).
+pub fn grid_areas(v: &str) -> Option<GridTemplateAreas<String>> {
+    let rows: Vec<Vec<String>> = super::support::strings(v)?.iter().map(|r| super::support::area_cells(r)).collect();
+    let columns = rows.first()?.len();
+    let mut areas: Vec<GridTemplateArea<String>> = Vec::new();
+    for (y, row) in rows.iter().enumerate() {
+        for (x, name) in row.iter().enumerate().filter(|(_, n)| *n != ".") {
+            let (x, y) = (x as u16 + 1, y as u16 + 1);
+            match areas.iter_mut().find(|a| a.name == *name) {
+                Some(a) => {
+                    a.column_end = a.column_end.max(x + 1);
+                    a.row_end = a.row_end.max(y + 1);
+                }
+                None => areas.push(GridTemplateArea { name: name.clone(), row_start: y, row_end: y + 1, column_start: x, column_end: x + 1 }),
+            }
+        }
+    }
+    Some(GridTemplateAreas { areas, row_count: rows.len() as u16, column_count: columns as u16 })
 }
 
 /// Lengths in a grid template as Taffy reads them: pixels, and `0px`
@@ -1365,6 +1395,8 @@ pub struct Lowering<'a, 'd> {
     pub decos: &'a [std::rc::Rc<Computed>],
     /// Where boxes laid out further up than their parent are, from it.
     pub places: &'a [Option<(f32, f32)>],
+    /// Each item's place in the document as `order` has it.
+    pub seq: &'a [usize],
 }
 
 /// A box painted in the stacking context it belongs to rather than inside
@@ -1590,10 +1622,11 @@ impl Lowering<'_, '_> {
             g.luminance = luminance;
         }
         if sc || s.positioned {
+            let n = self.seq[i];
             let order = match s.z_index.filter(|_| sc) {
-                Some(z) if z < 0 => (0, z, i),
-                Some(z) if z > 0 => (2, z, i),
-                _ => (1, 0, i),
+                Some(z) if z < 0 => (0, z, n),
+                Some(z) if z > 0 => (2, z, n),
+                _ => (1, 0, n),
             };
             let cb = self.items[i].cb.flatten();
             up.push(Layered { order, node: Node::Group(g), clipped: self.items[i].cb.is_none(), cb });

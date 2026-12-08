@@ -155,6 +155,136 @@ fn border_parts(value: &str) -> (Option<String>, Option<String>, Option<String>)
 }
 
 /// The longhands a declaration sets.
+/// A grid value's parts: strings, `[names]`, functions and `/` whole.
+fn grid_tokens(v: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let (mut depth, mut quote) = (0i32, None);
+    for c in v.chars() {
+        match (quote, c) {
+            (Some(q), _) => {
+                cur.push(c);
+                if c == q {
+                    quote = None;
+                }
+            }
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                cur.push(c);
+            }
+            (None, '(' | '[') => {
+                depth += 1;
+                cur.push(c);
+            }
+            (None, ')' | ']') => {
+                depth -= 1;
+                cur.push(c);
+            }
+            (None, '/') if depth == 0 => {
+                if !cur.trim().is_empty() {
+                    out.push(std::mem::take(&mut cur).trim().to_string());
+                }
+                cur.clear();
+                out.push("/".into());
+            }
+            (None, _) if depth == 0 && c.is_whitespace() => {
+                if !cur.trim().is_empty() {
+                    out.push(std::mem::take(&mut cur).trim().to_string());
+                }
+                cur.clear();
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur.trim().to_string());
+    }
+    out
+}
+
+/// `grid-template` as rows, columns and areas. With strings, each is a
+/// row of areas, with its size after it (auto if none) and line names
+/// around it; the names after one row and before the next name the same
+/// line. None for what isn't that.
+fn grid_template(t: &[String]) -> Option<[String; 3]> {
+    if t.len() == 1 && t[0] == "none" {
+        return Some(["none".into(), "none".into(), "none".into()]);
+    }
+    let slash = t.iter().position(|x| x == "/");
+    let (left, right) = match slash {
+        Some(i) => (&t[..i], Some(&t[i + 1..])),
+        None => (t, None),
+    };
+    let string = |x: &str| x.starts_with('"') || x.starts_with('\'');
+    if !left.iter().any(|x| string(x)) {
+        let right = right.filter(|r| !r.is_empty() && !r.contains(&"/".to_string()))?;
+        return (!left.is_empty()).then(|| [left.join(" "), right.join(" "), "none".into()]);
+    }
+    let mut lines: Vec<Vec<&str>> = vec![Vec::new()];
+    let (mut sizes, mut rows) = (Vec::new(), Vec::new());
+    let mut i = 0;
+    while i < left.len() {
+        let x = &left[i];
+        if let Some(names) = x.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+            lines.last_mut()?.extend(names.split_whitespace());
+        } else if string(x) {
+            rows.push(x.clone());
+            let size = left.get(i + 1).filter(|y| !string(y) && !y.starts_with('['));
+            sizes.push(size.map_or("auto", |s| s.as_str()));
+            if size.is_some() {
+                i += 1;
+            }
+            lines.push(Vec::new());
+        } else {
+            return None;
+        }
+        i += 1;
+    }
+    // In this form no track repeats.
+    let columns = match right {
+        Some(r) if !r.is_empty() && !r.iter().any(|x| x == "/" || x.starts_with("repeat(")) => r.join(" "),
+        Some(_) => return None,
+        None => "none".into(),
+    };
+    if sizes.iter().any(|s| s.starts_with("repeat(")) || !super::support::areas_valid_value(&rows.join(" ")) {
+        return None;
+    }
+    let names = |k: usize| if lines[k].is_empty() { String::new() } else { format!("[{}] ", lines[k].join(" ")) };
+    let tracks: String = (0..sizes.len()).map(|k| format!("{}{} ", names(k), sizes[k])).collect::<String>() + &names(sizes.len());
+    Some([tracks.trim().to_string(), columns, rows.join(" ")])
+}
+
+/// The `grid` shorthand's longhands: a grid-template, or rows and
+/// columns with one side `auto-flow` (and `dense`), its size the
+/// implicit tracks'.
+fn grid_shorthand(v: &str) -> Option<Vec<(&'static str, String)>> {
+    let t = grid_tokens(v);
+    let flow = |side: &[String]| side.iter().any(|x| x == "auto-flow");
+    let rest = |side: &[String]| {
+        let r: Vec<&str> = side.iter().map(String::as_str).filter(|x| !matches!(*x, "auto-flow" | "dense")).collect();
+        if r.is_empty() { "auto".to_string() } else { r.join(" ") }
+    };
+    let dense = |side: &[String]| if side.iter().any(|x| x == "dense") { " dense" } else { "" };
+    let none = || "none".to_string();
+    let auto = || "auto".to_string();
+    let out = match t.iter().position(|x| x == "/") {
+        Some(i) if flow(&t[i + 1..]) && !flow(&t[..i]) => {
+            let (l, r) = (&t[..i], &t[i + 1..]);
+            vec![("gridTemplateRows", l.join(" ")), ("gridTemplateColumns", none()), ("gridTemplateAreas", none()), ("gridAutoFlow", format!("column{}", dense(r))), ("gridAutoRows", auto()), ("gridAutoColumns", rest(r))]
+        }
+        Some(i) if flow(&t[..i]) && !flow(&t[i + 1..]) => {
+            let (l, r) = (&t[..i], &t[i + 1..]);
+            vec![("gridTemplateRows", none()), ("gridTemplateColumns", r.join(" ")), ("gridTemplateAreas", none()), ("gridAutoFlow", format!("row{}", dense(l))), ("gridAutoRows", rest(l)), ("gridAutoColumns", auto())]
+        }
+        _ if t.iter().any(|x| x == "auto-flow" || x == "dense") => return None,
+        _ => {
+            let [rows, columns, areas] = grid_template(&t)?;
+            vec![("gridTemplateRows", rows), ("gridTemplateColumns", columns), ("gridTemplateAreas", areas), ("gridAutoFlow", "row".into()), ("gridAutoRows", auto()), ("gridAutoColumns", auto())]
+        }
+    };
+    Some(out)
+}
+
 fn expand(name: &str, value: &str, out: &mut HashMap<String, String>) {
     let mut set = |k: &str, v: &str| {
         out.insert(k.to_string(), v.to_string());
@@ -262,9 +392,11 @@ fn expand(name: &str, value: &str, out: &mut HashMap<String, String>) {
         "gridRowGap" => set("rowGap", value),
         "gridColumnGap" => set("columnGap", value),
         "gridColumn" | "gridRow" => {
+            // A name alone is the line at both ends (the area's edges).
+            let named = |s: &str| s.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_' || c == '-') && s != "auto" && !s.contains(char::is_whitespace);
             let (start, end) = match value.split_once('/') {
                 Some((a, b)) => (a.trim(), b.trim()),
-                None => (value, if value.starts_with("span") || value.parse::<i32>().is_err() { "auto" } else { "auto" }),
+                None => (value, if named(value) { value } else { "auto" }),
             };
             set(&format!("{name}Start"), start);
             set(&format!("{name}End"), end);
@@ -363,6 +495,24 @@ fn expand(name: &str, value: &str, out: &mut HashMap<String, String>) {
                 _ => value,
             },
         ),
+        // What ngm can't take apart stays under its own name, for the
+        // check to stop on.
+        "gridTemplate" => match grid_template(&grid_tokens(value)) {
+            Some([rows, columns, areas]) => {
+                set("gridTemplateRows", &rows);
+                set("gridTemplateColumns", &columns);
+                set("gridTemplateAreas", &areas);
+            }
+            None => set(name, value),
+        },
+        "grid" => match grid_shorthand(value) {
+            Some(longhands) => {
+                for (k, v) in longhands {
+                    set(k, &v);
+                }
+            }
+            None => set(name, value),
+        },
         "gridArea" => {
             let v: Vec<&str> = value.split('/').map(str::trim).collect();
             // Names stand for the lines on both sides; what isn't given
@@ -1586,6 +1736,26 @@ mod tests {
         assert_eq!((l.get("marginLeft"), l.get("display")), (Some("3px"), Some("inline-flex")));
         let d = at(&[("textDecoration", "underline wavy #f00 2px")]);
         assert_eq!((d.get("textDecorationStyle"), d.get("textDecorationColor"), d.get("textDecorationThickness")), (Some("wavy"), Some("#f00"), Some("2px")));
+    }
+
+    #[test]
+    fn grid_shorthands() {
+        let root = Computed::root();
+        let at = |pairs: &[(&str, &str)]| Computed::of(&root, "div", &decls(pairs), (100.0, 100.0));
+        let grid = |c: &Computed| ["gridTemplateRows", "gridTemplateColumns", "gridTemplateAreas", "gridAutoFlow", "gridAutoRows", "gridAutoColumns"].map(|k| c.get(k).unwrap_or("-").to_string());
+        // Strings are rows of areas, each with its size (auto if none);
+        // names after one row and before the next name the same line.
+        let t = at(&[("gridTemplate", "[t] \"p q\" 36px [m] [n] \"r r\" [b] / [l] 1fr [c] 2fr [r]")]);
+        assert_eq!(grid(&t)[..3], ["[t] 36px [m n] auto [b]", "[l] 1fr [c] 2fr [r]", "\"p q\" \"r r\""]);
+        assert_eq!(grid(&at(&[("gridTemplate", "30px 50px / 100px 1fr")]))[..3], ["30px 50px", "100px 1fr", "none"]);
+        // Rows that aren't a grid of rectangles: Chromium drops it, ngm stops.
+        assert_eq!(at(&[("gridTemplate", "\"a b\" \"b a\" / 1fr 1fr")]).get("gridTemplate"), Some("\"a b\" \"b a\" / 1fr 1fr"));
+        assert_eq!(grid(&at(&[("grid", "auto-flow / 1fr 1fr")])), ["none", "1fr 1fr", "none", "row", "auto", "auto"]);
+        assert_eq!(grid(&at(&[("grid", "30px / dense auto-flow 60px")])), ["30px", "none", "none", "column dense", "auto", "60px"]);
+        assert_eq!(grid(&at(&[("grid", "\"m s\" 50px / 2fr 1fr")])), ["50px", "2fr 1fr", "\"m s\"", "row", "auto", "auto"]);
+        // One name is the line at both ends.
+        let p = at(&[("gridColumn", "content"), ("gridRow", "2")]);
+        assert_eq!([p.get("gridColumnStart"), p.get("gridColumnEnd"), p.get("gridRowStart"), p.get("gridRowEnd")], [Some("content"), Some("content"), Some("2"), Some("auto")]);
     }
 
     #[test]

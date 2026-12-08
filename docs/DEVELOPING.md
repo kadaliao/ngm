@@ -163,6 +163,7 @@ until explained:
 | Borders | bench/remotion | 0 | 0.50 |
 | Decorations | bench/remotion | 0 | 3.39 |
 | Breaks | bench/remotion | 0 | 2.78 |
+| Grids | bench/remotion | 0 | 0.24 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -352,6 +353,13 @@ are noise: look at `uptime` first.
   that inherits it. A percentage is of the width the text wraps in, and
   counts as 0 when the box is sized by its content. Centered text is
   centered in what the indent leaves; right-aligned text doesn't move.
+- **`order` is the order items are laid out and painted in**, positioned
+  ones too (Chromium paints a `position: relative` flex item by its
+  order, not where it is in the document). `element` sorts a flex or
+  grid box's children; the paint order of positioned boxes comes from
+  `sequence`, which puts each child's run of items (from its index to
+  its `end`) in that order. Text and what is positioned absolutely
+  count as 0.
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma
@@ -362,6 +370,7 @@ are noise: look at `uptime` first.
 ## Not done yet
 
 - `<canvas>` 2D (including `measureText`, which some layout code uses).
+- `subgrid` and `masonry` (Taffy has neither); they stop the render.
 - A line broken at a soft hyphen (Chromium adds the hyphen and makes room
   for it), `hyphens: auto`; `min-content` and the other keywords in
   `min-`/`max-` sizes (Taffy takes lengths there). All stop the render.

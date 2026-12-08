@@ -229,11 +229,15 @@ struct Item<'d> {
     probe: Option<(NodeId, bool, bool)>,
     /// For a box standing in a line of text: the block the line is in.
     line_in: Option<usize>,
+    /// The items made while laying it out are those before this one.
+    end: usize,
+    /// Its children are in `order`, not the document's (a flex or grid box).
+    reordered: bool,
 }
 
 impl<'d> Item<'d> {
     fn new(kind: Kind<'d>, style: Rc<Computed>, node: NodeId) -> Item<'d> {
-        Item { kind, style, node, children: Vec::new(), cb: None, probe: None, line_in: None }
+        Item { kind, style, node, children: Vec::new(), cb: None, probe: None, line_in: None, end: 0, reordered: false }
     }
 }
 
@@ -626,6 +630,19 @@ impl<'d> Builder<'d, '_> {
                 }
             }
             children.append(&mut out_of_flow);
+            // A flex or grid box lays out and paints its items in `order`
+            // (text and what is positioned absolutely count as 0).
+            if matches!(style.display, Show::Flex | Show::Grid) {
+                let order = |c: &usize| {
+                    let it = &self.items[*c];
+                    match (&it.kind, it.style.get("position")) {
+                        (Kind::Text(..), _) | (_, Some("absolute" | "fixed")) => 0,
+                        _ => it.style.get("order").and_then(|o| o.trim().parse::<i32>().ok()).unwrap_or(0),
+                    }
+                };
+                children.sort_by_key(order);
+                self.items[i].reordered = true;
+            }
             if cb_here {
                 self.cbs.pop();
             }
@@ -635,6 +652,7 @@ impl<'d> Builder<'d, '_> {
         };
         self.items[i].node = node;
         self.items[i].children = children;
+        self.items[i].end = self.items.len();
         if let Some(cb) = cb {
             // Laid out in its containing block, painted where it is.
             self.moved.entry(cb).or_default().push(node);
@@ -1026,8 +1044,36 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
         }
     }
     let places = places(&b, &top, &boxes)?;
-    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places };
+    let seq = sequence(&b.items);
+    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places, seq: &seq };
     painter.page(&top)
+}
+
+/// Each item's place in the document as a flex or grid box's `order` has
+/// it, which positioned boxes are painted in (the items' own indexes are
+/// the document's order). A flex or grid box's children each made the
+/// items from their index to their `end`, so those runs are put in order.
+fn sequence(items: &[Item]) -> Vec<usize> {
+    fn walk(items: &[Item], from: usize, to: usize, seq: &mut [usize], next: &mut usize) {
+        let mut k = from;
+        while k < to {
+            seq[k] = *next;
+            *next += 1;
+            let it = &items[k];
+            if it.reordered {
+                for &c in &it.children {
+                    let end = if matches!(items[c].kind, Kind::Text(..)) { c + 1 } else { items[c].end };
+                    walk(items, c, end, seq, next);
+                }
+                k = it.end.max(k + 1);
+            } else {
+                k += 1;
+            }
+        }
+    }
+    let mut seq = vec![0; items.len()];
+    walk(items, 0, items.len(), &mut seq, &mut 0);
+    seq
 }
 
 /// Where each box laid out in a containing block further up than its
@@ -1229,6 +1275,21 @@ mod tests {
         assert!(e.contains("min-width: min-content"), "{e}");
         assert!(lower(r##"[{"t":"div","s":{"width":"fit-content","height":"max-content","wordBreak":"break-all","textWrap":"balance","textIndent":"2em hanging"}}]"##).is_ok());
         assert!(lower(r##"[{"t":"div","s":{"wordSpacing":"10%"},"c":["x"]}]"##).unwrap_err().contains("word-spacing"));
+        // Grids Taffy can't lay out.
+        let e = lower(r##"[{"t":"div","s":{"display":"grid","gridTemplateColumns":"subgrid"}}]"##).unwrap_err();
+        assert!(e.contains("grid-template-columns: subgrid"), "{e}");
+        assert!(lower(r##"[{"t":"div","s":{"display":"grid","gridTemplateColumns":"[a] repeat(auto-fill, minmax(10px, 1fr)) [b]","gridColumn":"a / span 2"}}]"##).is_ok());
+    }
+
+    #[test]
+    fn order_lays_out_and_paints_items() {
+        // Positioned items too are painted in order: the first goes over
+        // the second, which it follows.
+        let nodes = lowered(r##"[{"t":"div","s":{"display":"flex"},"c":[
+            {"t":"div","s":{"order":1,"width":10,"height":10,"background":"#ff0000","position":"relative"}},
+            {"t":"div","s":{"width":20,"height":10,"marginRight":-10,"background":"#00ff00","position":"relative"}}]}]"##);
+        let r = rects(&nodes);
+        assert_eq!(r.iter().map(|(c, x, _)| (c.as_str(), *x)).collect::<Vec<_>>(), [("#00ff00ff", 0.0), ("#ff0000ff", 10.0)], "{r:?}");
     }
 
     #[test]
