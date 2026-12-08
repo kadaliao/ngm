@@ -58,7 +58,7 @@ pub struct Sheet {
     pub keyframes: Vec<String>,
     /// Which pseudo-elements its rules style (for `::before` and
     /// `::after`, only those giving `content`: without it there is no box).
-    pseudo: [bool; 4],
+    pseudo: [bool; 5],
 }
 
 /// Where `@import`ed sheets come from: their text, by the name written.

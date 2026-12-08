@@ -8,7 +8,7 @@ use vello::kurbo::{Affine, BezPath, Point, Rect as KRect, Shape};
 
 use super::css::{self, Direction, Image, Length, RadialSize, Rgba, Units};
 use super::style::{Computed, Display as Show};
-use super::{svg, Assets, Element, Item, Kind, Measure};
+use super::{list, svg, Assets, Element, Item, Kind, Mark, Marker, Measure};
 use crate::display::{Clip, Effect, Group, Node, Paint, Style as Look, TextNode};
 use crate::render::fold::compose;
 
@@ -1562,6 +1562,9 @@ pub struct Lowering<'a, 'd> {
     /// Where the box whose children are being lowered is in the page,
     /// leaving transforms out: what its children's edges are snapped by.
     pub origin: (f64, f64),
+    /// Where each box lowered so far starts in the page, so: its left
+    /// edge (for list markers outside it).
+    pub lefts: Vec<f64>,
 }
 
 /// Pictures in `nodes` drawn with their pixels as squares
@@ -1678,6 +1681,10 @@ impl Lowering<'_, '_> {
         let item = &self.items[i];
         let l = *self.taffy.layout(item.node).map_err(|e| e.to_string())?;
         let ((x, y), w, h) = (self.location(i, &l), l.size.width as f64, l.size.height as f64);
+        if let Kind::Marker(m) = &item.kind {
+            self.marker(item, m, (x, y), out);
+            return Ok(());
+        }
         if let Kind::Text(node, decos) = &item.kind {
             let b = KRect::new(x, y, x + w, y + h);
             if !decos.is_empty() && item.style.visible {
@@ -1713,6 +1720,7 @@ impl Lowering<'_, '_> {
         // the padding box inside it (borders are whole pixels), and the
         // content box on its own. Clip paths and masks aren't.
         let o = (self.origin.0 + x, self.origin.1 + y);
+        self.lefts[i] = o.0;
         let (bx_p, content_p) = (snapped(o, bx), snapped(o, content_box));
         let padding_p = KRect::new(bx_p.x0 + border[3], bx_p.y0 + border[0], bx_p.x1 - border[1], bx_p.y1 - border[2]);
         let r = radii(&s, &u, w, h);
@@ -1971,6 +1979,46 @@ impl Lowering<'_, '_> {
             }
         }
         Ok(Some((out, luminance.unwrap_or(false))))
+    }
+
+    /// A list item's marker, its line box's top left at `at` (in its
+    /// line, from the line's block): outside the item, its text ends
+    /// where the item's border box starts, on the line's baseline; a
+    /// shape is a square as wide as two thirds of its font's ascent,
+    /// halved, set down from the ascent (measured in Chromium), filled
+    /// (disc, square) or stroked 1px wide on its edge (circle), on whole
+    /// pixels.
+    fn marker(&mut self, item: &Item, m: &Marker, at: (f64, f64), out: &mut Vec<Node>) {
+        let s = &item.style;
+        if !s.visible {
+            return;
+        }
+        let end = m.li.map(|li| self.lefts[li] - self.origin.0);
+        match &m.mark {
+            Mark::Text(node) => {
+                let (w, h) = self.text.measure(node, None);
+                let end = end.unwrap_or(at.0);
+                self.text_nodes(item, node, KRect::new(end - w as f64, at.1, end, at.1 + h as f64), out, true);
+            }
+            Mark::Shape(shape) => {
+                let base = self.text.baselines(&m.line).map_or(0.0, |b| b.0);
+                let ascent = self.text.font_metrics(&m.line).map_or(0.0, |f| f.0).round() as i64;
+                let (side, drop) = list::bullet(ascent);
+                let left = match end {
+                    Some(end) => end - list::outside_offset(ascent) as f64 + 1.0,
+                    None => at.0,
+                };
+                let top = at.1 + base - (ascent - drop) as f64;
+                let r = snapped(self.origin, KRect::new(left, top, left + side as f64, top + side as f64));
+                let color = Paint::Color(hex(s.color));
+                let (cx, cy, radius) = (r.center().x, r.center().y, r.width() / 2.0);
+                out.push(match shape {
+                    list::Shape::Disc => Node::Circle { cx, cy, r: radius, style: look(color) },
+                    list::Shape::Circle => Node::Circle { cx, cy, r: radius, style: Look { fill: None, stroke: Some(color), ..look(Paint::Color("#00000000".into())) } },
+                    list::Shape::Square => Node::Rect { x: r.x0, y: r.y0, width: r.width(), height: r.height(), radius: 0.0, radii: None, style: look(color) },
+                });
+            }
+        }
     }
 
     /// Only the text under item `i`, drawn opaque: what `background-clip:

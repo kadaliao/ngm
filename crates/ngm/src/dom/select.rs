@@ -150,6 +150,7 @@ pub enum PseudoElement {
     After,
     FirstLine,
     FirstLetter,
+    Marker,
 }
 
 #[derive(Clone, Debug)]
@@ -703,6 +704,7 @@ impl Parser<'_> {
                 "after" => Some(PseudoElement::After),
                 "first-line" => Some(PseudoElement::FirstLine),
                 "first-letter" => Some(PseudoElement::FirstLetter),
+                "marker" => Some(PseudoElement::Marker),
                 _ => None,
             };
             return Some((Simple::Element(pe), name == "selection" || name.starts_with("-webkit-")));

@@ -195,9 +195,15 @@ specificity, `@layer`, `!important`, nesting, `@media` (against the
 video's size), `@supports`, `@import`, `@property`; `<style>` elements
 count too. `::before` and `::after` make boxes as in Chromium (`content`
 with strings, `attr()` and quotation marks, `<q>`'s too, laid out like any
-element: inline, as blocks, flex or grid items, positioned overlays);
-counters and pictures in `content`, `::first-line` and `::first-letter`
-stop the render with an error, for now.
+element: inline, as blocks, flex or grid items, positioned overlays).
+List items have their markers, placed and sized as Chromium draws them:
+discs, circles and squares, numbers (decimal, with a leading zero,
+roman, alphabetic, Greek) and strings, outside or inside the item,
+numbered by the list's `start` and `reversed` and the items' `value`,
+styled by `::marker` (Tailwind's `marker:`). Counters and pictures in
+`content`, other counter styles, `list-style-image`, `counter-reset`
+of `list-item`, `::first-line` and `::first-letter` stop the render with
+an error, for now.
 
 Fonts load the way a browser loads them: `@font-face` in a sheet (files
 next to it, in `public/`, or on the network), `FontFace` and
@@ -248,6 +254,8 @@ in perspective and in `preserve-3d` (about 0.8/255);
 [`Clipping.tsx`](bench/remotion/src/Clipping.tsx) for `clip-path` (about
 0.3/255); [`Generated.tsx`](bench/remotion/src/Generated.tsx) for
 `::before` and `::after` (about 0.3/255);
+[`Lists.tsx`](bench/remotion/src/Lists.tsx) for list markers (about
+0.4/255);
 [`Leading.tsx`](bench/remotion/src/Leading.tsx) for the height of lines
 whose inline elements have sizes and line heights of their own, raised
 text in raised text too (about 0.8/255);

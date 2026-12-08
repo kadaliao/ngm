@@ -223,7 +223,7 @@ const ANIMATION: &str = "CSS animations run on a clock, not the frame; animate w
 pub fn check(name: &str, value: &str, cx: &Context) -> Result<(), String> {
     let value = value.trim();
     let lower = value.to_ascii_lowercase();
-    if WIDE.contains(&lower.as_str()) || INERT.contains(&name) {
+    if WIDE.contains(&lower.as_str()) || (INERT.contains(&name) && !name.starts_with("counter")) {
         return Ok(());
     }
     let cant = |hint: &str| {
@@ -235,6 +235,11 @@ pub fn check(name: &str, value: &str, cx: &Context) -> Result<(), String> {
         return cant("attr() isn't substituted");
     }
     let words: Vec<&str> = lower.split_whitespace().collect();
+    // The list-item counter numbers list items' markers.
+    if matches!(name, "counterReset" | "counterIncrement" | "counterSet") {
+        let list_item = self::words(&lower).contains(&"list-item");
+        return if list_item { cant("ngm numbers list items by their lists' `start` and `reversed` and their `value` only") } else { Ok(()) };
+    }
     match name {
         // The UA's spelling and grammar marks.
         "textDecorationLine" => {
@@ -517,17 +522,18 @@ pub fn valid(name: &str, value: &str) -> Option<bool> {
         }
         "cornerTopLeftShape" | "cornerTopRightShape" | "cornerBottomLeftShape" | "cornerBottomRightShape" | "cornerStartStartShape" | "cornerStartEndShape" | "cornerEndStartShape" | "cornerEndEndShape" => n == 1 && is_corner(w[0]),
         "animation" | "webkitAnimation" => super::css::split(&lower, ',').iter().all(|layer| animation_layer_valid(&words(layer))),
+        "counterReset" | "counterIncrement" | "counterSet" => counters_valid(&w),
         "animationName" | "webkitAnimationName" => super::css::split(v, ',').iter().all(|x| x.eq_ignore_ascii_case("none") || is_string(x) || (is_ident(x) && !x.eq_ignore_ascii_case("default") && !WIDE.contains(&x.to_ascii_lowercase().as_str()))),
-        "colorScheme" => (n == 1 && w[0] == "normal") || (n >= 1 && w.iter().filter(|x| **x == "only").count() <= 1 && w.iter().any(|x| *x != "only") && w.iter().all(|x| is_ident(x) && !matches!(*x, "normal" | "default"))),
+        "colorScheme" => (n == 1 && w[0] == "normal") || (n >= 1 && w.iter().filter(|x| **x == "only").count() <= 1 && w.iter().any(|x| *x != "only") && w.iter().all(|x| custom_ident(x) && *x != "normal")),
         "contain" => {
             one(&["none", "strict", "content"]) || (n >= 1 && distinct(&w) && w.iter().all(|x| matches!(*x, "size" | "inline-size" | "layout" | "style" | "paint")) && !(w.contains(&"size") && w.contains(&"inline-size")))
         }
         "containerType" => one(&["normal", "size", "inline-size", "scroll-state"]) || (n == 2 && w.contains(&"scroll-state") && (w.contains(&"size") || w.contains(&"inline-size"))),
         "container" => match lower.split_once('/') {
-            None => n >= 1 && (lower == "none" || w.iter().all(|x| is_ident(x) && !matches!(*x, "none" | "and" | "or" | "not" | "default"))),
+            None => n >= 1 && (lower == "none" || w.iter().all(|x| custom_ident(x) && !matches!(*x, "none" | "and" | "or" | "not"))),
             Some((names, ty)) => {
-                let names = super::css::split(names, ' ');
-                (names == ["none"] || (!names.is_empty() && names.iter().all(|x| is_ident(x) && !matches!(*x, "none" | "and" | "or" | "not" | "default")))) && valid("containerType", ty) == Some(true)
+                let names = words(names);
+                (names == ["none"] || (!names.is_empty() && names.iter().all(|x| custom_ident(x) && !matches!(*x, "none" | "and" | "or" | "not")))) && valid("containerType", ty) == Some(true)
             }
         },
         "content" => content_valid(v),
@@ -752,8 +758,23 @@ fn is_string(s: &str) -> bool {
 fn words(s: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let (mut depth, mut quote, mut start) = (0i32, None, 0usize);
-    for (i, c) in s.char_indices() {
+    let mut chars = s.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
         match (quote, c) {
+            // An escape: the character after it, or up to six hex digits
+            // and one white space (which is part of the escape).
+            (_, '\\') => {
+                if let Some((_, n)) = chars.next()
+                    && n.is_ascii_hexdigit()
+                {
+                    for _ in 0..5 {
+                        if chars.next_if(|(_, c)| c.is_ascii_hexdigit()).is_none() {
+                            break;
+                        }
+                    }
+                    chars.next_if(|(_, c)| c.is_whitespace());
+                }
+            }
             (Some(q), _) if c == q => quote = None,
             (Some(_), _) => {}
             (None, '"' | '\'') => quote = Some(c),
@@ -774,9 +795,67 @@ fn words(s: &str) -> Vec<&str> {
     out
 }
 
+/// `none`, or counter names each with an integer or not (Chromium 158
+/// takes no `reversed()` in counter-reset).
+fn counters_valid(w: &[&str]) -> bool {
+    if w == ["none"] {
+        return true;
+    }
+    let integer = |x: &str| {
+        let digits = x.strip_prefix(['+', '-']).unwrap_or(x);
+        (!digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())) || x.starts_with("calc(")
+    };
+    let mut i = 0;
+    while i < w.len() {
+        if !custom_ident(w[i]) || w[i] == "none" {
+            return false;
+        }
+        i += 1;
+        if i < w.len() && integer(w[i]) {
+            i += 1;
+        }
+    }
+    !w.is_empty()
+}
+
+/// A name of the author's: an identifier that isn't a CSS-wide keyword
+/// or `default` (lowercase `x`).
+fn custom_ident(x: &str) -> bool {
+    is_ident(x) && x != "default" && !WIDE.contains(&x)
+}
+
+/// An identifier, escapes taken (a character, or up to six hex digits
+/// and one white space after them).
 fn is_ident(s: &str) -> bool {
     let body = s.strip_prefix("--").or_else(|| s.strip_prefix('-')).unwrap_or(s);
-    body.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_' || !c.is_ascii()) && body.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_' || !c.is_ascii())
+    let mut chars = body.chars().peekable();
+    let mut first = true;
+    while let Some(c) = chars.next() {
+        let ok = if c == '\\' {
+            match chars.next() {
+                None | Some('\n') => false,
+                Some(h) if h.is_ascii_hexdigit() => {
+                    for _ in 0..5 {
+                        if chars.next_if(char::is_ascii_hexdigit).is_none() {
+                            break;
+                        }
+                    }
+                    chars.next_if(|c| c.is_whitespace());
+                    true
+                }
+                Some(_) => true,
+            }
+        } else if first {
+            c.is_alphabetic() || c == '_' || !c.is_ascii()
+        } else {
+            c.is_alphanumeric() || c == '-' || c == '_' || !c.is_ascii()
+        };
+        if !ok {
+            return false;
+        }
+        first = false;
+    }
+    !first
 }
 
 /// A color as Chromium reads one, by its form (a function's arguments

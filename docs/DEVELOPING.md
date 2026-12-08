@@ -65,6 +65,7 @@ crates/ngm/src/
                      media cues
     sheet.rs select.rs  style sheets, selectors, the cascade
     generated.rs     ::before and ::after as elements, content, quotes
+    list.rs          list markers: counter styles, bullet geometry
     style.rs         computed style; UA defaults; font-family mapping;
                      shorthands and other names to the longhands read
     support.rs       every CSS property Chromium knows: read, inert, or
@@ -173,6 +174,7 @@ until explained:
 | Canvas | bench/remotion | 0 | 0.46 |
 | Pictures | bench/remotion | 0 | 0.33 |
 | Vectors | bench/remotion | 30 | 0.48 |
+| Lists | bench/remotion | 0 | 0.40 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -627,6 +629,32 @@ are noise: look at `uptime` first.
   screenshot, so comparing I420 stills cost 1 to 1.5/255 of nothing but
   that (the numbers above fell by it in December 2026).
 
+- **List markers, measured from Chromium** (`Builder::marker`,
+  `list.rs`, `Lowering::marker`). A list item's number is its `value`,
+  or one on from the item before in its list (the nearest `<ol>`,
+  `<ul>` or `<menu>`, else its parent; one back if `reversed`), or the
+  list's `start` (reversed: as many as its `<li>`s). The marker is
+  styled by `::marker` (the browser's `tabular-nums`, `white-space:
+  pre`, `text-transform: none`, then the sheets', only fonts, color,
+  text spacing, `line-height`, `text-shadow`, `text-transform` and
+  `content`: Chromium ignores boxes, backgrounds, opacity, `text-indent`
+  and `vertical-align` there). Outside, it is a box of no width at the
+  start of the item's first line (passed down to the first block that
+  has a line, and back if that has none; an empty item gets a line of
+  its own): it raises the line by its ascent and half-leading, not its
+  descent (a 26px marker in 18px text: 29px lines, not 31), and its text
+  ends where the item's border box starts, padding and borders between
+  them. Its underline isn't the item's; an inside marker's is. Inside, a
+  number is text in the line, a shape a box of bullet + 2px with -1px
+  and 1em margins; white space after either collapses as at the line's
+  start. Shapes, from A, the marker font's rounded ascent: a square of
+  side (A·2/3 + 1) / 2 (integers), A − 3(A − A·2/3)/2 above the
+  baseline, outside 1px into a box starting A·2/3 + 8 before the item;
+  on whole pixels; a disc filled, a circle stroked 1px on its edge. A
+  `<ul>` in one list has circles, in two squares; lists in lists have no
+  margins above and below. Skia's anti-aliasing (by distance from pixel
+  centers) makes a 5px disc a little fuller than Vello's.
+
 ## Not done yet
 
 - SVG filters: more than one shadow or glow under one picture (Figma's
@@ -640,10 +668,14 @@ are noise: look at `uptime` first.
   `isPointInPath`, and `source-in`, `source-out` or `destination-atop`
   inside a `clip()`; all stop the render. Reading its pixels back can't
   be done.
-- Counters (`counter()` in `content`), pictures in `content`,
-  `::first-line`, `::first-letter`, quotation marks for a `lang` other
-  than English: all stop the render. `::marker` is read only for list
-  markers, which stop it too.
+- Counters (`counter()` in `content`, and `counter-reset`,
+  `-increment` or `-set` of `list-item`, which would renumber list
+  items), pictures in `content`, `::first-line`, `::first-letter`,
+  quotation marks for a `lang` other than English: all stop the render.
+  So do list markers that are pictures (`list-style-image`), of other
+  counter styles (armenian, cjk…), right to left, on a pseudo-element,
+  or outside an item whose first line can't be found (one that starts
+  with a flex box or a picture, or has only empty blocks).
 - `subgrid` and `masonry` (Taffy has neither); they stop the render.
 - A line broken at a soft hyphen (Chromium adds the hyphen and makes room
   for it), `hyphens: auto`; `min-content` and the other keywords in

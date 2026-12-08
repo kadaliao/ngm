@@ -76,6 +76,7 @@ fn name(pe: PseudoElement) -> &'static str {
         PseudoElement::After => "after",
         PseudoElement::FirstLine => "first-line",
         PseudoElement::FirstLetter => "first-letter",
+        PseudoElement::Marker => "marker",
     }
 }
 
@@ -272,6 +273,22 @@ fn attr(args: &str) -> Option<Part> {
         },
     };
     Some(Part::Attr(name.to_ascii_lowercase(), fallback))
+}
+
+/// The text of a value that is only strings (`"→ "`); None otherwise.
+pub fn only_strings(v: &str) -> Option<String> {
+    let v = v.trim();
+    if !v.starts_with(['"', '\'']) {
+        return None;
+    }
+    let mut out = String::new();
+    for part in parts(v) {
+        match part {
+            Part::Text(t) => out.push_str(&t),
+            _ => return None,
+        }
+    }
+    Some(out)
 }
 
 /// The CSS string starting at `s[at]` (a quote), escapes read; and where

@@ -35,6 +35,7 @@ overflow-clip-margin text-box-trim text-box-edge text-emphasis-style -webkit-box
 -webkit-box-flex -webkit-box-ordinal-group -webkit-box-pack -webkit-box-reflect -webkit-text-security
 -webkit-mask-box-image-source corner-shape corner-top-left-shape animation animation-name color-scheme contain
 container-type container content font initial-letter grid-template-areas transform translate rotate scale
+counter-reset counter-increment counter-set
 `.trim().split(/\s+/);
 
 // Every property is tried with every one of these.
@@ -123,6 +124,11 @@ const VALUES = [
   "50% 2", "x", "y y 10deg", "rotate(10deg", "translate()", "scale(2,)", "rotate(0.5turn) translate(-10px, 0)",
   "translate(10px, 20px, 30px)", "scale(1, 2, 3)", "rotateZ(-0.25turn)", "translate(0)", "translate(1em, -50%)",
   "scale(-1, 1) rotate(90deg)", "none rotate(1deg)", "rotate(1deg) none",
+  // Counters.
+  "list-item 2", "list-item -1", "list-item +3", "a 1 b", "a b 2", "list-item 2 3", "list-item 2.5", "list-item 1e1",
+  "list-item calc(1 + 1)", "list-item calc(1.5)", "reversed(list-item)", "reversed(list-item) 3", "reversed(a) b",
+  "reversed(none)", "reversed()", "reversed(a b)", "a none", "none a", "default", "a default", "a inherit", "A 1 a 2",
+  "\\61 1", "-a 1", "--a 1", "-1a", "_a", "a1", "LIST-ITEM", "\u00e9 2", "a 2147483648",
 ];
 
 async function chromium() {

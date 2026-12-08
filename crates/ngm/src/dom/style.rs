@@ -1100,9 +1100,9 @@ pub struct Computed {
     pub text_transform: Rc<str>,
     pub white_space: WhiteSpace,
     pub text_shadows: Rc<Vec<Shadow>>,
-    /// list-style-type and list-style-image, inherited: what a list
-    /// item's marker would be.
-    pub list_style: Rc<(String, String)>,
+    /// list-style-type, list-style-image and list-style-position,
+    /// inherited: what a list item's marker would be, and where.
+    pub list_style: Rc<(String, String, String)>,
     /// The lines of this box's text-decoration and its ancestors', which
     /// are drawn across the in-flow content inside, the innermost last.
     pub decorations: Rc<Vec<Decoration>>,
@@ -1196,7 +1196,7 @@ impl Computed {
             text_transform: "none".into(),
             white_space: WhiteSpace::Normal,
             text_shadows: Rc::new(Vec::new()),
-            list_style: Rc::new(("disc".into(), "none".into())),
+            list_style: Rc::new(("disc".into(), "none".into(), "outside".into())),
             decorations: Rc::new(Vec::new()),
             underline_offset: None,
             skip_ink: true,
@@ -1550,9 +1550,9 @@ impl Computed {
                 Some(v) => Rc::new(css::shadows(v)),
                 None => parent.text_shadows.clone(),
             },
-            list_style: match (get("listStyleType"), get("listStyleImage")) {
-                (None, None) => parent.list_style.clone(),
-                (t, i) => Rc::new((t.unwrap_or(&parent.list_style.0).to_string(), i.unwrap_or(&parent.list_style.1).to_string())),
+            list_style: match (get("listStyleType"), get("listStyleImage"), get("listStylePosition")) {
+                (None, None, None) => parent.list_style.clone(),
+                (t, i, p) => Rc::new((t.unwrap_or(&parent.list_style.0).to_string(), i.unwrap_or(&parent.list_style.1).to_string(), p.unwrap_or(&parent.list_style.2).to_string())),
             },
             decorations,
             underline_offset,

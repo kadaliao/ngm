@@ -11,6 +11,7 @@
 
 pub mod css;
 mod generated;
+mod list;
 mod paint;
 pub mod select;
 pub mod sheet;
@@ -97,14 +98,7 @@ fn unsupported_element(el: &Element, style: &Computed, own: &[(String, String)])
             }
             "ngm can't draw a <button> as the system does; give it a background or a border, or `appearance: none`"
         }
-        _ => {
-            // A list item's marker.
-            let (ty, image) = &*style.list_style;
-            if style.get("display") == Some("list-item") && (ty != "none" || image != "none") {
-                return Err(format!("ngm can't draw list markers yet (`list-style-type: {ty}`); set `list-style: none` and draw them yourself"));
-            }
-            return Ok(());
-        }
+        _ => return Ok(()),
     };
     Err(why.to_string())
 }
@@ -279,6 +273,36 @@ enum Kind<'d> {
     /// elements in it drawn with backgrounds or borders (as indexes into
     /// `Builder::decos`), each with the spans it holds.
     Text(TextNode, Vec<(usize, Vec<usize>)>),
+    /// A list item's marker, standing in its first line: a box of no
+    /// width outside it, or a shape at its start inside it.
+    Marker(Box<Marker>),
+}
+
+/// What a marker standing in a line draws (`Builder::marker`).
+struct Marker {
+    /// The list item, for a marker outside it: the marker ends where the
+    /// item's border box starts.
+    li: Option<usize>,
+    /// Its text (outside), or its shape.
+    mark: Mark,
+    /// A line of the marker's text, or of an "x" in its font: the line box
+    /// it brings to the line, and the font a shape is sized by.
+    line: TextNode,
+}
+
+enum Mark {
+    Text(TextNode),
+    Shape(list::Shape),
+}
+
+/// Where a list's items are in their numbering (`Builder::ordinal`).
+#[derive(Clone, Copy)]
+struct Numbering {
+    last: i64,
+    /// How many items have been numbered, and how many a reversed list
+    /// with no `start` counted beforehand (its first number).
+    numbered: i64,
+    counted: Option<i64>,
 }
 
 /// An SVG file as a picture: a document of its own, styled by its own
@@ -351,11 +375,14 @@ struct Piece {
     alpha: f32,
     /// The inline element it is in (for a box, the one the box is in).
     inline: Option<Rc<InlineEl>>,
+    /// A list marker: white space after it is collapsed as at the start
+    /// of the line (measured in Chromium, inside markers too).
+    marker: bool,
 }
 
 impl Piece {
     fn new(text: String, style: Rc<Computed>, decos: &Rc<Vec<usize>>) -> Piece {
-        Piece { text, style, decos: decos.clone(), before: 0.0, after: 0.0, atomic: None, valign: display::VAlign::Baseline, alpha: 1.0, inline: None }
+        Piece { text, style, decos: decos.clone(), before: 0.0, after: 0.0, atomic: None, valign: display::VAlign::Baseline, alpha: 1.0, inline: None, marker: false }
     }
 }
 
@@ -368,6 +395,47 @@ struct InlineEl {
 }
 
 /// An element's `vertical-align`.
+/// The elements that hold list items as a list.
+fn is_list(tag: &str) -> bool {
+    matches!(tag, "ol" | "ul" | "menu")
+}
+
+/// Whether tree node `k` is an `<li>` that `list` holds (for counting a
+/// reversed list's items; one hidden by its attribute doesn't count).
+fn owned_item(tree: &Tree, k: usize, list: usize) -> bool {
+    let n = &tree.nodes[k];
+    n.tag == "li"
+        && n.el.is_some_and(|e| e.attr("hidden").is_none())
+        && std::iter::successors(n.parent, |&p| tree.nodes[p].parent).find(|&p| is_list(&tree.nodes[p].tag)).or(n.parent) == Some(list)
+}
+
+/// HTML's rules for parsing integers: white space, a sign, digits;
+/// what follows the digits is ignored.
+fn html_integer(v: &str) -> Option<i64> {
+    let v = v.trim_start_matches([' ', '\t', '\n', '\r', '\x0c']);
+    let (sign, rest) = match v.strip_prefix('-') {
+        Some(r) => (-1, r),
+        None => (1, v.strip_prefix('+').unwrap_or(v)),
+    };
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse::<i64>().ok().map(|n| sign * n)
+}
+
+/// Whether a `::marker` takes property `k` (measured in Chromium: fonts,
+/// color, text spacing, line height, text shadows and transforms do;
+/// boxes, backgrounds, opacity, text-indent and vertical-align don't).
+fn for_marker(k: &str) -> bool {
+    k.starts_with("font")
+        || k.starts_with("animation")
+        || k.starts_with("transition")
+        || k.starts_with("textEmphasis")
+        || k.starts_with("--")
+        || matches!(
+            k,
+            "color" | "content" | "direction" | "unicodeBidi" | "whiteSpace" | "whiteSpaceCollapse" | "textWrap" | "textWrapMode" | "letterSpacing" | "wordSpacing" | "lineHeight" | "textShadow" | "textTransform" | "textCombineUpright" | "tabSize"
+        )
+}
+
 fn valign(s: &Computed, viewport: (f32, f32)) -> display::VAlign {
     use display::VAlign::*;
     match s.get("verticalAlign") {
@@ -411,6 +479,15 @@ struct Builder<'d, 'a> {
     /// Where inline boxes drawing text decorations sit in their lines
     /// (`vertical-align`, as raised by what they're in), by decoration.
     raised: HashMap<u32, display::VAlign>,
+    /// Markers outside their list items waiting for a line: the marker's
+    /// item, and the box whose next line of text takes it (the list item,
+    /// or the block its first line is in).
+    markers: Vec<(usize, usize)>,
+    /// Each list's numbering, by the list (in the selector tree); and
+    /// what it was before each change, so a line laid out again as boxes
+    /// (`inline`) doesn't number its items twice.
+    lists: HashMap<usize, Numbering>,
+    numbered: Vec<(usize, Option<Numbering>)>,
 }
 
 const REPLACED: &[&str] = &["img", "svg", "video", "canvas", "iframe"];
@@ -438,6 +515,41 @@ impl<'d> Builder<'d, '_> {
         }
         if el.t == "abbr" && el.attr("title").is_some() {
             own.push(("textDecoration".to_string(), "underline dotted".to_string()));
+        }
+        // Lists in lists: no margins above and below; a <ul> in one list
+        // has circles, in two or more squares.
+        if matches!(el.t.as_str(), "ul" | "ol" | "menu" | "dir" | "dl")
+            && let Some(node) = self.tree.of(el)
+        {
+            let tree = &self.tree;
+            let up = || std::iter::successors(tree.nodes[node].parent, |&k| tree.nodes[k].parent).map(|k| tree.nodes[k].tag.as_str());
+            if up().any(|t| matches!(t, "ul" | "ol" | "menu" | "dir" | "dl")) {
+                own.push(("marginTop".to_string(), "0".to_string()));
+                own.push(("marginBottom".to_string(), "0".to_string()));
+            }
+            if el.t == "ul" {
+                match up().filter(|t| matches!(*t, "ul" | "ol")).count() {
+                    0 => {}
+                    1 => own.push(("listStyleType".to_string(), "circle".to_string())),
+                    _ => own.push(("listStyleType".to_string(), "square".to_string())),
+                }
+            }
+        }
+        // A list's or item's `type`.
+        if matches!(el.t.as_str(), "ol" | "ul" | "li")
+            && let Some(t) = el.attr("type")
+        {
+            let ty = match t.trim() {
+                "1" => Some("decimal"),
+                "a" => Some("lower-alpha"),
+                "A" => Some("upper-alpha"),
+                "i" => Some("lower-roman"),
+                "I" => Some("upper-roman"),
+                t => ["disc", "circle", "square", "none"].into_iter().find(|k| k.eq_ignore_ascii_case(t)),
+            };
+            if let Some(ty) = ty {
+                own.push(("listStyleType".to_string(), ty.to_string()));
+            }
         }
         // Width and height attributes are styles of the lowest rank; a
         // canvas's are its bitmap's size, which is only its natural size.
@@ -468,6 +580,132 @@ impl<'d> Builder<'d, '_> {
     /// their `s`, `var()` filled in: svg.rs reads them before attributes,
     /// as SVG has it. `parent` is `el`'s computed style.
     /// CSS animations on them stop the render, as on other elements.
+    /// The marker of list item `el` (item `i`, styled `style`), its
+    /// number taken: a piece for its first line, and whether the marker
+    /// is outside the item (a box of no width there, drawn before the
+    /// item's start); None if it has none.
+    fn marker(&mut self, el: &'d Element, style: &Rc<Computed>, i: usize) -> Result<Option<(Piece, bool)>, String> {
+        let at = |e: String| format!("{e}, on {}", describe(el));
+        let node = self.tree.of(el);
+        let n = match node {
+            Some(node) => self.ordinal(el, node),
+            None => 1,
+        };
+        let (ty, image, position) = &*style.list_style;
+        // ::marker's style: the browser's sheet's, then the page's sheets'
+        // of what applies to a marker (Chromium leaves out the rest).
+        let mut own: Vec<(String, String)> = [("fontVariantNumeric", "tabular-nums"), ("whiteSpace", "pre"), ("textTransform", "none")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        if let Some(node) = node {
+            own.extend(self.styles.cascade_pseudo(&self.tree, node, select::PseudoElement::Marker).into_iter().filter(|(k, _)| for_marker(k)));
+        }
+        let ms = Computed::of(style, "::marker", &own, self.viewport);
+        let mark = match ms.get("content").map(str::trim).unwrap_or("normal") {
+            "normal" if image != "none" => return Err(at(format!("ngm can't draw a picture as a list marker yet (`list-style-image: {image}`)"))),
+            "normal" => list::mark(ty, n).map_err(at)?,
+            "none" => None,
+            v => Some(list::Mark::Text(generated::only_strings(v).ok_or_else(|| at(format!("ngm can't draw a ::marker with `content: {v}` yet; give it a string")))?)),
+        };
+        let Some(mark) = mark else { return Ok(None) };
+        if node.is_none() {
+            return Err(at("ngm can't draw a list marker on a pseudo-element yet".into()));
+        }
+        if [style.get("direction"), ms.get("direction")].contains(&Some("rtl")) {
+            return Err(at("ngm can't draw list markers right to left yet".into()));
+        }
+        own.retain(|(k, _)| k != "content");
+        let ms = Rc::new(self.checked(el, ms, &own, style)?);
+        let outside = position != "inside";
+        let text_of = |b: &Self, text: String| -> Result<TextNode, String> {
+            let (mut spans, _, _, inlines) = spans(&[Piece::new(text, ms.clone(), &Rc::default())], &b.raised)?;
+            // Lines drawn across the item don't reach a marker outside it.
+            for s in &mut spans {
+                s.decorations.clear();
+            }
+            let mut node = text_node(spans, inlines, &ms, false);
+            node.align = Some("right".into());
+            Ok(node)
+        };
+        let (mark, line) = match mark {
+            list::Mark::Text(t) if !outside => {
+                let mut p = Piece::new(t, ms.clone(), &Rc::default());
+                p.marker = true;
+                return Ok(Some((p, false)));
+            }
+            list::Mark::Text(t) => {
+                let node = text_of(self, t)?;
+                (Mark::Text(node.clone()), node)
+            }
+            list::Mark::Shape(shape) => (Mark::Shape(shape), text_of(self, "x".into())?),
+        };
+        let m = self.items.len();
+        let leaf = self.taffy.new_leaf(Style::default()).map_err(|e| e.to_string())?;
+        let mut item = Item::new(Kind::Marker(Box::new(Marker { li: outside.then_some(i), mark, line })), ms, leaf);
+        item.end = m + 1;
+        item.parent = Some(i);
+        item.line_in = Some(i);
+        self.items.push(item);
+        let mut p = Piece::new(String::new(), style.clone(), &Rc::default());
+        p.atomic = Some(m);
+        p.marker = true;
+        Ok(Some((p, outside)))
+    }
+
+    /// Puts the markers waiting for a line in box `i` at the start of
+    /// `pieces`, if those make a line (or `force`).
+    fn mark_line(&mut self, i: usize, pieces: &mut Vec<Piece>, style: &Rc<Computed>, force: bool) {
+        let line = force || pieces.iter().any(|p| p.atomic.is_some() || p.before > 0.0 || p.after > 0.0 || !p.text.trim().is_empty());
+        if !line || !self.markers.iter().any(|m| m.1 == i) {
+            return;
+        }
+        let mut marks = Vec::new();
+        self.markers.retain(|&(m, owner)| {
+            if owner == i {
+                marks.push(m);
+            }
+            owner != i
+        });
+        let marks = marks.into_iter().map(|m| {
+            self.items[m].line_in = Some(i);
+            let mut p = Piece::new(String::new(), style.clone(), &Rc::default());
+            p.atomic = Some(m);
+            p.marker = true;
+            p
+        });
+        pieces.splice(0..0, marks.collect::<Vec<_>>());
+    }
+
+    /// The number of list item `el` (`node` in the selector tree), in the
+    /// list that holds it (its nearest `<ol>`, `<ul>` or `<menu>`, or its
+    /// parent if none): its `value`, or one on from the item before it in
+    /// the list (one back if the list is `reversed`), or the list's
+    /// `start` (for a reversed list, as many as its items).
+    fn ordinal(&mut self, el: &Element, node: usize) -> i64 {
+        let tree = &self.tree;
+        let parent = tree.nodes[node].parent;
+        let list = std::iter::successors(parent, |&k| tree.nodes[k].parent).find(|&k| is_list(&tree.nodes[k].tag)).or(parent).unwrap_or(node);
+        let ol = tree.nodes[list].el.filter(|e| e.t == "ol");
+        let reversed = ol.is_some_and(|e| e.attr("reversed").is_some());
+        let value = if el.t == "li" { el.attr("value").and_then(|v| html_integer(&v)) } else { None };
+        let start = ol.and_then(|e| e.attr("start")).and_then(|v| html_integer(&v));
+        let was = self.lists.get(&list).copied();
+        let counted = match was {
+            Some(w) => w.counted,
+            None if reversed && start.is_none() => Some((0..tree.nodes.len()).filter(|&k| owned_item(tree, k, list)).count() as i64),
+            None => None,
+        };
+        let n = match (value, was) {
+            (Some(v), _) => v,
+            (None, Some(w)) => w.last + if reversed { -1 } else { 1 },
+            (None, None) => start.or(counted).unwrap_or(1),
+        };
+        self.numbered.push((list, was));
+        self.lists.insert(list, Numbering { last: n, numbered: was.map_or(0, |w| w.numbered) + 1, counted });
+        n
+    }
+
     fn svg_styled(&self, el: &Element, parent: &Computed) -> Result<Element, String> {
         self.svg_cascade(el, parent, &self.tree, &self.styles, false)
     }
@@ -692,7 +930,7 @@ impl<'d> Builder<'d, '_> {
             return Ok(false);
         }
         let start = pieces.len();
-        let mark = (self.items.len(), self.atomics.len());
+        let mark = (self.items.len(), self.atomics.len(), self.numbered.len());
         if el.t == "br" {
             let mut p = Piece::new("\n".into(), Rc::new(Computed { white_space: WhiteSpace::Pre, ..(**style).clone() }), decos);
             p.inline = within.cloned();
@@ -747,6 +985,13 @@ impl<'d> Builder<'d, '_> {
                 }
                 self.items.truncate(mark.0);
                 self.atomics.truncate(mark.1);
+                self.markers.retain(|m| m.0 < mark.0);
+                for (list, was) in self.numbered.drain(mark.2..).rev() {
+                    match was {
+                        Some(w) => self.lists.insert(list, w),
+                        None => self.lists.remove(&list),
+                    };
+                }
                 return Ok(false);
             }
         }
@@ -785,38 +1030,7 @@ impl<'d> Builder<'d, '_> {
                 }
             }
         }
-        let node = TextNode {
-            text: String::new(),
-            x: 0.0,
-            y: 0.0,
-            size: block.font_size,
-            weight: block.font_weight,
-            font: Some(block.font_family.to_string()),
-            color: None,
-            align: Some(match &*block.text_align {
-                "center" | "-webkit-center" => "center",
-                "right" | "end" | "-webkit-right" => "right",
-                "justify" => "justify",
-                _ => "left",
-            }
-            .to_string()),
-            max_width: None,
-            letter_spacing: block.letter_spacing,
-            line_height: block.line_height,
-            italic: block.italic,
-            opacity: 1.0,
-            spans,
-            // -webkit-line-clamp, on a vertical -webkit-box.
-            clamp: (block.get("display") == Some("-webkit-box") && block.get("webkitBoxOrient") == Some("vertical"))
-                .then(|| block.get("webkitLineClamp").or(block.get("lineClamp")).and_then(css::number))
-                .flatten()
-                .filter(|n| *n >= 1.0)
-                .map(|n| n as u32),
-            ellipsis: None,
-            indent: block.indent.filter(|_| first),
-            wrap: block.wrap_style,
-            inlines,
-        };
+        let node = text_node(spans, inlines, block, first);
         let i = self.items.len();
         let taffy_node = self.taffy.new_leaf_with_context(Style::default(), Measure::Text(i)).map_err(|e| e.to_string())?;
         self.items.push(Item::new(Kind::Text(node, decos), block.clone(), taffy_node));
@@ -918,6 +1132,20 @@ impl<'d> Builder<'d, '_> {
             self.kids(el, &style, &mut kids)?;
             let flow = matches!(style.display, Show::Block | Show::Inline | Show::InlineBlock);
             let mut pieces: Vec<Piece> = Vec::new();
+            // A list item's marker: inside it, the first thing in its
+            // first line; outside, waiting for the first line of text in
+            // it or in the blocks it starts with.
+            let mut own_marker = false;
+            if style.get("display") == Some("list-item") {
+                match self.marker(el, &style, i)? {
+                    Some((p, false)) => pieces.push(p),
+                    Some((p, true)) => {
+                        self.markers.push((p.atomic.expect("a marker's box"), i));
+                        own_marker = true;
+                    }
+                    None => {}
+                }
+            }
             // Boxes out of the flow don't end a line of text around them.
             let mut out_of_flow = Vec::new();
             for k in kids {
@@ -927,27 +1155,49 @@ impl<'d> Builder<'d, '_> {
                         if flow && self.inline(e, &s, &style, display::VAlign::Baseline, 1.0, i, &mut pieces, &Rc::default(), None)? {
                             continue;
                         }
-                        if flow && !pieces.is_empty() && matches!(s.get("position"), Some("absolute" | "fixed")) {
+                        let away = matches!(s.get("position"), Some("absolute" | "fixed"));
+                        if flow && !pieces.is_empty() && away {
                             out_of_flow.push(self.element(e, s, Some(i))?);
                             continue;
                         }
                         // Flex and grid items each stand alone; so do blocks.
                         if !pieces.is_empty() {
                             let first = !flow || children.iter().all(|c: &usize| matches!(self.items[*c].style.get("position"), Some("absolute" | "fixed")));
+                            self.mark_line(i, &mut pieces, &style, false);
                             if let Some(t) = self.run(std::mem::take(&mut pieces), &style, first)? {
                                 children.push(t);
                             }
                         }
                         children.append(&mut out_of_flow);
-                        children.push(self.element(e, s, Some(i))?);
+                        // A marker still waiting goes to the block its
+                        // first line may be in, and comes back if not.
+                        if !away && self.markers.iter().any(|m| m.1 == i) {
+                            let plain = s.display == Show::Block && !s.positioned && !REPLACED.contains(&e.t.as_str()) && s.get("transform").is_none_or(|t| t == "none");
+                            if !plain {
+                                return Err(format!("ngm can't place a list marker beside {} yet; give the list item text first, or use `list-style-position: inside`", describe(e)));
+                            }
+                            let next = self.items.len();
+                            self.markers.iter_mut().filter(|m| m.1 == i).for_each(|m| m.1 = next);
+                            let c = self.element(e, s, Some(i))?;
+                            self.markers.iter_mut().filter(|m| m.1 == c).for_each(|m| m.1 = i);
+                            children.push(c);
+                        } else {
+                            children.push(self.element(e, s, Some(i))?);
+                        }
                     }
                 }
             }
-            if !pieces.is_empty() {
+            // A list item with nothing in it has a line for its marker.
+            let empty = own_marker && children.is_empty() && out_of_flow.is_empty() && pieces.iter().all(|p| p.text.trim().is_empty() && p.atomic.is_none());
+            if !pieces.is_empty() || empty {
                 let first = !flow || children.iter().all(|c: &usize| matches!(self.items[*c].style.get("position"), Some("absolute" | "fixed")));
+                self.mark_line(i, &mut pieces, &style, empty);
                 if let Some(t) = self.run(pieces, &style, first)? {
                     children.push(t);
                 }
+            }
+            if own_marker && self.markers.iter().any(|m| m.1 == i) {
+                return Err(format!("ngm can't place the list marker of {} yet: it has no line of text", describe(el)));
             }
             children.append(&mut out_of_flow);
             // A flex or grid box lays out and paints its items in `order`
@@ -1073,7 +1323,7 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
             });
             decos.push(p.decos.clone());
             boxes.push(Some(a));
-            after_space = false;
+            after_space &= p.marker;
             continue;
         }
         let collapse_spaces = matches!(s.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap | WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap);
@@ -1097,6 +1347,8 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
                 after_space = false;
             }
         }
+        // White space after a marker is collapsed as at the line's start.
+        after_space |= p.marker;
         let text = match &*s.text_transform {
             "uppercase" => text.to_uppercase(),
             "lowercase" => text.to_lowercase(),
@@ -1252,6 +1504,9 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
         cbs: vec![(None, true)],
         moved: HashMap::new(),
         atomics: Vec::new(),
+        markers: Vec::new(),
+        lists: HashMap::new(),
+        numbered: Vec::new(),
     };
     b.taffy.disable_rounding();
     let root_style = Rc::new(Computed::root_with(b.styles.registered.clone()));
@@ -1273,6 +1528,14 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
     for k in kids {
         if let Child::Element(e, s) = k {
             top.push(b.element(e, s, None)?);
+        }
+    }
+    // A reversed list counts down from the number of its items, which
+    // were counted as <li> elements before their styles were known.
+    for (&list, n) in &b.lists {
+        if n.counted.is_some_and(|c| c != n.numbered) {
+            let el = b.tree.nodes[list].el.map_or_else(|| "a list".to_string(), describe);
+            return Err(format!("ngm can't number the reversed list {el} yet: not all of its <li> elements are shown list items; give it `start`"));
         }
     }
     let mut nodes = b.laid_out(&top);
@@ -1349,6 +1612,7 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
                 Kind::Image(..) => "img".to_string(),
                 Kind::Svg(_) => "svg".to_string(),
                 Kind::Picture(_) => "img (svg)".to_string(),
+                Kind::Marker(_) => "marker".to_string(),
                 Kind::Canvas(..) => "canvas".to_string(),
                 Kind::Text(n, _) => format!("text {:?}", n.spans.iter().map(|s| s.text.as_str()).collect::<String>().chars().take(30).collect::<String>()),
             };
@@ -1388,8 +1652,47 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
     }
     let places = places(&b, &top, &boxes)?;
     let seq = sequence(&b.items);
-    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places, seq: &seq, contexts: Vec::new(), origin: (0.0, 0.0) };
+    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places, seq: &seq, contexts: Vec::new(), origin: (0.0, 0.0), lefts: vec![0.0; b.items.len()] };
     painter.page(&top)
+}
+
+/// The text of a block made of `spans`; `first`: its first line is the
+/// block's (text-indent).
+fn text_node(spans: Vec<display::Span>, inlines: Vec<display::Inline>, block: &Computed, first: bool) -> TextNode {
+    TextNode {
+        text: String::new(),
+        x: 0.0,
+        y: 0.0,
+        size: block.font_size,
+        weight: block.font_weight,
+        font: Some(block.font_family.to_string()),
+        color: None,
+        align: Some(
+            match &*block.text_align {
+                "center" | "-webkit-center" => "center",
+                "right" | "end" | "-webkit-right" => "right",
+                "justify" => "justify",
+                _ => "left",
+            }
+            .to_string(),
+        ),
+        max_width: None,
+        letter_spacing: block.letter_spacing,
+        line_height: block.line_height,
+        italic: block.italic,
+        opacity: 1.0,
+        spans,
+        // -webkit-line-clamp, on a vertical -webkit-box.
+        clamp: (block.get("display") == Some("-webkit-box") && block.get("webkitBoxOrient") == Some("vertical"))
+            .then(|| block.get("webkitLineClamp").or(block.get("lineClamp")).and_then(css::number))
+            .flatten()
+            .filter(|n| *n >= 1.0)
+            .map(|n| n as u32),
+        ellipsis: None,
+        indent: block.indent.filter(|_| first),
+        wrap: block.wrap_style,
+        inlines,
+    }
 }
 
 /// Each item's place in the document as a flex or grid box's `order` has
@@ -1472,6 +1775,24 @@ fn places(b: &Builder, top: &[usize], boxes: &HashMap<usize, (f32, f32)>) -> Res
 /// `room` (and `tall`, the height of the block the line is in, if known):
 /// its size and baseline, for the line.
 fn lay_atomic(b: &mut Builder, text: &mut Text, a: usize, room: AvailableSpace, tall: Option<f32>) -> Result<display::Atomic, String> {
+    // A marker brings its own line box to the line, as a line of its
+    // text has it; outside the item, only the part above the baseline
+    // (measured in Chromium: a bigger marker raises the line, its descent
+    // and leading below don't lower it), and it takes no room. A shape
+    // inside is the bullet and 2px, less 1px before it and with 1em
+    // after it.
+    if let Kind::Marker(m) = &b.items[a].kind {
+        let (_, height) = text.measure(&m.line, None);
+        let baseline = text.baselines(&m.line).map_or(height, |(first, _)| first as f32);
+        let (width, height) = match (&m.mark, m.li) {
+            (Mark::Shape(_), None) => {
+                let ascent = text.font_metrics(&m.line).map_or(0.0, |f| f.0).round() as i64;
+                (list::bullet(ascent).0 as f32 + 1.0 + b.items[a].style.font_size, height)
+            }
+            _ => (0.0, baseline),
+        };
+        return Ok(display::Atomic { width, height, baseline: Some(baseline), min_width: width });
+    }
     let node = b.items[a].node;
     let items = &b.items;
     let height = tall.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite);
@@ -1603,8 +1924,7 @@ mod tests {
         assert!(el(r##"[{"t":"dialog","c":["x"]}]"##).is_ok());
         assert!(el(r##"[{"t":"dialog","a":{"open":true},"c":["x"]}]"##).is_err());
         assert!(el(r##"[{"t":"video","a":{"controls":true}}]"##).unwrap_err().contains("controls"));
-        assert!(el(r##"[{"t":"ul","c":[{"t":"li","c":["one"]}]}]"##).unwrap_err().contains("list-style-type: disc"));
-        assert!(el(r##"[{"t":"ul","s":{"listStyle":"none"},"c":[{"t":"li","c":["one"]}]}]"##).is_ok());
+        assert!(el(r##"[{"t":"ul","c":[{"t":"li","c":["one"]}]}]"##).is_ok());
         assert!(el(r##"[{"t":"a","c":["no href: plain text"]}]"##).is_ok());
         // What it takes and ngm can't read stops.
         assert!(lower(r##"[{"t":"div","s":{"transform":"matrix(calc(1), 0, 0, 1, 0, 0)"}}]"##).unwrap_err().starts_with("ngm can't read `transform: matrix(calc(1)"));
@@ -1685,6 +2005,64 @@ mod tests {
             {"t":"div","s":{"position":"absolute","inset":0,"background":"red","transform":"rotateY(30deg)"}},
             {"t":"div","s":{"position":"absolute","inset":0,"background":"blue","transform":"rotateY(-30deg)"}}]}]"##).unwrap_err();
         assert!(e.contains("cut through each other"), "{e}");
+    }
+
+    #[test]
+    fn list_markers() {
+        // The text drawn, in order, and the shapes (D disc, C circle, S square).
+        let all = |json: &str| {
+            let mut text = Text::default();
+            let assets = Assets::new(PathBuf::from("/nonexistent"));
+            lower(&dom(json), &mut text, &assets, &Styles::default(), 400.0, 300.0).map(|nodes| {
+                fn walk(nodes: &[Node], out: &mut Vec<String>) {
+                    for n in nodes {
+                        match n {
+                            Node::Group(g) => walk(&g.children, out),
+                            Node::Text(t) => out.push(t.runs().iter().map(|r| r.text.replace('\u{FFFC}', "")).collect()),
+                            Node::Circle { style, .. } => out.push(if style.fill.is_some() { "D" } else { "C" }.into()),
+                            Node::Rect { width, .. } if *width < 20.0 => out.push("S".into()),
+                            _ => {}
+                        }
+                    }
+                }
+                let mut out = Vec::new();
+                walk(&nodes, &mut out);
+                out.join("|")
+            })
+        };
+        let li = |t: &str| format!(r##"{{"t":"li","c":["{t}"]}}"##);
+        let ol = |a: &str, items: &[String]| format!(r##"[{{"t":"ol","a":{{{a}}},"c":[{}]}}]"##, items.join(","));
+        // Numbered from `start`, `value` setting one and those after.
+        let valued = r##"{"t":"li","a":{"value":"10"},"c":["b"]}"##.to_string();
+        assert_eq!(all(&ol(r#""start":"3""#, &[li("a"), valued, li("c")])).unwrap(), "a|3. |b|10. |c|11. ");
+        // Reversed: down from as many as there are.
+        assert_eq!(all(&ol(r#""reversed":true"#, &[li("a"), li("b"), li("c")])).unwrap(), "a|3. |b|2. |c|1. ");
+        // Inside, the number is text in the line; white space after it
+        // goes, as at the line's start.
+        assert_eq!(all(r##"[{"t":"ol","s":{"listStylePosition":"inside"},"c":[{"t":"li","c":[" a"]}]}]"##).unwrap(), "1. a");
+        // Discs, then circles and squares in lists in lists.
+        let nested = r##"[{"t":"ul","c":[{"t":"li","c":["a",{"t":"ul","c":[{"t":"li","c":["b",{"t":"ol","c":[{"t":"li","c":["c",{"t":"ul","c":[{"t":"li","c":["d"]}]}]}]}]}]}]}]}]"##;
+        assert_eq!(all(nested).unwrap(), "a|D|b|C|c|1. |d|S");
+        // An item with nothing in it still has its marker; one that
+        // starts with a block has it on the block's first line.
+        assert_eq!(all(&ol("", &[r#"{"t":"li"}"#.to_string(), li("b")])).unwrap(), "|1. |b|2. ");
+        assert_eq!(all(&ol("", &[r##"{"t":"li","c":[{"t":"p","c":["p"]},"q"]}"##.to_string()])).unwrap(), "p|1. |q");
+        // ::marker's content and the `type` attribute.
+        let sheet = r##"{"t":"style","c":["li::marker{content:'> ';color:red}"]}"##;
+        assert_eq!(all(&format!(r##"[{sheet},{{"t":"ul","c":[{}]}}]"##, li("a"))).unwrap(), "a|> ");
+        assert_eq!(all(&ol(r#""type":"I","start":"4""#, &[li("a")])).unwrap(), "a|IV. ");
+        // What ngm can't draw stops.
+        let styled = |s: &str| all(&format!(r##"[{{"t":"ul","s":{{{s}}},"c":[{}]}}]"##, li("a")));
+        assert!(styled(r#""listStyleImage":"url(x.png)""#).unwrap_err().contains("list-style-image"));
+        assert!(styled(r#""listStyleType":"armenian""#).unwrap_err().contains("armenian"));
+        assert!(styled(r#""listStyleType":"none","listStyleImage":"none""#).is_ok());
+        assert!(styled(r#""counterReset":"list-item 3""#).unwrap_err().contains("counter-reset"));
+        assert!(styled(r#""counterReset":"section 3","counterIncrement":"list-item 2 3""#).is_ok());
+        let flex_first = r##"[{"t":"ul","c":[{"t":"li","c":[{"t":"div","s":{"display":"flex"},"c":["x"]}]}]}]"##;
+        assert!(all(flex_first).unwrap_err().contains("beside"));
+        assert!(all(flex_first.replace("\"ul\"", "\"ul\",\"s\":{\"listStyle\":\"none\"}").as_str()).is_ok());
+        let hidden = r##"{"t":"li","s":{"display":"none"},"c":["x"]}"##.to_string();
+        assert!(all(&ol(r#""reversed":true"#, &[li("a"), hidden])).unwrap_err().contains("reversed list"));
     }
 
     #[test]
