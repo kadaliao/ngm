@@ -22,8 +22,8 @@ const MIN_LOW_SIGMA: f64 = 3.0;
 /// Names a texture the kernels read or write.
 #[derive(Clone, Copy, Hash, PartialEq, Eq, Debug)]
 pub enum Tex {
-    /// Vello's render of every layer's content.
-    Source,
+    /// Vello's render of every layer's content, one per atlas size.
+    Source(usize),
     A,
     B,
     /// Full-size blur result and its temporary, when a blur isn't reduced.
@@ -61,8 +61,10 @@ pub struct Effects {
     uniforms: wgpu::Buffer,
     views: HashMap<Tex, wgpu::TextureView>,
     binds: HashMap<(Kernel, Tex, Tex, Tex), wgpu::BindGroup>,
-    /// The largest layer the scratch textures hold.
+    /// The largest layer supported.
     pub max_size: (u32, u32),
+    /// The largest layer the scratch textures hold now; they grow on demand.
+    capacity: (u32, u32),
     records: Vec<u8>,
     dispatches: Vec<Dispatch>,
 }
@@ -132,9 +134,9 @@ fn straight(c: Color) -> [f32; 4] {
 }
 
 impl Effects {
-    /// Scratch for layers up to `max_size`; `source` is Vello's render of
-    /// the layers, `results` the atlases Vello draws them from.
-    pub fn new(device: &wgpu::Device, max_size: (u32, u32), source: wgpu::TextureView, results: Vec<wgpu::TextureView>) -> Effects {
+    /// Effects on layers up to `max_size`. Scratch textures are allocated
+    /// by `reserve`, the atlases attached with `attach`.
+    pub fn new(device: &wgpu::Device, max_size: (u32, u32)) -> Effects {
         let layout_f16 = layout(device, wgpu::TextureFormat::Rgba16Float);
         let layout_u8 = layout(device, wgpu::TextureFormat::Rgba8Unorm);
         let module = |format: &str, last: bool| {
@@ -166,21 +168,49 @@ impl Effects {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let (w, h) = max_size;
-        let mut views = HashMap::new();
-        views.insert(Tex::Source, source);
-        for (i, v) in results.into_iter().enumerate() {
-            views.insert(Tex::Result(i), v);
+        Effects {
+            pipelines,
+            layout_f16,
+            layout_u8,
+            uniforms,
+            views: HashMap::new(),
+            binds: HashMap::new(),
+            max_size,
+            capacity: (0, 0),
+            records: Vec::new(),
+            dispatches: Vec::new(),
         }
+    }
+
+    /// Uses `view` as `tex` (a source or result atlas) from now on.
+    pub fn attach(&mut self, tex: Tex, view: wgpu::TextureView) {
+        self.views.insert(tex, view);
+        self.binds.clear();
+    }
+
+    /// Makes the scratch textures hold layers up to `size`. They start
+    /// empty and grow in steps of 256 pixels, so a composition pays only
+    /// for the largest layer it has.
+    pub fn reserve(&mut self, device: &wgpu::Device, size: (u32, u32)) -> Result<(), String> {
+        if size.0 > self.max_size.0 || size.1 > self.max_size.1 {
+            return Err(format!("an effect layer of {}x{} is larger than the {}x{} supported", size.0, size.1, self.max_size.0, self.max_size.1));
+        }
+        if size.0 <= self.capacity.0 && size.1 <= self.capacity.1 {
+            return Ok(());
+        }
+        let grow = |want: u32, have: u32, max: u32| want.next_multiple_of(256).max(have).min(max);
+        let (w, h) = (grow(size.0, self.capacity.0, self.max_size.0), grow(size.1, self.capacity.1, self.max_size.1));
         for t in [Tex::A, Tex::B, Tex::Full, Tex::FullTmp] {
-            views.insert(t, scratch(device, "effect scratch", w, h));
+            self.views.insert(t, scratch(device, "effect scratch", w, h));
         }
         for n in 0..LEVELS {
             let d = 2u32 << n;
-            views.insert(Tex::Level(n), scratch(device, "effect level", w.div_ceil(d), h.div_ceil(d)));
-            views.insert(Tex::LevelTmp(n), scratch(device, "effect level", w.div_ceil(d), h.div_ceil(d)));
+            self.views.insert(Tex::Level(n), scratch(device, "effect level", w.div_ceil(d), h.div_ceil(d)));
+            self.views.insert(Tex::LevelTmp(n), scratch(device, "effect level", w.div_ceil(d), h.div_ceil(d)));
         }
-        Effects { pipelines, layout_f16, layout_u8, uniforms, views, binds: HashMap::new(), max_size, records: Vec::new(), dispatches: Vec::new() }
+        self.capacity = (w, h);
+        self.binds.clear();
+        Ok(())
     }
 
     fn push(&mut self, kernel: Kernel, src: Tex, aux: Tex, dst: Tex, k: [[f32; 4]; 6]) -> Result<(), String> {
@@ -203,12 +233,12 @@ impl Effects {
     /// `result`.
     pub fn layer(&mut self, effects: &[Effect], source: (u32, u32), size: (u32, u32), result: usize) -> Result<(), String> {
         let (w, h) = (size.0 as f32, size.1 as f32);
-        if size.0 > self.max_size.0 || size.1 > self.max_size.1 {
-            return Err(format!("an effect layer of {}x{} is larger than the {}x{} supported", size.0, size.1, self.max_size.0, self.max_size.1));
+        if size.0 > self.capacity.0 || size.1 > self.capacity.1 {
+            return Err(format!("an effect layer of {}x{} needs `reserve` first", size.0, size.1));
         }
         let (sx, sy) = (source.0 as f32, source.1 as f32);
         let zero = [0.0; 4];
-        self.push(Kernel::Load, Tex::Source, Tex::Source, Tex::A, [[w, h, w, h], [sx, sy, 0.0, 0.0], zero, zero, zero, zero])?;
+        self.push(Kernel::Load, Tex::Source(result), Tex::Source(result), Tex::A, [[w, h, w, h], [sx, sy, 0.0, 0.0], zero, zero, zero, zero])?;
         let (mut cur, mut other) = (Tex::A, Tex::B);
         for (i, effect) in effects.iter().enumerate() {
             let last = i + 1 == effects.len();

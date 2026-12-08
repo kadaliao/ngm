@@ -170,6 +170,43 @@ How it was measured:
 To run it: `cargo build --release`, `npm install` in `bench/remotion`, then
 `python3 bench/run.py` (`--runs`, `--only ngm|remotion`).
 
+## Beyond speed
+
+Measured on the same machine and scene as the benchmark, with
+[`bench/resources.py`](bench/resources.py), which samples the whole process
+tree (Remotion's includes Node, every Chromium process and ffmpeg):
+
+| | ngm | Remotion, tuned |
+|---|---:|---:|
+| CPU time, x264 | 12.2 s | 30.3 s |
+| CPU time, VideoToolbox | **2.0 s** | 23.0 s |
+| Peak memory, x264 | 1.0 GB | 2.4 GB |
+| Peak memory, VideoToolbox | 0.7 GB | 2.0 GB |
+| What it installs | one 14 MB executable | 977 MB of `node_modules`, 459 MB of it Chrome Headless Shell |
+| Startup | 0.1 s | 2.0 s |
+
+- **CPU.** With the hardware encoder, ngm leaves the CPU almost idle (2 s
+  of CPU time for 20 s of video), because drawing, effects and color
+  conversion all run on the GPU and frames go to the encoder without
+  copies. You can render while doing other work, or render several videos
+  at once.
+- **Memory** is peak `phys_footprint`, which on Apple silicon includes GPU
+  memory. Most of ngm's is fixed: each drawing thread's Vello renderer
+  reserves about 165 MB of buffers whatever the scene.
+- **Startup** matters for previews: `ngm still` renders a single frame to
+  PNG in about 0.15 s, start to finish.
+- **Color.** ngm tags its output as BT.709, the standard for HD video;
+  Remotion's default output carries no color tags (its
+  `--color-space=bt709` adds them).
+- **License.** ngm is MIT or Apache-2.0 for everyone. Remotion is
+  source-available: free for individuals, non-profits and companies of up
+  to three people; larger for-profit companies need a paid company license.
+
+What Remotion has that ngm doesn't: the whole web platform (CSS layout,
+any React component or npm package, images, video, audio, Lottie, SVG), a
+preview studio, cloud rendering, and years of use in production. ngm
+draws what its own API offers, and nothing else yet.
+
 ## License
 
 ngm is licensed under either of [Apache License, Version 2.0](LICENSE-APACHE)

@@ -23,18 +23,20 @@ use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene,
 use crate::display::{self, Effect, Group, Meta, Node, Paint, Style};
 use crate::gpu::Gpu;
 use crate::text::Text;
-use effects::Effects;
+use effects::{Effects, Tex};
 
-/// Result atlas sizes, smallest first. Vello copies the whole atlas into
-/// its own each frame it changes, so a frame uses the smallest that fits.
+/// Atlas sizes, smallest first. Vello copies the whole result atlas into
+/// its own each frame it changes, so a frame uses the smallest that fits;
+/// each size is allocated the first time a frame needs it.
 const TIERS: [u32; 3] = [1024, 2048, 4096];
-/// The source atlas: only its used part is rendered.
-const SOURCE: u32 = 4096;
 /// Pixels between cells, so bilinear reads never cross into a neighbor.
 const GAP: u32 = 2;
 
+/// The atlases of one size: Vello draws the layers' content into `source`,
+/// the effects write `result`, and Vello draws `result` as `image`.
 struct Tier {
-    texture: wgpu::Texture,
+    _source: wgpu::Texture,
+    source_view: wgpu::TextureView,
     image: ImageData,
 }
 
@@ -56,8 +58,7 @@ pub struct Painter {
     background: Color,
     _frame: wgpu::Texture,
     pub frame_view: wgpu::TextureView,
-    source_view: wgpu::TextureView,
-    tiers: Vec<Tier>,
+    tiers: Vec<Option<Tier>>,
     main: Scene,
     atlas: Scene,
 }
@@ -118,22 +119,9 @@ impl Painter {
         let (width, height) = (meta.width, meta.height);
         let frame = texture(&gpu, "frame", width, height, wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
         let frame_view = frame.create_view(&Default::default());
-        let source = texture(&gpu, "layer source", SOURCE, SOURCE, wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING);
-        let source_view = source.create_view(&Default::default());
-        let mut vello = vello;
-        let tiers: Vec<Tier> = TIERS
-            .iter()
-            .map(|&side| {
-                let texture = texture(&gpu, "layer results", side, side, wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
-                let mut image = vello.register_texture(texture.clone());
-                // The kernels write straight alpha; say so (register_texture assumes it too).
-                image.alpha_type = ImageAlphaType::Alpha;
-                image.format = ImageFormat::Rgba8;
-                Tier { texture, image }
-            })
-            .collect();
-        let max_layer = ((width + 512).min(SOURCE), (height + 512).min(SOURCE));
-        let effects = Effects::new(&gpu.device, max_layer, source_view.clone(), tiers.iter().map(|t| t.texture.create_view(&Default::default())).collect());
+        let max_side = TIERS[TIERS.len() - 1];
+        let max_layer = ((width + 512).min(max_side), (height + 512).min(max_side));
+        let effects = Effects::new(&gpu.device, max_layer);
         let background = display::color(meta.background.as_deref().unwrap_or("#000000"))?;
         Ok(Painter {
             gpu,
@@ -145,8 +133,7 @@ impl Painter {
             background: background.with_alpha(1.0),
             _frame: frame,
             frame_view,
-            source_view,
-            tiers,
+            tiers: TIERS.iter().map(|_| None).collect(),
             main: Scene::new(),
             atlas: Scene::new(),
         })
@@ -273,7 +260,7 @@ impl Painter {
             if faded {
                 scene.push_layer(Fill::NonZero, Mix::Normal, g.opacity.max(0.0) as f32, Affine::IDENTITY, &area);
             }
-            let image = ImageBrush::new(self.tiers[tier].image.clone());
+            let image = ImageBrush::new(self.tiers[tier].as_ref().expect("the tier is allocated before drawing").image.clone());
             scene.fill(Fill::NonZero, Affine::IDENTITY, &image, Some(Affine::translate((area.x0 - cx, area.y0 - cy))), &area);
             if faded {
                 scene.pop_layer();
@@ -285,6 +272,25 @@ impl Painter {
     fn draw_children(&mut self, scene: &mut Scene, nodes: &[Node], transform: Affine) -> Result<(), String> {
         let mut none = 0;
         self.emit(scene, nodes, transform, &[], &mut none, 0)
+    }
+
+    /// Allocates the atlases of size `TIERS[i]` if no frame has used them yet.
+    fn tier(&mut self, i: usize) {
+        if self.tiers[i].is_some() {
+            return;
+        }
+        let side = TIERS[i];
+        let usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
+        let source = texture(&self.gpu, "layer source", side, side, usage);
+        let source_view = source.create_view(&Default::default());
+        let result = texture(&self.gpu, "layer results", side, side, usage | wgpu::TextureUsages::COPY_SRC);
+        self.effects.attach(Tex::Source(i), source_view.clone());
+        self.effects.attach(Tex::Result(i), result.create_view(&Default::default()));
+        let mut image = self.vello.register_texture(result);
+        // The kernels write straight alpha; say so (register_texture assumes it too).
+        image.alpha_type = ImageAlphaType::Alpha;
+        image.format = ImageFormat::Rgba8;
+        self.tiers[i] = Some(Tier { _source: source, source_view, image });
     }
 
     /// Draws frame `nodes` into `frame_view`. Its GPU work is submitted
@@ -307,6 +313,9 @@ impl Painter {
             for l in layers.iter_mut().filter(|l| l.area.is_some()) {
                 l.cell = cells.next().unwrap();
             }
+            self.tier(tier);
+            let largest = sizes.iter().fold((0, 0), |(w, h), &(a, b)| (w.max(a), h.max(b)));
+            self.effects.reserve(&self.gpu.device, largest)?;
         }
         self.atlas.reset();
         let mut main = std::mem::take(&mut self.main);
@@ -319,7 +328,8 @@ impl Painter {
         let gpu = self.gpu.clone();
         if !sizes.is_empty() {
             let params = RenderParams { base_color: Color::TRANSPARENT, width: extent.0, height: extent.1, antialiasing_method: AaConfig::Area };
-            self.vello.render_to_texture(&gpu.device, &gpu.queue, &self.atlas, &self.source_view, &params).map_err(|e| format!("Vello: {e}"))?;
+            let t = self.tiers[tier].as_ref().expect("allocated above");
+            self.vello.render_to_texture(&gpu.device, &gpu.queue, &self.atlas, &t.source_view, &params).map_err(|e| format!("Vello: {e}"))?;
             for (g, l) in effect_groups(nodes).into_iter().zip(&layers) {
                 if let Some(area) = l.area {
                     self.effects.layer(&g.effects, l.cell, (area.width() as u32, area.height() as u32), tier)?;
@@ -328,7 +338,7 @@ impl Painter {
             let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("effects") });
             self.effects.record(&gpu.device, &gpu.queue, &mut encoder);
             gpu.queue.submit([encoder.finish()]);
-            self.vello.mark_override_image_dirty(&self.tiers[tier].image);
+            self.vello.mark_override_image_dirty(&self.tiers[tier].as_ref().expect("allocated above").image);
         }
         let params = RenderParams { base_color: self.background, width: self.width, height: self.height, antialiasing_method: AaConfig::Area };
         self.vello.render_to_texture(&gpu.device, &gpu.queue, &self.main, &self.frame_view, &params).map_err(|e| format!("Vello: {e}"))
