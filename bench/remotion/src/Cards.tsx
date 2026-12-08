@@ -6,6 +6,7 @@
 
 import type { CSSProperties } from "react";
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
+import { vignette } from "./finish";
 
 const W = 1920;
 const H = 1080;
@@ -29,18 +30,6 @@ const cards = [
   { title: "Effects", note: "blur at a fraction of the size", hue: ["#a78bfa", "#7c3aed"] },
   { title: "Encode", note: "hardware and x264 at once", hue: ["#f472b6", "#db2777"] },
 ];
-
-// ngm's vignette: color × (1 − 0.35·smoothstep(0.25, 1, r)), r the distance
-// from the center in frame heights. Black at that alpha over the frame is
-// the same multiplication; CSS joins the stops linearly.
-const vignette = (strength: number) => {
-  const stops = Array.from({ length: 13 }, (_, i) => {
-    const r = 0.25 + (0.75 * i) / 12;
-    const u = (r - 0.25) / 0.75;
-    return `rgba(0, 0, 0, ${(strength * u * u * (3 - 2 * u)).toFixed(4)}) ${(r * H).toFixed(1)}px`;
-  });
-  return `radial-gradient(circle ${2 * H}px at center, ${stops.join(", ")})`;
-};
 
 const font = "system-ui, 'Helvetica Neue', Helvetica, Arial, sans-serif";
 const at = (x: number, y: number): CSSProperties => ({ position: "absolute", left: x, top: y });

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Memory and CPU of each benchmark configuration (see run.py).
 
-    python3 bench/resources.py [--only ngm|remotion]
+    python3 bench/resources.py [--scene cards|dense] [--only ngm|remotion]
 
 Runs each configuration once and samples its whole process tree (for
 Remotion: Node, Chromium and its helpers, ffmpeg) about every 100 ms. Peak
@@ -19,7 +19,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from run import CONFIGS, OUT, REMOTION, ROOT, ngm, remotion  # noqa: E402
+from run import CONFIGS, OUT, REMOTION, ROOT, SCENE, SCENES, ngm, remotion  # noqa: E402
 
 
 def seconds(t):
@@ -79,7 +79,10 @@ def measure(cmd, cwd):
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("--only", choices=CONFIGS)
-    kinds = [a.parse_args().only] if a.parse_args().only else list(CONFIGS)
+    a.add_argument("--scene", choices=SCENES, default="cards")
+    args = a.parse_args()
+    kinds = [args.only] if args.only else list(CONFIGS)
+    print(f"{SCENE}:")
     os.makedirs(OUT, exist_ok=True)
     print("| | time | peak memory | CPU time |")
     print("|---|---:|---:|---:|")

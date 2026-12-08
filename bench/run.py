@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
-"""Times bench/cards.ts in ngm and bench/remotion (the same scene in Remotion).
+"""Times a scene in ngm and in Remotion (bench/remotion draws the same scenes).
 
-    python3 bench/run.py [--runs 5] [--only ngm|remotion]
+    python3 bench/run.py [--scene cards|dense] [--runs 5] [--only ngm|remotion]
+
+Scenes: `cards` (bench/cards.ts) is light: three shadowed cards and a
+glowing title. `dense` (bench/dense.ts) is heavy on effects: a strong
+full-frame blur, 24 shadowed cards, 150 particles.
 
 Run from the repository root after `cargo build --release` and
 `npm install` in bench/remotion. Each configuration runs `--runs` times,
@@ -30,8 +34,14 @@ import subprocess
 import sys
 import time
 
+# --scene is read before the rest, since the paths below depend on it.
+if "--scene" in sys.argv:
+    os.environ["NGM_BENCH_SCENE"] = sys.argv[sys.argv.index("--scene") + 1]
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.path.join(ROOT, "out", "bench")
+SCENES = {"cards": ("bench/cards.ts", "Cards"), "dense": ("bench/dense.ts", "Dense")}
+SCENE = os.environ.get("NGM_BENCH_SCENE", "cards")
+OUT = os.path.join(ROOT, "out", "bench", SCENE)
 NGM = os.path.join(ROOT, "target", "release", "ngm")
 REMOTION = os.path.join(ROOT, "bench", "remotion")
 
@@ -57,11 +67,11 @@ REFERENCE = {
 
 
 def ngm(args, out):
-    return [NGM, "render", "bench/cards.ts", "-o", out, *args]
+    return [NGM, "render", SCENES[SCENE][0], "-o", out, *args]
 
 
 def remotion(args, out):
-    return ["npx", "remotion", "render", "src/index.ts", "Cards", out, "--log=error", *args]
+    return ["npx", "remotion", "render", "src/index.ts", SCENES[SCENE][1], out, "--log=error", *args]
 
 
 def run(kind, args, out):
@@ -81,6 +91,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--runs", type=int, default=5)
     p.add_argument("--only", choices=CONFIGS)
+    p.add_argument("--scene", choices=SCENES, default="cards")
     a = p.parse_args()
     os.makedirs(OUT, exist_ok=True)
     kinds = [a.only] if a.only else list(CONFIGS)
@@ -106,7 +117,7 @@ def main():
         # Remotion's fixed cost: one frame, tuned.
         startup = statistics.median(run("remotion", [*TUNED, "--frames=0-0"], os.path.join(OUT, "one.mp4")) for _ in range(3))
         print(f"\nRemotion, one frame (startup): {startup:.2f} s")
-    print(f"\n{chip}, macOS {platform.mac_ver()[0]}, 600 frames of 1920x1080 at 30 fps, median of {a.runs} (load {load:.1f} at the end)\n")
+    print(f"\n{SCENE}: {chip}, macOS {platform.mac_ver()[0]}, 600 frames of 1920x1080 at 30 fps, median of {a.runs} (load {load:.1f} at the end)\n")
     print("| | time | fps | size | PSNR vs. CRF 1 |")
     print("|---|---:|---:|---:|---:|")
     results = []
@@ -118,7 +129,7 @@ def main():
         results.append({"label": label, "seconds": t, "runs": times[(kind, i)], "mb": size, "psnr": q})
         print(f"| {label} | {t:.1f} s | {600 / t:.0f} | {size:.1f} MB | {q:.1f} dB |")
     with open(os.path.join(OUT, "results.json"), "w") as f:
-        json.dump({"chip": chip, "load": load, "remotion_startup": startup, "results": results}, f, indent=2)
+        json.dump({"scene": SCENE, "chip": chip, "load": load, "remotion_startup": startup, "results": results}, f, indent=2)
 
 
 if __name__ == "__main__":

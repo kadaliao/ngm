@@ -45,7 +45,17 @@ struct Layer {
     /// The pixels it covers in the frame, effects' reach included; None
     /// when nothing of it can be seen.
     area: Option<Rect>,
+    /// How much smaller than the frame it is drawn (`effects::prescale`).
+    scale: u32,
     cell: (u32, u32),
+}
+
+impl Layer {
+    /// Its size in the atlases.
+    fn size(&self) -> Option<(u32, u32)> {
+        let s = self.scale as f64;
+        self.area.map(|a| ((a.width() / s).ceil() as u32, (a.height() / s).ceil() as u32))
+    }
 }
 
 pub struct Painter {
@@ -178,7 +188,7 @@ impl Painter {
             let reach: f64 = g.effects.iter().map(Effect::reach).sum::<f64>().ceil();
             let visible = Rect::new(-reach, -reach, self.width as f64 + reach, self.height as f64 + reach);
             let area = self.bounds(&g.children, t)?.map(|b| b.inflate(reach, reach).intersect(visible).expand()).filter(|r| r.width() >= 1.0 && r.height() >= 1.0);
-            out.push(Layer { area, cell: (0, 0) });
+            out.push(Layer { area, scale: effects::prescale(&g.effects), cell: (0, 0) });
         }
         Ok(())
     }
@@ -251,8 +261,10 @@ impl Painter {
             *next += 1;
             let Some(area) = layer.area else { continue };
             let (cx, cy) = (layer.cell.0 as f64, layer.cell.1 as f64);
-            // The children, moved so the layer's area starts at its cell.
-            let into_cell = Affine::translate((cx - area.x0, cy - area.y0)) * t;
+            let s = layer.scale as f64;
+            // The children, moved so the layer's area starts at its cell, and
+            // made smaller when the layer is drawn smaller.
+            let into_cell = Affine::translate((cx, cy)) * Affine::scale(1.0 / s) * Affine::translate((-area.x0, -area.y0)) * t;
             let mut atlas = std::mem::take(&mut self.atlas);
             let drawn = self.draw_children(&mut atlas, &g.children, into_cell);
             self.atlas = atlas;
@@ -261,7 +273,8 @@ impl Painter {
                 scene.push_layer(Fill::NonZero, Mix::Normal, g.opacity.max(0.0) as f32, Affine::IDENTITY, &area);
             }
             let image = ImageBrush::new(self.tiers[tier].as_ref().expect("the tier is allocated before drawing").image.clone());
-            scene.fill(Fill::NonZero, Affine::IDENTITY, &image, Some(Affine::translate((area.x0 - cx, area.y0 - cy))), &area);
+            let from_cell = Affine::translate((area.x0, area.y0)) * Affine::scale(s) * Affine::translate((-cx, -cy));
+            scene.fill(Fill::NonZero, Affine::IDENTITY, &image, Some(from_cell), &area);
             if faded {
                 scene.pop_layer();
             }
@@ -298,7 +311,7 @@ impl Painter {
     pub fn draw(&mut self, nodes: &[Node]) -> Result<(), String> {
         let mut layers = Vec::new();
         self.measure(nodes, Affine::IDENTITY, &mut layers)?;
-        let sizes: Vec<(u32, u32)> = layers.iter().filter_map(|l| l.area).map(|a| (a.width() as u32, a.height() as u32)).collect();
+        let sizes: Vec<(u32, u32)> = layers.iter().filter_map(Layer::size).collect();
         let mut tier = 0;
         let mut extent = (0, 0);
         if !sizes.is_empty() {
@@ -331,8 +344,8 @@ impl Painter {
             let t = self.tiers[tier].as_ref().expect("allocated above");
             self.vello.render_to_texture(&gpu.device, &gpu.queue, &self.atlas, &t.source_view, &params).map_err(|e| format!("Vello: {e}"))?;
             for (g, l) in effect_groups(nodes).into_iter().zip(&layers) {
-                if let Some(area) = l.area {
-                    self.effects.layer(&g.effects, l.cell, (area.width() as u32, area.height() as u32), tier)?;
+                if let Some(size) = l.size() {
+                    self.effects.layer(&g.effects, l.cell, size, tier, l.scale)?;
                 }
             }
             let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("effects") });
@@ -375,3 +388,4 @@ mod tests {
         assert!(pack(&[(600, 600), (600, 600)], 1024).is_none());
     }
 }
+

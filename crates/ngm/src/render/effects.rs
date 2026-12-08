@@ -129,6 +129,22 @@ fn factor_for(sigma: f64) -> u32 {
     d
 }
 
+/// How much smaller a layer with `effects` can be drawn in the first place:
+/// 1, 2 or 4. Only a layer that is just blurred qualifies: its picture is
+/// the blur alone, and a strong blur has no detail a smaller drawing would
+/// lose (Vello's area coverage makes the smaller drawing a box filter of
+/// the full one). Layers with shadows or glows show their content sharp,
+/// so they are drawn at full size.
+pub fn prescale(effects: &[Effect]) -> u32 {
+    let [Effect::Blur { radius }] = effects else { return 1 };
+    let sigma = radius / 2.0;
+    let mut s = 1;
+    while s < 4 && sigma / (2 * s) as f64 >= 2.0 * MIN_LOW_SIGMA {
+        s *= 2;
+    }
+    s
+}
+
 fn straight(c: Color) -> [f32; 4] {
     c.components
 }
@@ -229,9 +245,10 @@ impl Effects {
     }
 
     /// Queues the effects of a layer `w` by `h` whose content is at `source`
-    /// in the source atlas; its result goes to the same place in result atlas
-    /// `result`.
-    pub fn layer(&mut self, effects: &[Effect], source: (u32, u32), size: (u32, u32), result: usize) -> Result<(), String> {
+    /// in the source atlas, drawn `scale` times smaller than the frame (see
+    /// `prescale`); its result goes to the same place in result atlas
+    /// `result`, to be drawn back `scale` times larger.
+    pub fn layer(&mut self, effects: &[Effect], source: (u32, u32), size: (u32, u32), result: usize, scale: u32) -> Result<(), String> {
         let (w, h) = (size.0 as f32, size.1 as f32);
         if size.0 > self.capacity.0 || size.1 > self.capacity.1 {
             return Err(format!("an effect layer of {}x{} needs `reserve` first", size.0, size.1));
@@ -250,7 +267,12 @@ impl Effects {
                     (*radius, 2.0, (0.0, 0.0), c, *strength)
                 }
             };
-            let sigma = radius.max(0.0) / 2.0;
+            let s = scale as f64;
+            let sigma = radius.max(0.0) / 2.0 / s;
+            // Drawing smaller boxes the content, and drawing the result back
+            // larger (bilinear) blurs it: both spend some of the blur, in
+            // this layer's pixels.
+            let prescaled = if scale > 1 { (1.0 - 1.0 / (s * s)) / 12.0 + 1.0 / 6.0 } else { 0.0 };
             // The blur of `cur`: which texture, its region, how reduced.
             let (blurred, region, factor) = if sigma < 0.3 {
                 (cur, (w, h), 1u32)
@@ -258,7 +280,7 @@ impl Effects {
                 let d = factor_for(sigma);
                 let df = d as f64;
                 // The box averages and the bilinear way back up blur a little already.
-                let spent = if d > 1 { (df * df - 1.0) / 12.0 + df * df / 6.0 } else { 0.0 };
+                let spent = prescaled + if d > 1 { (df * df - 1.0) / 12.0 + df * df / 6.0 } else { 0.0 };
                 let low = ((sigma * sigma - spent).max(0.0).sqrt() / df) as f32;
                 if d == 1 {
                     self.push(Kernel::Blur, cur, cur, Tex::FullTmp, [[w, h, w, h], zero, zero, [low, 0.0, 1.0, 0.0], zero, zero])?;
@@ -333,13 +355,16 @@ impl Effects {
         }
         queue.write_buffer(&self.uniforms, 0, &self.records);
         let dispatches = std::mem::take(&mut self.dispatches);
-        for d in &dispatches {
-            let bind = self.bind(device, d);
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("effect"), timestamp_writes: None });
+        let binds: Vec<wgpu::BindGroup> = dispatches.iter().map(|d| self.bind(device, d)).collect();
+        // One pass for all: wgpu orders the dispatches, and a pass each
+        // costs more than a small layer's kernels.
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("effects"), timestamp_writes: None });
+        for (d, bind) in dispatches.iter().zip(&binds) {
             pass.set_pipeline(&self.pipelines[&d.kernel]);
-            pass.set_bind_group(0, &bind, &[d.record * RECORD as u32]);
+            pass.set_bind_group(0, bind, &[d.record * RECORD as u32]);
             pass.dispatch_workgroups(d.groups.0, d.groups.1, 1);
         }
+        drop(pass);
         self.records.clear();
     }
 }
