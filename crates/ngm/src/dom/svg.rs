@@ -8,9 +8,12 @@ use std::collections::HashMap;
 use serde_json::Value;
 use vello::kurbo::{Affine, BezPath, Circle, Ellipse, Line, Point, Rect, RoundedRect, Shape};
 
+use std::cell::RefCell;
+
 use super::css::{self, Rgba};
 use super::{DomNode, Element};
-use crate::display::{Group, Node, Paint, Style};
+use crate::display::{Group, Node, Paint, Span, Style, TextNode, TextStroke};
+use crate::text::Text;
 
 /// The size an `<svg>` has when CSS doesn't give it one.
 pub fn natural_size(el: &Element) -> (f32, f32) {
@@ -49,6 +52,9 @@ struct Paints {
     /// `visibility` (inherited; a child can show itself again).
     visible: bool,
     color: Rgba,
+    /// text-anchor and dominant-baseline, for text.
+    anchor: String,
+    baseline: String,
 }
 
 struct Gradient {
@@ -80,7 +86,8 @@ fn kebab(name: &str) -> String {
 /// SVG's properties that inherit.
 const INHERITED: &[&str] = &[
     "fill", "stroke", "strokeWidth", "fillOpacity", "strokeOpacity", "strokeLinecap", "strokeLinejoin", "strokeDasharray",
-    "strokeDashoffset", "strokeMiterlimit", "fillRule", "paintOrder", "color", "visibility", "clipRule",
+    "strokeDashoffset", "strokeMiterlimit", "fillRule", "paintOrder", "color", "visibility", "clipRule", "textAnchor",
+    "dominantBaseline",
 ];
 
 /// The element's property: from its style (style sheets and inline, as
@@ -269,14 +276,91 @@ fn collect_gradients(ids: &HashMap<String, &Element>, out: &mut HashMap<String, 
     Ok(())
 }
 
-struct Lower<'e> {
+struct Lower<'e, 't> {
     gradients: HashMap<String, Gradient>,
     ids: HashMap<String, &'e Element>,
     /// What em, rem and the viewport's units are: the `<svg>`'s.
     units: css::Units,
+    /// Lays text out.
+    text: RefCell<&'t mut Text>,
 }
 
-impl Lower<'_> {
+/// The font a text element has, as cascaded (`Builder::svg_styled` puts
+/// it in `ngm:font`).
+struct Font {
+    family: String,
+    size: f32,
+    weight: f32,
+    italic: bool,
+    letter_spacing: f32,
+    word_spacing: f32,
+    transform: String,
+}
+
+impl Font {
+    fn of(el: &Element) -> Result<Font, String> {
+        let f = el.s.get("ngm:font").ok_or_else(|| format!("<{}> has no font", el.t))?;
+        let num = |k: &str| f.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+        let text = |k: &str| f.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        Ok(Font {
+            family: text("family"),
+            size: num("size"),
+            weight: num("weight"),
+            italic: f.get("italic").and_then(Value::as_bool).unwrap_or(false),
+            letter_spacing: num("letterSpacing"),
+            word_spacing: num("wordSpacing"),
+            transform: text("transform"),
+        })
+    }
+}
+
+/// What a text element can't have yet: an error, as it would be drawn
+/// differently.
+fn text_checks(el: &Element) -> Result<(), String> {
+    const FINE: &[(&str, &[&str])] = &[
+        ("textDecoration", &["none"]),
+        ("textDecorationLine", &["none"]),
+        ("writingMode", &["horizontal-tb", "lr", "lr-tb", "rl", "rl-tb"]),
+        ("direction", &["ltr"]),
+        ("baselineShift", &["0", "0px", "baseline"]),
+        ("alignmentBaseline", &["auto", "baseline"]),
+        ("fontFeatureSettings", &["normal"]),
+        ("fontVariationSettings", &["normal"]),
+        ("fontVariantNumeric", &["normal"]),
+        ("fontVariantCaps", &["normal"]),
+        ("fontVariantLigatures", &["normal"]),
+        ("textShadow", &["none"]),
+        ("whiteSpace", &["normal", "nowrap"]),
+        ("whiteSpaceCollapse", &["collapse"]),
+    ];
+    for (key, fine) in FINE {
+        if let Some(v) = prop(el, key).filter(|v| !fine.contains(&v.trim()) && !matches!(v.trim(), "initial" | "unset" | "inherit")) {
+            return Err(format!("ngm can't do {}: {v} on SVG text yet", kebab(key)));
+        }
+    }
+    if el.attr("xmlSpace").or_else(|| el.attr("xml:space")).is_some_and(|v| v == "preserve") {
+        return Err("ngm can't do xml:space=\"preserve\" on SVG text yet".into());
+    }
+    Ok(())
+}
+
+/// A single length of a text's position attribute (x, y, dx, dy) in user
+/// units, em being the text's own; a list of them can't be done yet.
+fn position(el: &Element, name: &str, basis: f64, u: &css::Units) -> Result<f64, String> {
+    let Some(v) = prop(el, name) else { return Ok(0.0) };
+    let parts: Vec<&str> = v.split(|c: char| c == ',' || c.is_whitespace()).filter(|p| !p.is_empty()).collect();
+    match parts.as_slice() {
+        [] => Ok(0.0),
+        [one] => match length(one, basis, u) {
+            Some(n) => Ok(n),
+            None if unread_length(one) => Err(format!("ngm can't do {name}=\"{v}\" on <{}> yet", el.t)),
+            None => Ok(0.0),
+        },
+        _ => Err(format!("ngm can't place each character of a <{}> on its own ({name}=\"{v}\") yet", el.t)),
+    }
+}
+
+impl Lower<'_, '_> {
     /// Property `name` of `el` as a length, a percentage of `basis`; 0 if
     /// not given or not a length (as Chromium reads a bad attribute).
     fn len(&self, el: &Element, name: &str, basis: f64) -> Result<f64, String> {
@@ -380,50 +464,9 @@ impl Lower<'_> {
         self.draw(el, inherited, viewport, out).map_err(|e| if e.contains(", on <") { e } else { format!("{e}, on {}", super::describe(el)) })
     }
 
-    fn draw(&self, el: &Element, inherited: &Paints, viewport: (f64, f64), out: &mut Vec<Node>) -> Result<(), String> {
+    /// `el`'s painting properties, inheriting the rest.
+    fn paints(&self, el: &Element, inherited: &Paints, viewport: (f64, f64)) -> Result<Paints, String> {
         let mut p = inherited.clone();
-        if prop(el, "display").as_deref() == Some("none") {
-            return Ok(());
-        }
-        // Not drawn: definitions (drawn where they are used, if at all),
-        // and elements SVG doesn't know.
-        const DRAWN: &[&str] = &["path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "g", "svg", "a", "switch"];
-        match el.t.as_str() {
-            t if DRAWN.contains(&t) => {}
-            "text" | "tspan" | "textPath" | "use" | "image" | "foreignObject" => {
-                return Err(format!("ngm can't draw <{}> yet", el.t));
-            }
-            "animate" | "animateTransform" | "animateMotion" | "set" => {
-                return Err(format!("<{}>: SVG animations run on a clock, not the frame; animate with useCurrentFrame() and interpolate()", el.t));
-            }
-            _ => return Ok(()),
-        }
-        // An animation element animates its parent, a shape too.
-        if let Some(a) = el.c.iter().find_map(|c| match c {
-            DomNode::Element(a) if matches!(a.t.as_str(), "animate" | "animateTransform" | "animateMotion" | "set") => Some(a),
-            _ => None,
-        }) {
-            return Err(format!("<{}>: SVG animations run on a clock, not the frame; animate with useCurrentFrame() and interpolate()", a.t));
-        }
-        // What changes the picture and isn't done: an error, not a picture
-        // without it.
-        for key in ["clipPath", "mask", "filter", "markerStart", "markerMid", "markerEnd", "marker"] {
-            if let Some(v) = prop(el, key).filter(|v| v.trim() != "none") {
-                return Err(format!("ngm can't do {}=\"{v}\" yet", kebab(key)));
-            }
-        }
-        if let Some(v) = prop(el, "shapeRendering").filter(|v| matches!(v.trim(), "crispEdges" | "optimizeSpeed")) {
-            return Err(format!("ngm can't do shape-rendering=\"{v}\" (drawing without anti-aliasing) yet"));
-        }
-        if let Some(v) = prop(el, "vectorEffect").filter(|v| v.trim() != "none") {
-            return Err(format!("ngm can't do vector-effect=\"{v}\" yet"));
-        }
-        // CSS on an element in an SVG that changes the picture.
-        for (key, fine) in [("mixBlendMode", "normal"), ("maskImage", "none"), ("offsetPath", "none"), ("outlineStyle", "none"), ("backdropFilter", "none")] {
-            if let Some(v) = el.s.get(key).and_then(Value::as_str).filter(|v| v.trim() != fine) {
-                return Err(format!("ngm can't do {}: {v} on an element in an SVG yet", kebab(key)));
-            }
-        }
         if let Some(v) = prop(el, "visibility") {
             p.visible = !matches!(v.trim(), "hidden" | "collapse");
         }
@@ -489,6 +532,225 @@ impl Lower<'_> {
             let order: Vec<&str> = v.split_whitespace().filter(|w| *w != "markers").collect();
             p.stroke_first = order.first() == Some(&"stroke");
         }
+        if let Some(v) = prop(el, "textAnchor") {
+            p.anchor = v.trim().to_string();
+        }
+        if let Some(v) = prop(el, "dominantBaseline") {
+            p.baseline = v.trim().to_string();
+        }
+        Ok(p)
+    }
+
+    /// A `<text>`: its text and its `<tspan>`s' as one line, on its
+    /// baseline at x and y (moved by `dominant-baseline`), anchored as
+    /// `text-anchor` says. Gives the box it covers.
+    fn text(&self, el: &Element, p: &Paints, viewport: (f64, f64), out: &mut Vec<Node>) -> Result<Option<Rect>, String> {
+        for key in ["textLength", "lengthAdjust", "rotate"] {
+            if let Some(v) = el.attr(key) {
+                return Err(format!("ngm can't do {}=\"{v}\" on <text> yet", kebab(key)));
+            }
+        }
+        text_checks(el)?;
+        let font = Font::of(el)?;
+        let u = css::Units { font_size: font.size, ..self.units };
+        let (vw, vh) = viewport;
+        let x = position(el, "x", vw, &u)? + position(el, "dx", vw, &u)?;
+        let y = position(el, "y", vh, &u)? + position(el, "dy", vh, &u)?;
+        let mut spans = Vec::new();
+        let mut space = true;
+        self.spans(el, p, &font, viewport, &mut spans, &mut space)?;
+        // White space at the end goes too.
+        if let Some(last) = spans.iter_mut().rev().find(|s| !s.text.is_empty())
+            && last.text.ends_with(' ')
+        {
+            last.text.pop();
+        }
+        if spans.iter().all(|s| s.text.is_empty()) {
+            return Ok(None);
+        }
+        let align = match p.anchor.as_str() {
+            "middle" => "center",
+            "end" => "right",
+            _ => "left",
+        };
+        let mut node = TextNode {
+            text: String::new(),
+            x: 0.0,
+            y: 0.0,
+            size: font.size,
+            weight: font.weight,
+            font: Some(font.family.clone()),
+            color: None,
+            align: Some(align.into()),
+            max_width: None,
+            letter_spacing: font.letter_spacing,
+            line_height: None,
+            italic: font.italic,
+            opacity: 1.0,
+            spans,
+            clamp: None,
+            ellipsis: None,
+            indent: None,
+            wrap: Default::default(),
+            inlines: Vec::new(),
+        };
+        let mut text = self.text.borrow_mut();
+        let Some((first, _)) = text.baselines(&node) else { return Ok(None) };
+        // dominant-baseline, from the text's own font, as Chromium places it
+        // (measured): from its ascent and descent, rounded, and x-height.
+        let shift = if matches!(p.baseline.as_str(), "middle" | "central" | "hanging" | "mathematical" | "text-before-edge" | "text-after-edge" | "ideographic") {
+            let probe = TextNode { text: "x".into(), spans: Vec::new(), align: None, ..node.clone() };
+            let (ascent, descent, x_height) = text.font_metrics(&probe).ok_or_else(|| format!("no font for {}", font.family))?;
+            let (a, d) = (ascent.round(), descent.round());
+            match p.baseline.as_str() {
+                "middle" => x_height.ok_or_else(|| format!("ngm can't find the x-height of {} for dominant-baseline: middle", font.family))? / 2.0,
+                "central" => (a - d) / 2.0,
+                "hanging" => 0.8 * a,
+                "mathematical" => a / 2.0,
+                "text-before-edge" => a,
+                _ => -d,
+            }
+        } else {
+            // auto, alphabetic, and what Chromium drops.
+            0.0
+        };
+        node.x = x;
+        node.y = y + shift - first;
+        let bounds = text.bounds(&node);
+        out.push(Node::Text(node));
+        Ok(Some(bounds))
+    }
+
+    /// The text in `el` (a `<text>`, or a `<tspan>` in one) as spans, white
+    /// space collapsed across them as CSS does (`space`: what came before
+    /// ended in one, or nothing did).
+    fn spans(&self, el: &Element, p: &Paints, font: &Font, viewport: (f64, f64), out: &mut Vec<Span>, space: &mut bool) -> Result<(), String> {
+        let style = self.span(p, font)?;
+        for c in &el.c {
+            match c {
+                DomNode::Text(t) => {
+                    let mut text = String::new();
+                    for ch in t.chars() {
+                        if ch.is_whitespace() && ch != '\u{a0}' {
+                            if !*space {
+                                text.push(' ');
+                                *space = true;
+                            }
+                        } else {
+                            text.push(ch);
+                            *space = false;
+                        }
+                    }
+                    let text = match font.transform.as_str() {
+                        "uppercase" => text.to_uppercase(),
+                        "lowercase" => text.to_lowercase(),
+                        "capitalize" => super::capitalize(&text),
+                        _ => text,
+                    };
+                    out.push(Span { text, ..style.clone() });
+                }
+                DomNode::Element(c) => {
+                    if prop(c, "display").as_deref() == Some("none") {
+                        continue;
+                    }
+                    match c.t.as_str() {
+                        "tspan" | "a" => {
+                            for key in ["x", "y", "dx", "dy", "rotate"] {
+                                if let Some(v) = c.attr(key) {
+                                    return Err(format!("ngm can't place a <{}> on its own ({key}=\"{v}\") yet, on {}", c.t, super::describe(c)));
+                                }
+                            }
+                            text_checks(c).map_err(|e| format!("{e}, on {}", super::describe(c)))?;
+                            let inner = self.paints(c, p, viewport)?;
+                            self.spans(c, &inner, &Font::of(c)?, viewport, out, space)?;
+                        }
+                        "textPath" | "animate" | "animateTransform" | "animateMotion" | "set" => return Err(format!("ngm can't draw <{}> yet, on {}", c.t, super::describe(c))),
+                        // <title>, <desc>, and what SVG doesn't know.
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A span's style: its font, and its fill as its color (transparent
+    /// for none), its stroke as an outline.
+    fn span(&self, p: &Paints, font: &Font) -> Result<Span, String> {
+        let unit = Rect::new(0.0, 0.0, 1.0, 1.0);
+        let color = |v: Option<&str>, opacity: f64| -> Result<Option<String>, String> {
+            match v.filter(|_| p.visible).map(|v| self.paint(v, opacity, p.color, unit)).transpose()?.flatten() {
+                Some((Paint::Color(c), _)) => Ok(Some(c)),
+                Some(_) => Err("ngm can't paint text with a gradient yet".into()),
+                None => Ok(None),
+            }
+        };
+        let fill = color(p.fill.as_deref(), p.fill_opacity)?.unwrap_or_else(|| "#00000000".into());
+        let stroke = match color(p.stroke.as_deref(), p.stroke_opacity)? {
+            Some(_) if p.dash.is_some() => return Err("ngm can't draw dashed outlines on text yet".into()),
+            Some(_) if p.join.as_deref().is_some_and(|j| j != "miter") || p.miter != 4.0 => {
+                return Err("ngm can't draw outlines on text with a stroke-linejoin or stroke-miterlimit of their own yet".into());
+            }
+            Some(c) if p.stroke_width > 0.0 => Some(TextStroke { width: p.stroke_width as f32, color: c, first: p.stroke_first }),
+            _ => None,
+        };
+        Ok(Span {
+            size: Some(font.size),
+            weight: Some(font.weight),
+            font: Some(font.family.clone()),
+            color: Some(fill),
+            italic: Some(font.italic),
+            letter_spacing: Some(font.letter_spacing),
+            word_spacing: font.word_spacing,
+            stroke,
+            ..Default::default()
+        })
+    }
+
+    fn draw(&self, el: &Element, inherited: &Paints, viewport: (f64, f64), out: &mut Vec<Node>) -> Result<(), String> {
+        if prop(el, "display").as_deref() == Some("none") {
+            return Ok(());
+        }
+        // Not drawn: definitions (drawn where they are used, if at all),
+        // and elements SVG doesn't know.
+        const DRAWN: &[&str] = &["path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "g", "svg", "a", "switch", "text"];
+        match el.t.as_str() {
+            t if DRAWN.contains(&t) => {}
+            "tspan" | "textPath" | "use" | "image" | "foreignObject" => {
+                return Err(format!("ngm can't draw <{}> yet", el.t));
+            }
+            "animate" | "animateTransform" | "animateMotion" | "set" => {
+                return Err(format!("<{}>: SVG animations run on a clock, not the frame; animate with useCurrentFrame() and interpolate()", el.t));
+            }
+            _ => return Ok(()),
+        }
+        // An animation element animates its parent, a shape too.
+        if let Some(a) = el.c.iter().find_map(|c| match c {
+            DomNode::Element(a) if matches!(a.t.as_str(), "animate" | "animateTransform" | "animateMotion" | "set") => Some(a),
+            _ => None,
+        }) {
+            return Err(format!("<{}>: SVG animations run on a clock, not the frame; animate with useCurrentFrame() and interpolate()", a.t));
+        }
+        // What changes the picture and isn't done: an error, not a picture
+        // without it.
+        for key in ["clipPath", "mask", "filter", "markerStart", "markerMid", "markerEnd", "marker"] {
+            if let Some(v) = prop(el, key).filter(|v| v.trim() != "none") {
+                return Err(format!("ngm can't do {}=\"{v}\" yet", kebab(key)));
+            }
+        }
+        if let Some(v) = prop(el, "shapeRendering").filter(|v| matches!(v.trim(), "crispEdges" | "optimizeSpeed")) {
+            return Err(format!("ngm can't do shape-rendering=\"{v}\" (drawing without anti-aliasing) yet"));
+        }
+        if let Some(v) = prop(el, "vectorEffect").filter(|v| v.trim() != "none") {
+            return Err(format!("ngm can't do vector-effect=\"{v}\" yet"));
+        }
+        // CSS on an element in an SVG that changes the picture.
+        for (key, fine) in [("mixBlendMode", "normal"), ("maskImage", "none"), ("offsetPath", "none"), ("outlineStyle", "none"), ("backdropFilter", "none")] {
+            if let Some(v) = el.s.get(key).and_then(Value::as_str).filter(|v| v.trim() != fine) {
+                return Err(format!("ngm can't do {}: {v} on an element in an SVG yet", kebab(key)));
+            }
+        }
+        let mut p = self.paints(el, inherited, viewport)?;
         let (vw, vh) = viewport;
         let shape: Option<BezPath> = match el.t.as_str() {
             "path" => prop(el, "d")
@@ -574,6 +836,8 @@ impl Lower<'_> {
                     children.extend(fill_in(&path, style, space));
                 }
             }
+        } else if el.t == "text" {
+            bounds = self.text(el, &p, viewport, &mut children)?;
         } else if matches!(el.t.as_str(), "g" | "svg" | "a" | "switch") {
             let mut inner_viewport = viewport;
             let mut place = Affine::IDENTITY;
@@ -748,12 +1012,12 @@ fn fit(el: &Element, w: f64, h: f64) -> Affine {
 
 /// An `<svg>` element drawn into its content box `b`; `color` is what
 /// currentColor means.
-pub fn lower(el: &Element, b: Rect, color: Rgba, style: &HashMap<String, String>, units: css::Units) -> Result<Vec<Node>, String> {
+pub fn lower(el: &Element, b: Rect, color: Rgba, style: &HashMap<String, String>, units: css::Units, text: &mut Text) -> Result<Vec<Node>, String> {
     let mut ids = HashMap::new();
     collect_ids(&el.c, &mut ids);
     let mut gradients = HashMap::new();
     collect_gradients(&ids, &mut gradients)?;
-    let l = Lower { gradients, ids, units };
+    let l = Lower { gradients, ids, units, text: RefCell::new(text) };
     let p = Paints {
         fill: Some("black".into()),
         stroke: None,
@@ -769,6 +1033,8 @@ pub fn lower(el: &Element, b: Rect, color: Rgba, style: &HashMap<String, String>
         stroke_first: false,
         visible: true,
         color,
+        anchor: "start".into(),
+        baseline: "auto".into(),
     };
     // The svg's own painting attributes apply to its children.
     let mut root = el.clone();
@@ -801,7 +1067,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(natural_size(&el), (24.0, 24.0));
-        let nodes = lower(&el, Rect::new(0.0, 0.0, 48.0, 48.0), [1.0, 0.0, 0.0, 1.0], &HashMap::new(), css::Units { font_size: 16.0, root_font_size: 16.0, viewport: (100.0, 100.0) }).unwrap();
+        let nodes = lower(&el, Rect::new(0.0, 0.0, 48.0, 48.0), [1.0, 0.0, 0.0, 1.0], &HashMap::new(), css::Units { font_size: 16.0, root_font_size: 16.0, viewport: (100.0, 100.0) }, &mut Text::default()).unwrap();
         let Node::Group(g) = &nodes[0] else { panic!() };
         assert_eq!(g.matrix.unwrap()[0], 2.0);
         assert_eq!(g.children.len(), 2);
@@ -815,7 +1081,7 @@ mod tests {
 
     fn draw(json: &str) -> Result<Vec<Node>, String> {
         let el: Element = serde_json::from_str(json).unwrap();
-        lower(&el, Rect::new(0.0, 0.0, 100.0, 100.0), [0.0, 0.0, 0.0, 1.0], &HashMap::new(), UNITS)
+        lower(&el, Rect::new(0.0, 0.0, 100.0, 100.0), [0.0, 0.0, 0.0, 1.0], &HashMap::new(), UNITS, &mut Text::default())
     }
 
     #[test]
@@ -835,7 +1101,8 @@ mod tests {
     #[test]
     fn what_isnt_drawn_stops() {
         for (json, says) in [
-            (r##"{"t":"svg","c":[{"t":"text","c":["Hi"]}]}"##, "<text>"),
+            (r##"{"t":"svg","c":[{"t":"use","a":{"href":"#a"}}]}"##, "<use>"),
+            (r##"{"t":"svg","c":[{"t":"text","a":{"x":"1 2 3"},"s":{"ngm:font":{"family":"Arial","size":10,"weight":400}},"c":["Hi"]}]}"##, "each character"),
             (r##"{"t":"svg","c":[{"t":"rect","a":{"width":5,"height":5,"clipPath":"url(#c)"}}]}"##, "clip-path"),
             (r##"{"t":"svg","c":[{"t":"pattern","a":{"id":"p"}},{"t":"rect","a":{"width":5,"height":5,"fill":"url(#p)"}}]}"##, "<pattern>"),
             (r##"{"t":"svg","c":[{"t":"rect","a":{"width":5,"height":5},"c":[{"t":"animate"}]}]}"##, "clock"),
@@ -857,6 +1124,29 @@ mod tests {
         assert_eq!(space.matrix, Some([80.0, 0.0, 0.0, 40.0, 10.0, 10.0]));
         let Node::Path { style, .. } = &space.children[0] else { panic!() };
         assert!(matches!(&style.fill, Some(Paint::Radial { radial: [0.5, 0.5, 0.5], .. })));
+    }
+
+    #[test]
+    fn text_sits_on_its_baseline() {
+        // x and y are where the baseline starts; text-anchor middle centers
+        // it there, dominant-baseline central moves it down by half of
+        // ascent less descent (Arial at 20px: 18 and 4, rounded).
+        let font = r#""ngm:font":{"family":"Arial","size":20,"weight":400}"#;
+        let json = format!(
+            r##"{{"t":"svg","c":[{{"t":"text","a":{{"x":100,"y":50,"textAnchor":"middle","dominantBaseline":"central"}},"s":{{{font}}},
+                "c":["  Hello ",{{"t":"tspan","a":{{"fill":"red"}},"s":{{{font}}},"c":[" world "]}}]}}]}}"##
+        );
+        let el: Element = serde_json::from_str(&json).unwrap();
+        let mut text = Text::default();
+        let nodes = lower(&el, Rect::new(0.0, 0.0, 200.0, 100.0), [0.0, 0.0, 0.0, 1.0], &HashMap::new(), UNITS, &mut text).unwrap();
+        let Node::Group(root) = &nodes[0] else { panic!() };
+        let Node::Text(t) = &root.children[0] else { panic!("{:?}", root.children) };
+        assert_eq!(t.align.as_deref(), Some("center"));
+        let texts: Vec<&str> = t.spans.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, ["Hello ", "world"]);
+        assert_eq!(t.spans[1].color.as_deref(), Some("#ff0000ff"));
+        let (baseline, _) = text.baselines(t).unwrap();
+        assert!((baseline - 57.0).abs() < 1e-3, "{baseline}");
     }
 
     #[test]

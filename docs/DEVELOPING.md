@@ -148,16 +148,16 @@ until explained:
 
 | Composition | Project | Frame | Mean diff |
 |---|---|---|---|
-| Features | bench/remotion | 60 | 0.70 |
-| Cards | bench/remotion | 30 | 0.95 |
+| Features | bench/remotion | 60 | 0.68 |
+| Cards | bench/remotion | 30 | 0.94 |
 | Dense | bench/remotion | 30 | 2.52 |
 | Showcase | bench/tailwind (v4) | 60 | 1.43 |
 | Showcase | bench/tailwind3 | 60 | 1.46 |
 | Type | bench/fonts | 60 | 2.45 |
 | Media | bench/media | 60 | 3.83 |
-| Chart | bench/data | 80 | 0.82 |
+| Chart | bench/data | 80 | 0.65 |
 | Families | bench/data | 0 | 1.15 |
-| Compositing | bench/remotion | 30 | 0.84 |
+| Compositing | bench/remotion | 30 | 0.83 |
 | Positioning | bench/remotion | 30 | 0.35 |
 | Clipping | bench/remotion | 30 | 0.32 |
 | Typography | bench/remotion | 60 | 1.50 |
@@ -170,9 +170,9 @@ until explained:
 | Generated | bench/remotion | 0 | 0.25 |
 | Leading | bench/remotion | 0 | 0.75 |
 | Stage | bench/remotion | 0 | 1.01 |
-| Canvas | bench/remotion | 0 | 0.48 |
+| Canvas | bench/remotion | 0 | 0.46 |
 | Pictures | bench/remotion | 0 | 0.23 |
-| Vectors | bench/remotion | 30 | 0.23 |
+| Vectors | bench/remotion | 30 | 0.36 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -523,10 +523,31 @@ are noise: look at `uptime` first.
   A radial gradient in bounding-box units on a shape that isn't square
   is a circle in its own space, an ellipse on the shape: the fill is
   drawn in a group with that transform, the path taken into it.
-  What svg.rs doesn't draw (`<text>`, `<use>`, `<image>`, clip paths,
-  masks, filters, markers, patterns, `<animate>`) stops the render; what
-  Chromium doesn't draw either (`<defs>`, `<title>`, unknown elements)
-  is passed over.
+  What svg.rs doesn't draw (`<use>`, `<image>`, `<textPath>`, clip
+  paths, masks, filters, markers, patterns, `<animate>`) stops the
+  render; what Chromium doesn't draw either (`<defs>`, `<title>`,
+  unknown elements) is passed over.
+- **SVG text is one line of spans** (`svg.rs`, `Lower::text`): the
+  `<text>`'s own text and its `<tspan>`s' (each with its font from the
+  cascade, which `svg_styled` puts in `ngm:font`, and its fill and
+  stroke), white space collapsed across them, laid out by parley like
+  any text, then moved so its baseline is at x and y (`text-anchor`:
+  the line's start, middle or end there). Font presentation attributes
+  (`fontSize={12}`, as d3's axes set on a `<g>`) are declarations of the
+  lowest rank, px when a number. `dominant-baseline`, measured from
+  Chromium with the text's own font, its ascent A and descent D rounded:
+  `central` (A − D) / 2 down, `middle` half the x-height, `hanging`
+  0.8 A, `mathematical` A / 2, `text-before-edge` A, `text-after-edge`
+  and `ideographic` −D. A tspan placed on its own (x, y, dx, dy,
+  rotate), per-character positions, `textLength`, `<textPath>`,
+  gradients on text, decorations and vertical writing stop the render.
+- **Text that is only moved has its baseline on whole pixels** (`text.rs`,
+  `draw`): Skia places glyphs between pixels only along the line, and
+  rounds where the baseline falls (halves down the page) unless the text
+  is turned, skewed or scaled. Measured in Chromium with SVG text at
+  y = 40.49 and 40.5; text moved by a fractional transform does the
+  same (Chart: 0.82 to 0.65). Rounding scaled text too made Dense's
+  scaled cards worse.
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma

@@ -3,7 +3,7 @@
 // individual transform properties, paint-order, elliptical corners,
 // gradients that inherit from others and have a focal point, dashes in
 // percentages, lengths in em, a radial gradient stretched over an
-// ellipse.
+// ellipse; text, anchored and on its baselines, with tspans.
 
 import { AbsoluteFill, interpolate, useCurrentFrame } from "remotion";
 
@@ -111,6 +111,28 @@ export const Vectors: React.FC = () => {
             <circle cx={150} cy={60} r={40} fill="#06b6d4" />
             <circle cx={150} cy={60} r={20} fill="#ef4444" />
           </switch>
+        </svg>
+      </Pad>
+      <Pad title="text: anchors, baselines">
+        <svg width={200} height={120} fontFamily="Arial" fontSize={14} fill="#e2e8f0">
+          <line x1={100} y1={0} x2={100} y2={120} stroke="#475569" />
+          <line x1={0} y1={60} x2={200} y2={60} stroke="#475569" />
+          <text x={100} y={20} textAnchor="start">start</text>
+          <text x={100} y={40} textAnchor="middle">middle</text>
+          <text x={100} y={60} textAnchor="end" dominantBaseline="middle">end, middle</text>
+          <text x={104} y={60} dominantBaseline="hanging" fontSize="12px">hanging</text>
+          <text x={10} y={90} dy="0.35em">dy .35em</text>
+          <text x={190} y={100} textAnchor="end" dominantBaseline="central" fontWeight="bold">central</text>
+        </svg>
+      </Pad>
+      <Pad title="text: tspans, outlines">
+        <svg width={200} height={120}>
+          <text x={8} y={40} fontFamily="Georgia" fontSize={22} fill="#f8fafc">
+            Hello <tspan fill="#f97316" fontWeight="bold">bold</tspan> <tspan fontStyle="italic" fontSize={14}>world</tspan>
+          </text>
+          <text x={8} y={90} fontFamily="Arial" fontSize={34} fill="#facc15" stroke="#0ea5e9" strokeWidth={2} letterSpacing={2}>
+            Outline
+          </text>
         </svg>
       </Pad>
       <Pad title="nested svg, viewBox">

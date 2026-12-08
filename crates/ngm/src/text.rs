@@ -1024,6 +1024,20 @@ impl Text {
         Some((y + first, y + last))
     }
 
+    /// The ascent, descent and x-height of the font of the text's first
+    /// glyphs, unrounded.
+    pub fn font_metrics(&mut self, node: &TextNode) -> Option<(f64, f64, Option<f64>)> {
+        let layout = self.layout(node);
+        let line = layout.lines().next()?;
+        line.items().find_map(|item| match item {
+            PositionedLayoutItem::GlyphRun(run) => {
+                let m = run.run().font_metrics();
+                Some((m.ascent as f64, m.descent.abs() as f64, m.x_height.map(f64::from)))
+            }
+            _ => None,
+        })
+    }
+
     /// The box the text covers, in its parent's units.
     pub fn bounds(&mut self, node: &TextNode) -> Rect {
         let (x, y, w, h) = self.origin(node);
@@ -1141,7 +1155,21 @@ impl Text {
                 }
                 let paint = colors.get(i).copied().unwrap_or(color);
                 let coords: Vec<i16> = r.normalized_coords().iter().map(|c| c.to_bits()).collect();
-                let glyphs: Vec<Glyph> = run.positioned_glyphs().map(|g| Glyph { id: g.id, x: g.x, y: g.y }).collect();
+                // Where the text is only moved (not turned, skewed or
+                // scaled), Skia puts the baseline on whole device pixels,
+                // halves down the page; only along the line are glyphs
+                // placed between pixels. Measured in Chromium: SVG text at
+                // y = 40.49 is drawn at 40, at 40.5 at 41. Scaled text it
+                // draws where it falls (Dense's cards: closer unrounded).
+                let k = transform.as_coeffs();
+                let moved = k[0] == 1.0 && k[1] == 0.0 && k[2] == 0.0 && k[3] == 1.0;
+                let glyphs: Vec<Glyph> = run
+                    .positioned_glyphs()
+                    .map(|g| {
+                        let y = if moved { (g.y as f64 + k[5] + 0.5).floor() - k[5] } else { g.y as f64 };
+                        Glyph { id: g.id, x: g.x, y: y as f32 }
+                    })
+                    .collect();
                 let draw = |scene: &mut Scene, style: StyleRef<'_>, brush: Color| {
                     scene
                         .draw_glyphs(r.font())

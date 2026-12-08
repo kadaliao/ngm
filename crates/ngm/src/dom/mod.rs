@@ -61,6 +61,20 @@ pub struct Element {
     pub pseudo: Option<Box<generated::Pseudo>>,
 }
 
+/// An SVG element's presentation attributes for the font, as
+/// declarations of the lowest rank (svg.rs reads the others itself): a
+/// number is in px.
+fn presentation(el: &Element) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for key in ["fontFamily", "fontSize", "fontWeight", "fontStyle", "fontStretch", "letterSpacing", "wordSpacing"] {
+        if let Some(v) = el.attr(key) {
+            let number = matches!(key, "fontSize" | "letterSpacing" | "wordSpacing") && v.trim().parse::<f64>().is_ok();
+            out.push((key.to_string(), if number { format!("{}px", v.trim()) } else { v }));
+        }
+    }
+    out
+}
+
 /// What ngm can't draw of an element as Chromium does, by what it is:
 /// other pages, form controls, list markers, a native button.
 fn unsupported_element(el: &Element, style: &Computed, own: &[(String, String)]) -> Result<(), String> {
@@ -392,6 +406,9 @@ impl<'d> Builder<'d, '_> {
         }
         // Width and height attributes are styles of the lowest rank; a
         // canvas's are its bitmap's size, which is only its natural size.
+        if el.t == "svg" {
+            own.extend(presentation(el));
+        }
         if matches!(el.t.as_str(), "svg" | "img" | "video") {
             for key in ["width", "height"] {
                 if let Some(v) = el.attr(key) {
@@ -422,10 +439,11 @@ impl<'d> Builder<'d, '_> {
             out.c.push(match c {
                 DomNode::Element(child) => {
                     let inline = style::declarations(&child.s);
-                    let own = match self.tree.of(child) {
-                        Some(node) if !self.styles.is_empty() => self.styles.cascade(&self.tree, node, inline),
-                        _ => inline,
-                    };
+                    let mut own = presentation(child);
+                    match self.tree.of(child) {
+                        Some(node) if !self.styles.is_empty() => own.extend(self.styles.cascade(&self.tree, node, inline)),
+                        _ => own.extend(inline),
+                    }
                     // No HTML defaults: an <a> in an SVG isn't a link's color.
                     let computed = Computed::of(parent, &format!("svg:{}", child.t), &own, self.viewport);
                     if computed.display != Show::None {
@@ -438,6 +456,19 @@ impl<'d> Builder<'d, '_> {
                     }
                     let mut styled = self.svg_styled(child, &computed)?;
                     styled.s = computed.decls.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
+                    // Text is laid out in its font, as inherited.
+                    if matches!(child.t.as_str(), "text" | "tspan" | "a" | "textPath") {
+                        let font = serde_json::json!({
+                            "family": &*computed.font_family,
+                            "size": computed.font_size,
+                            "weight": computed.font_weight,
+                            "italic": computed.italic,
+                            "letterSpacing": computed.letter_spacing,
+                            "wordSpacing": computed.word_spacing,
+                            "transform": &*computed.text_transform,
+                        });
+                        styled.s.insert("ngm:font".into(), font);
+                    }
                     DomNode::Element(styled)
                 }
                 text => text.clone(),
