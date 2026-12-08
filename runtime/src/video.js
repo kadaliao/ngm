@@ -120,13 +120,71 @@ export function Img({ src, style, ...rest }) {
   return h("img", { ...rest, src, style });
 }
 
-const notYet = (name) =>
-  function Unsupported() {
-    throw new Error(`<${name}> isn't supported yet`);
-  };
-export const Audio = notYet("Audio");
-export const Video = notYet("Video");
-export const OffthreadVideo = notYet("OffthreadVideo");
+// ---------------------------------------------------------------- media
+
+const mediaInfos = new Map();
+/** What a media file holds: { duration (s), width, height, fps }. */
+export const getMediaInfo = (src) => {
+  const key = String(src);
+  let info = mediaInfos.get(key);
+  if (!info) {
+    info = JSON.parse(globalThis.__ngm_media_info(key));
+    mediaInfos.set(key, info);
+  }
+  return info;
+};
+
+// Where in the file a media element is at this frame, and how loud: the
+// host draws a video's frame at that time and mixes the sound from it.
+function useMedia(kind, props) {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const { src, volume = 1, playbackRate = 1, muted = false, loop = false, loopVolumeCurveBehavior = "repeat" } = props;
+  if (!src) throw new Error(`<${kind}> needs src`);
+  if (frame < 0) return null;
+  const start = props.trimBefore ?? props.startFrom ?? 0;
+  const end = props.trimAfter ?? props.endAt;
+  // How many of the video's frames it plays, in its own frames.
+  let length = end !== undefined ? (end - start) / playbackRate : undefined;
+  let f = frame;
+  if (loop) {
+    length ??= Math.floor((getMediaInfo(src).duration * fps - start) / playbackRate);
+    if (length > 0) f = frame % length;
+  } else if (length !== undefined && frame >= length) {
+    return null;
+  }
+  const time = (start + f * playbackRate) / fps;
+  const at = loop && loopVolumeCurveBehavior === "repeat" ? f : frame;
+  const v = muted ? 0 : typeof volume === "function" ? volume(at) : volume;
+  return { src, "data-ngm-time": time, "data-ngm-volume": Math.max(0, Number(v) || 0), "data-ngm-rate": playbackRate };
+}
+
+const MEDIA_PROPS = ["src", "volume", "playbackRate", "muted", "loop", "loopVolumeCurveBehavior", "trimBefore", "trimAfter", "startFrom", "endAt",
+  "toneFrequency", "acceptableTimeShiftInSeconds", "onError", "onVideoFrame", "delayRenderTimeoutInMilliseconds", "delayRenderRetries",
+  "transparent", "toneMapped", "pauseWhenBuffering", "showInTimeline", "audioStreamIndex", "useWebAudioApi", "allowAmplificationDuringRender",
+  "crossOrigin", "name", "stack", "imageFormat", "onAutoPlayError", "_remotionInternalNativeLoopPassed"];
+
+const own = (props) => {
+  const out = {};
+  for (const [k, v] of Object.entries(props)) if (!MEDIA_PROPS.includes(k)) out[k] = v;
+  return out;
+};
+
+/** Sound from a file, mixed into the video's soundtrack. */
+export function Audio(props) {
+  const m = useMedia("Audio", props);
+  return m && h("audio", m);
+}
+
+/** A video file's frames, drawn like an <img> (object-fit applies), and its sound. */
+export function Video(props) {
+  const m = useMedia("Video", props);
+  return m && h("video", { ...own(props), ...m });
+}
+
+export const OffthreadVideo = Video;
+export const Html5Video = Video;
+export const Html5Audio = Audio;
 
 // ---------------------------------------------------------------- props and loading
 

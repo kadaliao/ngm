@@ -20,6 +20,7 @@ x264 = []
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 kurbo = "0.13"
 objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSString", "NSObject"] }
 objc2-io-surface = "0.3.2"
 objc2-metal = { version = "0.3.2", features = ["objc2-io-surface"] }
 oxc = { version = "0.162.0", features = ["transformer", "codegen", "semantic"] }

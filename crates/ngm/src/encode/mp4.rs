@@ -54,6 +54,17 @@ pub struct Writer {
     fps: u32,
     chunks: Vec<Option<Chunk>>,
     descriptions: Vec<(Vec<u8>, Vec<u8>)>,
+    audio: Option<Audio>,
+}
+
+/// The soundtrack: AAC packets in one chunk.
+struct Audio {
+    offset: u64,
+    sizes: Vec<u32>,
+    priming: u32,
+    frames: u64,
+    config: Vec<u8>,
+    bitrate: u32,
 }
 
 impl Writer {
@@ -68,6 +79,7 @@ impl Writer {
             fps,
             chunks: (0..chunks).map(|_| None).collect(),
             descriptions: Vec::new(),
+            audio: None,
         };
         let mut ftyp = Vec::new();
         ftyp.extend_from_slice(b"isom");
@@ -113,6 +125,18 @@ impl Writer {
             chunk.sync.push(s.sync);
         }
         self.chunks[index] = Some(chunk);
+        Ok(())
+    }
+
+    /// Writes the soundtrack's packets; the index lists them as a track.
+    pub fn add_audio(&mut self, aac: &super::aac::Encoded) -> Result<(), String> {
+        let offset = self.pos;
+        let mut sizes = Vec::with_capacity(aac.packets.len());
+        for p in &aac.packets {
+            self.write(p)?;
+            sizes.push(p.len() as u32);
+        }
+        self.audio = Some(Audio { offset, sizes, priming: aac.priming, frames: aac.frames, config: aac.config.clone(), bitrate: aac.bitrate });
         Ok(())
     }
 
@@ -248,17 +272,22 @@ impl Writer {
         trak.extend(boxed(b"edts", &full(b"elst", 0, 0, &elst)));
         trak.extend(boxed(b"mdia", &mdia));
 
+        let audio = self.audio.as_ref().map(|a| sound_track(a, movie_scale));
+        let total_ms = audio.as_ref().map_or(duration_ms, |(_, ms)| duration_ms.max(*ms));
         let mut mvhd = vec![0; 8];
         mvhd.extend(u32be(movie_scale as u32));
-        mvhd.extend(u32be(duration_ms as u32));
+        mvhd.extend(u32be(total_ms as u32));
         mvhd.extend(u32be(0x0001_0000));
         mvhd.extend([0x01, 0x00]);
         mvhd.extend([0; 10]);
         mvhd.extend(matrix());
         mvhd.extend([0; 24]);
-        mvhd.extend(u32be(2));
+        mvhd.extend(u32be(if audio.is_some() { 3 } else { 2 }));
         let mut moov = full(b"mvhd", 0, 0, &mvhd);
         moov.extend(boxed(b"trak", &trak));
+        if let Some((trak, _)) = audio {
+            moov.extend(trak);
+        }
         Ok(boxed(b"moov", &moov))
     }
 
@@ -298,6 +327,98 @@ impl Writer {
         entry.extend(boxed(b"pasp", &pasp));
         Ok(boxed(b"avc1", &entry))
     }
+}
+
+/// The soundtrack's `trak`, and its length in the movie's time scale.
+fn sound_track(a: &Audio, movie_scale: u64) -> (Vec<u8>, u64) {
+    let rate = crate::media::RATE;
+    let n = a.sizes.len() as u32;
+    let media_frames = n as u64 * 1024;
+    let ms = (a.frames * movie_scale).div_ceil(rate as u64);
+
+    // esds: ES descriptor, decoder config (AAC, audio stream), the AudioSpecificConfig.
+    let descriptor = |tag: u8, body: &[u8]| -> Vec<u8> {
+        let mut d = vec![tag, body.len() as u8];
+        d.extend_from_slice(body);
+        d
+    };
+    let mut config = vec![0x40, (0x05 << 2) | 1, 0, 0x18, 0];
+    config.extend(u32be(a.bitrate));
+    config.extend(u32be(a.bitrate));
+    config.extend(descriptor(0x05, &a.config));
+    let mut es = vec![0, 0, 0];
+    es.extend(descriptor(0x04, &config));
+    es.extend(descriptor(0x06, &[0x02]));
+    let esds = full(b"esds", 0, 0, &descriptor(0x03, &es));
+
+    let mut entry = vec![0; 6];
+    entry.extend(1u16.to_be_bytes());
+    entry.extend([0; 8]);
+    entry.extend(2u16.to_be_bytes());
+    entry.extend(16u16.to_be_bytes());
+    entry.extend([0; 4]);
+    entry.extend(u32be(rate << 16));
+    entry.extend(esds);
+    let mut stsd = u32be(1);
+    stsd.extend(boxed(b"mp4a", &entry));
+
+    let mut stbl = full(b"stsd", 0, 0, &stsd);
+    let mut stts = u32be(1);
+    stts.extend(u32be(n));
+    stts.extend(u32be(1024));
+    stbl.extend(full(b"stts", 0, 0, &stts));
+    let mut stsc = u32be(1);
+    stsc.extend(u32be(1));
+    stsc.extend(u32be(n));
+    stsc.extend(u32be(1));
+    stbl.extend(full(b"stsc", 0, 0, &stsc));
+    let mut stsz = u32be(0);
+    stsz.extend(u32be(n));
+    for s in &a.sizes {
+        stsz.extend(u32be(*s));
+    }
+    stbl.extend(full(b"stsz", 0, 0, &stsz));
+    let mut co64 = u32be(1);
+    co64.extend_from_slice(&a.offset.to_be_bytes());
+    stbl.extend(full(b"co64", 0, 0, &co64));
+
+    let mut dref = u32be(1);
+    dref.extend(full(b"url ", 0, 1, &[]));
+    let mut minf = full(b"smhd", 0, 0, &[0; 4]);
+    minf.extend(boxed(b"dinf", &full(b"dref", 0, 0, &dref)));
+    minf.extend(boxed(b"stbl", &stbl));
+
+    let mut mdhd = vec![0; 8];
+    mdhd.extend(u32be(rate));
+    mdhd.extend(u32be(media_frames as u32));
+    mdhd.extend([0x55, 0xc4, 0, 0]);
+    let mut hdlr = vec![0; 4];
+    hdlr.extend_from_slice(b"soun");
+    hdlr.extend([0; 12]);
+    hdlr.extend_from_slice(b"SoundHandler\0");
+    let mut mdia = full(b"mdhd", 0, 0, &mdhd);
+    mdia.extend(full(b"hdlr", 0, 0, &hdlr));
+    mdia.extend(boxed(b"minf", &minf));
+
+    // The edit list skips the encoder's priming.
+    let mut elst = u32be(1);
+    elst.extend(u32be(ms as u32));
+    elst.extend(u32be(a.priming));
+    elst.extend(u32be(0x0001_0000));
+    let mut tkhd = vec![0; 8];
+    tkhd.extend(u32be(2));
+    tkhd.extend(u32be(0));
+    tkhd.extend(u32be(ms as u32));
+    tkhd.extend([0; 8]);
+    tkhd.extend([0, 0, 0, 1]); // layer 0, alternate group 1
+    tkhd.extend([0x01, 0x00, 0, 0]); // volume 1.0
+    tkhd.extend(matrix());
+    tkhd.extend(u32be(0));
+    tkhd.extend(u32be(0));
+    let mut trak = full(b"tkhd", 0, 3, &tkhd);
+    trak.extend(boxed(b"edts", &full(b"elst", 0, 0, &elst)));
+    trak.extend(boxed(b"mdia", &mdia));
+    (boxed(b"trak", &trak), ms)
 }
 
 fn u32be(v: u32) -> Vec<u8> {

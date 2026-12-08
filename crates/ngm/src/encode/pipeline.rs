@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use vello::wgpu;
 
+use super::audio::Cue;
 use super::ffi;
 use super::mp4::{Collector, Placement, Writer};
 use super::vt::{Session, Settings as VtSettings};
@@ -97,6 +98,10 @@ fn interactive() {
 /// One drawing thread's state: the composition, a renderer, the output
 /// passes, and the IOSurface planes it has wrapped.
 struct Drawer {
+    /// Where each frame's sounds go, when the soundtrack is wanted.
+    cues: Option<Arc<Mutex<Vec<Cue>>>>,
+    /// Media files by the `src` that names them.
+    sources: HashMap<String, std::path::PathBuf>,
     instance: Instance,
     assets: Assets,
     styles: Styles,
@@ -114,7 +119,7 @@ impl Drawer {
         let output = Output::new(&painter.gpu.device, &painter.frame_view, meta.width, meta.height, meta.finish);
         let assets = Assets::new(script.public.clone());
         let styles = script.styles(&instance.stylesheets, (meta.width as f32, meta.height as f32))?;
-        let mut d = Drawer { instance, assets, styles, size: (meta.width as f32, meta.height as f32), painter, output, planes: HashMap::new() };
+        let mut d = Drawer { cues: None, sources: HashMap::new(), instance, assets, styles, size: (meta.width as f32, meta.height as f32), painter, output, planes: HashMap::new() };
         let mut faces = d.styles.font_faces();
         faces.extend(d.instance.take_fonts()?);
         d.add_fonts(&faces)?;
@@ -132,6 +137,24 @@ impl Drawer {
         let result = self.instance.frame(frame)?;
         let faces = self.instance.take_fonts()?;
         self.add_fonts(&faces)?;
+        if let (Some(cues), Frame::Dom(dom)) = (&self.cues, &result) {
+            let found = dom::media_cues(dom);
+            if !found.is_empty() {
+                let mut list = Vec::with_capacity(found.len());
+                for (src, time, volume, rate) in found {
+                    let path = match self.sources.get(&src) {
+                        Some(p) => p.clone(),
+                        None => {
+                            let p = crate::media::resolve(&src, &self.assets.public).map_err(|e| format!("frame {frame}: {e}"))?;
+                            self.sources.insert(src, p.clone());
+                            p
+                        }
+                    };
+                    list.push(Cue { frame, path, time, volume, rate });
+                }
+                cues.lock().unwrap().extend(list);
+            }
+        }
         let nodes = match result {
             Frame::Nodes(nodes) => nodes,
             Frame::Dom(dom) => dom::lower(&dom, &mut self.painter.text, &self.assets, &self.styles, self.size.0, self.size.1).map_err(|e| format!("frame {frame}: {e}"))?,
@@ -245,6 +268,7 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
     let mp4 = Arc::new(Mutex::new(Writer::create(&settings.out, w, h, fps, n_chunks)?));
     let placements = [Arc::new(Mutex::new(Vec::<Placement>::new())), Arc::new(Mutex::new(Vec::<Placement>::new()))];
     let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let cues: Arc<Mutex<Vec<Cue>>> = Arc::default();
     let fail = {
         let failure = failure.clone();
         move |e: String| {
@@ -345,13 +369,14 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
 
     let handles: Vec<_> = (0..settings.workers.max(1))
         .map(|_| {
-            let (work_rx, fail, setup_tx) = (work_rx.clone(), fail.clone(), setup_tx.clone());
+            let (work_rx, fail, setup_tx, cues) = (work_rx.clone(), fail.clone(), setup_tx.clone(), cues.clone());
             let (vt_tx, x_tx, session, slots) = (vt_tx.clone(), x_tx.clone(), session.clone(), slots.clone());
             let (gpu, script, meta) = (gpu.clone(), script.clone(), meta.clone());
             std::thread::spawn(move || {
                 interactive();
                 let mut d = match Drawer::new(gpu, &script, &meta) {
-                    Ok(d) => {
+                    Ok(mut d) => {
+                        d.cues = Some(cues.clone());
                         let _ = setup_tx.send(Ok(()));
                         d
                     }
@@ -496,7 +521,12 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
             lanes[X264].chunks.len()
         ));
     }
-    let writer = Arc::try_unwrap(mp4).map_err(|_| "the MP4 is still shared")?.into_inner().unwrap();
+    let mut writer = Arc::try_unwrap(mp4).map_err(|_| "the MP4 is still shared")?.into_inner().unwrap();
+    let mut cues = std::mem::take(&mut *cues.lock().unwrap());
+    if let Some(samples) = super::audio::mix(&mut cues, frames, fps)? {
+        let aac = super::aac::encode(&samples, 192_000)?;
+        writer.add_audio(&aac)?;
+    }
     let (size, _) = writer.finish()?;
     Ok(Report {
         frames,

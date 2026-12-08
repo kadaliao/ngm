@@ -1,0 +1,907 @@
+//! Video and audio files, decoded: frames by time for `<Video>`, and
+//! 48 kHz stereo samples for the soundtrack. AVFoundation decodes what macOS
+//! can (MP4, MOV, M4A, MP3, WAV, AAC: H.264, HEVC, ProRes, in hardware);
+//! ffmpeg decodes the rest (WebM with VP8, VP9 and AV1, alpha included;
+//! MKV; Ogg, Opus, FLAC).
+
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use objc2::rc::{autoreleasepool, Retained};
+use objc2::runtime::AnyObject;
+use objc2::{class, msg_send, Encode, Encoding, RefEncode};
+use objc2_foundation::{NSError, NSString};
+use serde::Deserialize;
+
+/// The soundtrack's sample rate; samples are stereo, interleaved.
+pub const RATE: u32 = 48_000;
+
+#[derive(Clone, Debug)]
+pub struct Info {
+    /// Seconds.
+    pub duration: f64,
+    /// As shown: rotation applied.
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub video: bool,
+    pub audio: bool,
+    ffmpeg: Option<FfInfo>,
+    /// Quarter turns clockwise to show it upright.
+    turns: u8,
+}
+
+#[derive(Clone, Debug)]
+struct FfInfo {
+    /// The decoder to ask for: libvpx keeps VP8 and VP9 alpha.
+    decoder: Option<&'static str>,
+}
+
+/// Where a `src` points: `staticFile()` names, files, URLs (downloaded).
+pub fn resolve(src: &str, public: &Path) -> Result<PathBuf, String> {
+    if src.starts_with("http://") || src.starts_with("https://") {
+        return crate::fetch::get(src);
+    }
+    if let Some(name) = src.strip_prefix("ngm-static:") {
+        return Ok(public.join(name.trim_start_matches('/')));
+    }
+    let path = Path::new(src);
+    if path.is_absolute() && path.is_file() {
+        return Ok(path.to_path_buf());
+    }
+    let p = public.join(src.trim_start_matches('/'));
+    if p.is_file() {
+        return Ok(p);
+    }
+    Err(format!("{src}: no such file"))
+}
+
+/// Containers AVFoundation reads; the rest go to ffmpeg.
+const NATIVE: &[&str] = &["mp4", "m4v", "mov", "m4a", "mp3", "wav", "aac", "aif", "aiff", "caf", "3gp"];
+
+fn native(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| NATIVE.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// What a file holds; cached.
+pub fn info(path: &Path) -> Result<Info, String> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Info>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(i) = cache.lock().unwrap().get(path) {
+        return Ok(i.clone());
+    }
+    let info = if native(path) {
+        match av::info(path) {
+            Ok(i) => i,
+            Err(e) => ff::info(path).map_err(|f| format!("{}: {e}; ffmpeg: {f}", path.display()))?,
+        }
+    } else {
+        ff::info(path)?
+    };
+    cache.lock().unwrap().insert(path.to_path_buf(), info.clone());
+    Ok(info)
+}
+
+/// A decoded frame: RGBA, straight alpha.
+#[derive(Clone)]
+pub struct Frame {
+    pub rgba: Arc<Vec<u8>>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Frames of one file, read forward; asked for an earlier time or one far
+/// ahead, it starts again there.
+pub struct VideoReader {
+    path: PathBuf,
+    info: Info,
+    inner: Option<Inner>,
+    /// The frame shown last, by its time.
+    shown: Option<(f64, Frame)>,
+}
+
+enum Inner {
+    Av(av::Reader),
+    Ff(ff::Reader),
+}
+
+/// How far ahead a reader decodes its way to rather than seeking.
+const SEEK_AHEAD: f64 = 2.0;
+
+impl VideoReader {
+    pub fn open(path: &Path) -> Result<VideoReader, String> {
+        let info = info(path)?;
+        if !info.video {
+            return Err(format!("{}: no video track", path.display()));
+        }
+        Ok(VideoReader { path: path.to_path_buf(), info, inner: None, shown: None })
+    }
+
+    pub fn info(&self) -> &Info {
+        &self.info
+    }
+
+    /// Whether `t` can be had by reading on, without seeking.
+    pub fn reaches(&self, t: f64) -> bool {
+        let p = match &self.inner {
+            None => return false,
+            Some(Inner::Av(r)) => r.position(),
+            Some(Inner::Ff(r)) => r.position(),
+        };
+        t + 1e-4 >= p && t <= p + SEEK_AHEAD
+    }
+
+    /// The frame on screen at `t` seconds: the last that starts by then.
+    pub fn frame_at(&mut self, t: f64) -> Result<Frame, String> {
+        let t = t.clamp(0.0, (self.info.duration - 1e-6).max(0.0));
+        let at = |inner: &Inner| match inner {
+            Inner::Av(r) => r.position(),
+            Inner::Ff(r) => r.position(),
+        };
+        let restart = match &self.inner {
+            None => true,
+            Some(inner) => {
+                let p = at(inner);
+                t + 1e-4 < p || t > p + SEEK_AHEAD
+            }
+        };
+        if restart {
+            self.inner = None;
+            self.inner = Some(if self.info.ffmpeg.is_none() {
+                Inner::Av(av::Reader::video(&self.path, t, self.info.turns)?)
+            } else {
+                Inner::Ff(ff::Reader::video(&self.path, &self.info, t)?)
+            });
+        }
+        let inner = self.inner.as_mut().unwrap();
+        let frame = match inner {
+            Inner::Av(r) => r.frame_at(t)?,
+            Inner::Ff(r) => r.frame_at(t)?,
+        };
+        match frame {
+            Some((time, f)) => {
+                self.shown = Some((time, f.clone()));
+                Ok(f)
+            }
+            None => self.shown.as_ref().map(|(_, f)| f.clone()).ok_or_else(|| format!("{}: no frame at {t:.3} s", self.path.display())),
+        }
+    }
+}
+
+/// The whole of a file's sound at 48 kHz stereo (cached): empty if it
+/// has none.
+pub fn pcm(path: &Path) -> Result<Arc<Vec<f32>>, String> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<Vec<f32>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(p) = cache.lock().unwrap().get(path) {
+        return Ok(p.clone());
+    }
+    let i = info(path)?;
+    let samples = if !i.audio {
+        Vec::new()
+    } else if i.ffmpeg.is_none() {
+        av::pcm(path)?
+    } else {
+        ff::pcm(path)?
+    };
+    let samples = Arc::new(samples);
+    cache.lock().unwrap().insert(path.to_path_buf(), samples.clone());
+    Ok(samples)
+}
+
+/// BGRA rows to RGBA, turned `turns` quarter turns clockwise.
+fn to_rgba(src: &[u8], stride: usize, w: usize, h: usize, turns: u8) -> (Vec<u8>, u32, u32) {
+    let (ow, oh) = if turns % 2 == 1 { (h, w) } else { (w, h) };
+    let mut out = vec![0u8; ow * oh * 4];
+    for y in 0..h {
+        let row = &src[y * stride..y * stride + w * 4];
+        for x in 0..w {
+            let (dx, dy) = match turns % 4 {
+                0 => (x, y),
+                1 => (h - 1 - y, x),
+                2 => (w - 1 - x, h - 1 - y),
+                _ => (y, w - 1 - x),
+            };
+            let s = &row[x * 4..x * 4 + 4];
+            let d = &mut out[(dy * ow + dx) * 4..][..4];
+            d[0] = s[2];
+            d[1] = s[1];
+            d[2] = s[0];
+            d[3] = s[3];
+        }
+    }
+    (out, ow as u32, oh as u32)
+}
+
+// ---------------------------------------------------------------- MP3 gapless
+
+/// What an MP3's LAME (or Xing/Info) header says about its sound: the
+/// encoder's delay and padding, in samples at `rate`, and how many samples
+/// there are. AVFoundation skips only the decoder's delay; browsers and
+/// ffmpeg skip these too.
+#[derive(Debug, PartialEq)]
+struct Gapless {
+    rate: u32,
+    delay: u32,
+    padding: u32,
+    samples: Option<u64>,
+}
+
+fn gapless(path: &Path) -> Option<Gapless> {
+    let mut data = vec![0u8; 64 * 1024];
+    let n = std::fs::File::open(path).ok()?.read(&mut data).ok()?;
+    let data = &data[..n];
+    // Past an ID3v2 tag.
+    let mut at = 0;
+    if data.starts_with(b"ID3") && data.len() > 10 {
+        let size = data[6..10].iter().fold(0usize, |a, b| (a << 7) | (*b as usize & 0x7f));
+        at = 10 + size;
+    }
+    while at + 4 <= data.len() && !(data[at] == 0xff && data[at + 1] & 0xe0 == 0xe0) {
+        at += 1;
+    }
+    let h = data.get(at..at + 4)?;
+    let version = (h[1] >> 3) & 3; // 3: MPEG-1, 2: MPEG-2, 0: MPEG-2.5
+    let rates = match version {
+        3 => [44100, 48000, 32000],
+        2 => [22050, 24000, 16000],
+        0 => [11025, 12000, 8000],
+        _ => return None,
+    };
+    let rate = *rates.get(((h[2] >> 2) & 3) as usize)?;
+    let per_frame: u64 = if version == 3 { 1152 } else { 576 };
+    let frame = &data[at..(at + 2048).min(data.len())];
+    let tag = frame.windows(4).position(|w| w == b"Xing" || w == b"Info")?;
+    let flags = u32::from_be_bytes(frame.get(tag + 4..tag + 8)?.try_into().ok()?);
+    let mut p = tag + 8;
+    let mut frames = None;
+    if flags & 1 != 0 {
+        frames = Some(u32::from_be_bytes(frame.get(p..p + 4)?.try_into().ok()?) as u64);
+        p += 4;
+    }
+    if flags & 2 != 0 {
+        p += 4;
+    }
+    if flags & 4 != 0 {
+        p += 100;
+    }
+    if flags & 8 != 0 {
+        p += 4;
+    }
+    // The LAME extension: delay and padding, 12 bits each, at byte 21.
+    let ext = frame.get(p..p + 24)?;
+    let delay = ((ext[21] as u32) << 4) | (ext[22] as u32 >> 4);
+    let padding = (((ext[22] & 0x0f) as u32) << 8) | ext[23] as u32;
+    let samples = frames.map(|f| (f * per_frame).saturating_sub(delay as u64 + padding as u64));
+    Some(Gapless { rate, delay, padding, samples })
+}
+
+fn is_mp3(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("mp3"))
+}
+
+// ---------------------------------------------------------------- AVFoundation
+
+mod av {
+    use super::*;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct CMTime {
+        pub value: i64,
+        pub timescale: i32,
+        pub flags: u32,
+        pub epoch: i64,
+    }
+    unsafe impl Encode for CMTime {
+        const ENCODING: Encoding = Encoding::Struct("?", &[i64::ENCODING, i32::ENCODING, u32::ENCODING, i64::ENCODING]);
+    }
+    impl CMTime {
+        fn seconds(self) -> f64 {
+            if self.flags & 1 == 0 || self.timescale == 0 { f64::NAN } else { self.value as f64 / self.timescale as f64 }
+        }
+        fn at(seconds: f64) -> CMTime {
+            CMTime { value: (seconds * 600_000.0).round() as i64, timescale: 600_000, flags: 1, epoch: 0 }
+        }
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CMTimeRange {
+        start: CMTime,
+        duration: CMTime,
+    }
+    unsafe impl Encode for CMTimeRange {
+        const ENCODING: Encoding = Encoding::Struct("?", &[CMTime::ENCODING, CMTime::ENCODING]);
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug)]
+    struct CGSize {
+        width: f64,
+        height: f64,
+    }
+    unsafe impl Encode for CGSize {
+        const ENCODING: Encoding = Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug)]
+    struct CGAffineTransform {
+        a: f64,
+        b: f64,
+        c: f64,
+        d: f64,
+        tx: f64,
+        ty: f64,
+    }
+    unsafe impl Encode for CGAffineTransform {
+        const ENCODING: Encoding = Encoding::Struct("CGAffineTransform", &[f64::ENCODING; 6]);
+    }
+
+    #[repr(C)]
+    pub struct OpaqueSampleBuffer {
+        _p: [u8; 0],
+    }
+    unsafe impl RefEncode for OpaqueSampleBuffer {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("opaqueCMSampleBuffer", &[]));
+    }
+    type SampleBuffer = *mut OpaqueSampleBuffer;
+
+    #[link(name = "AVFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static AVMediaTypeVideo: &'static NSString;
+        static AVMediaTypeAudio: &'static NSString;
+        static AVFormatIDKey: &'static NSString;
+        static AVSampleRateKey: &'static NSString;
+        static AVNumberOfChannelsKey: &'static NSString;
+        static AVLinearPCMBitDepthKey: &'static NSString;
+        static AVLinearPCMIsFloatKey: &'static NSString;
+        static AVLinearPCMIsNonInterleaved: &'static NSString;
+        static AVLinearPCMIsBigEndianKey: &'static NSString;
+    }
+    #[link(name = "CoreVideo", kind = "framework")]
+    unsafe extern "C" {
+        static kCVPixelBufferPixelFormatTypeKey: &'static NSString;
+        fn CVPixelBufferLockBaseAddress(b: *mut c_void, flags: u64) -> i32;
+        fn CVPixelBufferUnlockBaseAddress(b: *mut c_void, flags: u64) -> i32;
+        fn CVPixelBufferGetBaseAddress(b: *mut c_void) -> *mut u8;
+        fn CVPixelBufferGetBytesPerRow(b: *mut c_void) -> usize;
+        fn CVPixelBufferGetWidth(b: *mut c_void) -> usize;
+        fn CVPixelBufferGetHeight(b: *mut c_void) -> usize;
+    }
+    #[link(name = "CoreMedia", kind = "framework")]
+    unsafe extern "C" {
+        fn CMSampleBufferGetImageBuffer(s: SampleBuffer) -> *mut c_void;
+        fn CMSampleBufferGetPresentationTimeStamp(s: SampleBuffer) -> CMTime;
+        fn CMSampleBufferGetDataBuffer(s: *mut c_void) -> *mut c_void;
+        fn CMBlockBufferGetDataLength(b: *mut c_void) -> usize;
+        fn CMBlockBufferCopyDataBytes(b: *mut c_void, offset: usize, len: usize, dest: *mut c_void) -> i32;
+        fn CMAudioFormatDescriptionGetStreamBasicDescription(d: *const c_void) -> *const [u32; 10];
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(cf: *const c_void);
+    }
+
+    fn release(s: SampleBuffer) {
+        if !s.is_null() {
+            unsafe { CFRelease(s as *const c_void) };
+        }
+    }
+
+    fn number_u32(v: u32) -> Retained<AnyObject> {
+        unsafe { msg_send![class!(NSNumber), numberWithUnsignedInt: v] }
+    }
+    fn number_bool(v: bool) -> Retained<AnyObject> {
+        unsafe { msg_send![class!(NSNumber), numberWithBool: v] }
+    }
+
+    fn dictionary(pairs: &[(&NSString, Retained<AnyObject>)]) -> Retained<AnyObject> {
+        unsafe {
+            let d: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), dictionary];
+            for (k, v) in pairs {
+                let _: () = msg_send![&*d, setObject: &**v, forKey: *k];
+            }
+            d
+        }
+    }
+
+    fn asset(path: &Path) -> Retained<AnyObject> {
+        unsafe {
+            let p = NSString::from_str(&path.to_string_lossy());
+            let url: Retained<AnyObject> = msg_send![class!(NSURL), fileURLWithPath: &*p];
+            msg_send![class!(AVURLAsset), URLAssetWithURL: &*url, options: None::<&AnyObject>]
+        }
+    }
+
+    fn track(asset: &AnyObject, kind: &NSString) -> Option<Retained<AnyObject>> {
+        unsafe {
+            #[allow(deprecated)]
+            let tracks: Retained<AnyObject> = msg_send![asset, tracksWithMediaType: kind];
+            msg_send![&*tracks, firstObject]
+        }
+    }
+
+    fn turns(t: CGAffineTransform) -> u8 {
+        match (t.a.round() as i32, t.b.round() as i32, t.c.round() as i32, t.d.round() as i32) {
+            (0, 1, -1, 0) => 1,
+            (-1, 0, 0, -1) => 2,
+            (0, -1, 1, 0) => 3,
+            _ => 0,
+        }
+    }
+
+    pub fn info(path: &Path) -> Result<Info, String> {
+        autoreleasepool(|_| unsafe {
+            let asset = asset(path);
+            let duration: CMTime = msg_send![&*asset, duration];
+            let video = track(&asset, AVMediaTypeVideo);
+            let audio = track(&asset, AVMediaTypeAudio);
+            if video.is_none() && audio.is_none() {
+                return Err("AVFoundation can't read it".to_string());
+            }
+            let (mut width, mut height, mut fps, mut q) = (0, 0, 0.0, 0);
+            if let Some(v) = &video {
+                let size: CGSize = msg_send![&**v, naturalSize];
+                let t: CGAffineTransform = msg_send![&**v, preferredTransform];
+                let rate: f32 = msg_send![&**v, nominalFrameRate];
+                q = turns(t);
+                (width, height) = (size.width.round() as u32, size.height.round() as u32);
+                if q % 2 == 1 {
+                    (width, height) = (height, width);
+                }
+                fps = rate as f64;
+            }
+            let mut seconds = duration.seconds();
+            if is_mp3(path) {
+                if let Some(Gapless { rate, samples: Some(n), .. }) = gapless(path) {
+                    seconds = n as f64 / rate as f64;
+                }
+            }
+            Ok(Info { duration: seconds, width, height, fps, video: video.is_some(), audio: audio.is_some(), ffmpeg: None, turns: q })
+        })
+    }
+
+    /// An AVAssetReader on one track, from a time on.
+    struct Track {
+        _reader: Retained<AnyObject>,
+        output: Retained<AnyObject>,
+    }
+
+    fn open(path: &Path, kind: &NSString, settings: Retained<AnyObject>, from: f64) -> Result<Track, String> {
+        autoreleasepool(|_| unsafe {
+            let asset = asset(path);
+            let track = track(&asset, kind).ok_or_else(|| format!("{}: no such track", path.display()))?;
+            let reader: Result<Retained<AnyObject>, Retained<NSError>> = msg_send![class!(AVAssetReader), assetReaderWithAsset: &*asset, error: _];
+            let reader = reader.map_err(|e| format!("{}: {}", path.display(), e.localizedDescription()))?;
+            let output: Retained<AnyObject> = msg_send![class!(AVAssetReaderTrackOutput), assetReaderTrackOutputWithTrack: &*track, outputSettings: &*settings];
+            let _: () = msg_send![&*output, setAlwaysCopiesSampleData: false];
+            if from > 0.0 {
+                let range = CMTimeRange { start: CMTime::at(from), duration: CMTime { value: 0, timescale: 0, flags: 1 | 4, epoch: 0 } };
+                let _: () = msg_send![&*reader, setTimeRange: range];
+            }
+            let ok: bool = msg_send![&*reader, canAddOutput: &*output];
+            if !ok {
+                return Err(format!("{}: can't read the track", path.display()));
+            }
+            let _: () = msg_send![&*reader, addOutput: &*output];
+            let ok: bool = msg_send![&*reader, startReading];
+            if !ok {
+                let e: Option<Retained<NSError>> = msg_send![&*reader, error];
+                return Err(format!("{}: {}", path.display(), e.map(|e| e.localizedDescription().to_string()).unwrap_or_default()));
+            }
+            Ok(Track { _reader: reader, output })
+        })
+    }
+
+    impl Track {
+        fn next(&self) -> SampleBuffer {
+            autoreleasepool(|_| unsafe { msg_send![&*self.output, copyNextSampleBuffer] })
+        }
+    }
+
+    /// Video frames read forward.
+    pub struct Reader {
+        track: Track,
+        turns: u8,
+        /// The frame at or before the last time asked, and the one after it.
+        held: Option<(f64, SampleBuffer)>,
+        ahead: Option<(f64, SampleBuffer)>,
+        done: bool,
+        converted: Option<(f64, Frame)>,
+        from: f64,
+    }
+
+    unsafe impl Send for Reader {}
+
+    impl Drop for Reader {
+        fn drop(&mut self) {
+            if let Some((_, s)) = self.held.take() {
+                release(s);
+            }
+            if let Some((_, s)) = self.ahead.take() {
+                release(s);
+            }
+        }
+    }
+
+    impl Reader {
+        pub fn video(path: &Path, from: f64, turns: u8) -> Result<Reader, String> {
+            let settings = dictionary(&[(unsafe { kCVPixelBufferPixelFormatTypeKey }, number_u32(u32::from_be_bytes(*b"BGRA")))]);
+            let track = open(path, unsafe { AVMediaTypeVideo }, settings, from)?;
+            Ok(Reader { track, turns, held: None, ahead: None, done: false, converted: None, from })
+        }
+
+        /// Where the reader is: the time of the frame it holds.
+        pub fn position(&self) -> f64 {
+            self.held.as_ref().map_or(self.from, |(t, _)| *t)
+        }
+
+        fn read(&mut self) -> Option<(f64, SampleBuffer)> {
+            if self.done {
+                return None;
+            }
+            loop {
+                let s = self.track.next();
+                if s.is_null() {
+                    self.done = true;
+                    return None;
+                }
+                if unsafe { CMSampleBufferGetImageBuffer(s) }.is_null() {
+                    release(s);
+                    continue;
+                }
+                let t = unsafe { CMSampleBufferGetPresentationTimeStamp(s) }.seconds();
+                return Some((t, s));
+            }
+        }
+
+        pub fn frame_at(&mut self, t: f64) -> Result<Option<(f64, Frame)>, String> {
+            loop {
+                let next = match self.ahead.take() {
+                    Some(n) => Some(n),
+                    None => self.read(),
+                };
+                match next {
+                    Some((nt, s)) if nt <= t + 1e-4 || self.held.is_none() => {
+                        if let Some((_, old)) = self.held.replace((nt, s)) {
+                            release(old);
+                        }
+                    }
+                    Some(n) => {
+                        self.ahead = Some(n);
+                        break;
+                    }
+                    None => break,
+                }
+            }
+            let Some((ht, s)) = self.held else { return Ok(None) };
+            if let Some((ct, f)) = &self.converted {
+                if *ct == ht {
+                    return Ok(Some((ht, f.clone())));
+                }
+            }
+            let frame = unsafe {
+                let img = CMSampleBufferGetImageBuffer(s);
+                CVPixelBufferLockBaseAddress(img, 1);
+                let (w, h, stride) = (CVPixelBufferGetWidth(img), CVPixelBufferGetHeight(img), CVPixelBufferGetBytesPerRow(img));
+                let base = CVPixelBufferGetBaseAddress(img);
+                let src = std::slice::from_raw_parts(base, stride * h);
+                let (rgba, ow, oh) = to_rgba(src, stride, w, h, self.turns);
+                CVPixelBufferUnlockBaseAddress(img, 1);
+                Frame { rgba: Arc::new(rgba), width: ow, height: oh }
+            };
+            self.converted = Some((ht, frame.clone()));
+            Ok(Some((ht, frame)))
+        }
+    }
+
+    /// The audio track's own channel count.
+    fn channels(path: &Path) -> Option<u32> {
+        autoreleasepool(|_| unsafe {
+            let asset = asset(path);
+            let track = track(&asset, AVMediaTypeAudio)?;
+            let descriptions: Retained<AnyObject> = msg_send![&*track, formatDescriptions];
+            let first: Option<Retained<AnyObject>> = msg_send![&*descriptions, firstObject];
+            let d = CMAudioFormatDescriptionGetStreamBasicDescription(Retained::as_ptr(&first?) as *const c_void);
+            // mSampleRate (two words), then format, flags, bytes per packet,
+            // frames per packet, bytes per frame, channels.
+            (!d.is_null()).then(|| (*d)[7])
+        })
+    }
+
+    pub fn pcm(path: &Path) -> Result<Vec<f32>, String> {
+        let settings = dictionary(&[
+            (unsafe { AVFormatIDKey }, number_u32(u32::from_be_bytes(*b"lpcm"))),
+            (unsafe { AVSampleRateKey }, number_u32(RATE)),
+            (unsafe { AVNumberOfChannelsKey }, number_u32(2)),
+            (unsafe { AVLinearPCMBitDepthKey }, number_u32(32)),
+            (unsafe { AVLinearPCMIsFloatKey }, number_bool(true)),
+            (unsafe { AVLinearPCMIsNonInterleaved }, number_bool(false)),
+            (unsafe { AVLinearPCMIsBigEndianKey }, number_bool(false)),
+        ]);
+        let mono = channels(path) == Some(1);
+        let track = open(path, unsafe { AVMediaTypeAudio }, settings, 0.0)?;
+        let mut out: Vec<f32> = Vec::new();
+        loop {
+            let s = track.next();
+            if s.is_null() {
+                break;
+            }
+            unsafe {
+                let start = CMSampleBufferGetPresentationTimeStamp(s).seconds();
+                let block = CMSampleBufferGetDataBuffer(s as *mut c_void);
+                if !block.is_null() {
+                    let len = CMBlockBufferGetDataLength(block);
+                    let mut buf = vec![0f32; len / 4];
+                    CMBlockBufferCopyDataBytes(block, 0, buf.len() * 4, buf.as_mut_ptr() as *mut c_void);
+                    // Each buffer goes where its time says: the encoder's
+                    // priming comes before 0 and is dropped; a gap is silence.
+                    let at = if start.is_finite() { (start * RATE as f64).round() as i64 * 2 } else { out.len() as i64 };
+                    let skip = (-at).max(0) as usize;
+                    let at = at.max(0) as usize;
+                    if skip < buf.len() {
+                        let end = at + buf.len() - skip;
+                        if end > out.len() {
+                            out.resize(end, 0.0);
+                        }
+                        out[at..end].copy_from_slice(&buf[skip..]);
+                    }
+                }
+            }
+            release(s);
+        }
+        // An MP3's encoder delay and padding are no part of the sound.
+        if is_mp3(path) {
+            if let Some(g) = gapless(path) {
+                let scale = RATE as f64 / g.rate as f64;
+                let skip = ((g.delay as f64 * scale).round() as usize * 2).min(out.len());
+                out.drain(..skip);
+                if let Some(n) = g.samples {
+                    out.truncate((n as f64 * scale).round() as usize * 2);
+                }
+            }
+        }
+        // One channel is the center: -3 dB to each side, as ffmpeg (and so
+        // Remotion's render) mixes it.
+        if mono {
+            for v in &mut out {
+                *v *= std::f32::consts::FRAC_1_SQRT_2;
+            }
+        }
+        Ok(out)
+    }
+}
+
+// ---------------------------------------------------------------- ffmpeg
+
+mod ff {
+    use super::*;
+
+    /// The ffmpeg to run: $NGM_FFMPEG, then PATH, then Homebrew's.
+    pub fn program(name: &str) -> Result<PathBuf, String> {
+        if let Some(p) = std::env::var_os(if name == "ffmpeg" { "NGM_FFMPEG" } else { "NGM_FFPROBE" }) {
+            return Ok(PathBuf::from(p));
+        }
+        let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+        dirs.extend([PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]);
+        dirs.into_iter()
+            .map(|d| d.join(name))
+            .find(|p| p.is_file())
+            .ok_or_else(|| format!("decoding this file needs {name}, which isn't installed (brew install ffmpeg; or set NGM_FFMPEG)"))
+    }
+
+    #[derive(Deserialize)]
+    struct Probe {
+        #[serde(default)]
+        streams: Vec<Stream>,
+        format: Option<Format>,
+    }
+    #[derive(Deserialize)]
+    struct Stream {
+        codec_type: String,
+        #[serde(default)]
+        codec_name: String,
+        #[serde(default)]
+        width: u32,
+        #[serde(default)]
+        height: u32,
+        #[serde(default)]
+        avg_frame_rate: String,
+        #[serde(default)]
+        r_frame_rate: String,
+        #[serde(default)]
+        duration: Option<String>,
+        #[serde(default)]
+        tags: HashMap<String, String>,
+        #[serde(default)]
+        side_data_list: Vec<serde_json::Value>,
+    }
+    #[derive(Deserialize)]
+    struct Format {
+        duration: Option<String>,
+    }
+
+    fn rate(s: &str) -> f64 {
+        match s.split_once('/') {
+            Some((a, b)) => {
+                let (a, b): (f64, f64) = (a.parse().unwrap_or(0.0), b.parse().unwrap_or(0.0));
+                if b > 0.0 { a / b } else { 0.0 }
+            }
+            None => s.parse().unwrap_or(0.0),
+        }
+    }
+
+    pub fn info(path: &Path) -> Result<Info, String> {
+        let out = Command::new(program("ffprobe")?)
+            .args(["-v", "error", "-print_format", "json", "-show_streams", "-show_format"])
+            .arg(path)
+            .output()
+            .map_err(|e| format!("ffprobe: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("{}: {}", path.display(), String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        let p: Probe = serde_json::from_slice(&out.stdout).map_err(|e| format!("ffprobe: {e}"))?;
+        let video = p.streams.iter().find(|s| s.codec_type == "video" && s.tags.get("mimetype").is_none_or(|m| !m.starts_with("image/")));
+        let audio = p.streams.iter().any(|s| s.codec_type == "audio");
+        let duration = p
+            .format
+            .as_ref()
+            .and_then(|f| f.duration.as_deref())
+            .or_else(|| video.and_then(|v| v.duration.as_deref()))
+            .and_then(|d| d.parse().ok())
+            .unwrap_or(0.0);
+        let (mut width, mut height, mut fps, mut turns, mut decoder) = (0, 0, 0.0, 0, None);
+        if let Some(v) = video {
+            (width, height) = (v.width, v.height);
+            fps = rate(&v.avg_frame_rate);
+            if fps <= 0.0 {
+                fps = rate(&v.r_frame_rate);
+            }
+            decoder = match v.codec_name.as_str() {
+                "vp8" => Some("libvpx"),
+                "vp9" => Some("libvpx-vp9"),
+                _ => None,
+            };
+            let rotation = v.side_data_list.iter().find_map(|d| d.get("rotation").and_then(|r| r.as_f64())).unwrap_or(0.0);
+            turns = (((-rotation / 90.0).round() as i32).rem_euclid(4)) as u8;
+            if turns % 2 == 1 {
+                (width, height) = (height, width);
+            }
+        }
+        Ok(Info { duration, width, height, fps, video: video.is_some(), audio, ffmpeg: Some(FfInfo { decoder }), turns })
+    }
+
+    /// Frames from an ffmpeg process, at the video's own rate from a time on.
+    pub struct Reader {
+        child: Child,
+        from: f64,
+        fps: f64,
+        size: (u32, u32),
+        /// Frames read so far; the next is frame `read`.
+        read: u64,
+        held: Option<(f64, Frame)>,
+        done: bool,
+    }
+
+    impl Drop for Reader {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    impl Reader {
+        pub fn video(path: &Path, info: &Info, from: f64) -> Result<Reader, String> {
+            let fps = if info.fps > 0.0 { info.fps } else { 30.0 };
+            let mut cmd = Command::new(program("ffmpeg")?);
+            cmd.args(["-v", "error", "-nostdin"]);
+            if let Some(d) = info.ffmpeg.as_ref().and_then(|f| f.decoder) {
+                cmd.args(["-c:v", d]);
+            }
+            cmd.args(["-ss", &format!("{from:.6}")]).arg("-i").arg(path);
+            cmd.args(["-an", "-sn", "-r", &format!("{fps}"), "-f", "rawvideo", "-pix_fmt", "rgba", "-"]);
+            let child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("ffmpeg: {e}"))?;
+            Ok(Reader { child, from, fps, size: (info.width, info.height), read: 0, held: None, done: false })
+        }
+
+        pub fn position(&self) -> f64 {
+            self.held.as_ref().map_or(self.from, |(t, _)| *t)
+        }
+
+        fn time(&self, k: u64) -> f64 {
+            self.from + k as f64 / self.fps
+        }
+
+        pub fn frame_at(&mut self, t: f64) -> Result<Option<(f64, Frame)>, String> {
+            let (w, h) = self.size;
+            while !self.done && (self.held.is_none() || self.time(self.read) <= t + 1e-4) {
+                let mut buf = vec![0u8; w as usize * h as usize * 4];
+                let stdout = self.child.stdout.as_mut().ok_or("ffmpeg: no output")?;
+                match stdout.read_exact(&mut buf) {
+                    Ok(()) => {
+                        let time = self.time(self.read);
+                        self.read += 1;
+                        self.held = Some((time, Frame { rgba: Arc::new(buf), width: w, height: h }));
+                    }
+                    Err(_) => self.done = true,
+                }
+            }
+            Ok(self.held.clone())
+        }
+    }
+
+    pub fn pcm(path: &Path) -> Result<Vec<f32>, String> {
+        let out = Command::new(program("ffmpeg")?)
+            .args(["-v", "error", "-nostdin", "-i"])
+            .arg(path)
+            .args(["-vn", "-sn", "-ac", "2", "-ar", &RATE.to_string(), "-f", "f32le", "-"])
+            .output()
+            .map_err(|e| format!("ffmpeg: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("{}: {}", path.display(), String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        Ok(out.stdout.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turns_and_swizzles() {
+        // 2x1 BGRA: blue, then red.
+        let src = [255, 0, 0, 255, 0, 0, 255, 255];
+        let (out, w, h) = to_rgba(&src, 8, 2, 1, 0);
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(&out[..4], &[0, 0, 255, 255]);
+        let (out, w, h) = to_rgba(&src, 8, 2, 1, 1);
+        assert_eq!((w, h), (1, 2));
+        // A quarter turn clockwise puts the left pixel on top.
+        assert_eq!(&out[..4], &[0, 0, 255, 255]);
+        assert_eq!(&out[4..8], &[255, 0, 0, 255]);
+    }
+
+    /// A mono 16-bit WAV of `n` samples at `rate`.
+    fn wav(path: &Path, rate: u32, samples: &[i16]) {
+        let mut b = Vec::new();
+        let data = samples.len() as u32 * 2;
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&rate.to_le_bytes());
+        b.extend_from_slice(&(rate * 2).to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&data.to_le_bytes());
+        for s in samples {
+            b.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn mono_wav_is_centered() {
+        let dir = std::env::temp_dir().join(format!("ngm-media-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tone.wav");
+        wav(&path, RATE, &vec![16384i16; RATE as usize / 2]);
+        let i = info(&path).unwrap();
+        assert!((i.duration - 0.5).abs() < 1e-3 && i.audio && !i.video, "{i:?}");
+        let p = pcm(&path).unwrap();
+        assert_eq!(p.len(), RATE as usize);
+        // Half scale, then -3 dB on each side.
+        assert!((p[1000] - 0.5 * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3, "{}", p[1000]);
+        assert_eq!(p[1000], p[1001]);
+    }
+}

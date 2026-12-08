@@ -41,9 +41,9 @@ const REACT_EXPORTS: &str = include_str!("react-exports.txt");
 
 /// What "ngm" (and "remotion") export.
 const API: &[&str] = &[
-    "AbsoluteFill", "Audio", "Composition", "Easing", "Folder", "Freeze", "Img", "Loop", "OffthreadVideo", "Sequence",
+    "AbsoluteFill", "Audio", "Composition", "Easing", "Folder", "Freeze", "Html5Audio", "Html5Video", "Img", "Loop", "OffthreadVideo", "Sequence",
     "Series", "Still", "Video", "cancelRender", "composition", "continueRender", "delayRender", "getInputProps",
-    "interpolate", "interpolateColors", "measureSpring", "random", "registerRoot", "spring", "staticFile",
+    "getMediaInfo", "interpolate", "interpolateColors", "measureSpring", "random", "registerRoot", "spring", "staticFile",
     "useCurrentFrame", "useCurrentScale", "useVideoConfig",
 ];
 
@@ -434,6 +434,17 @@ impl Instance {
             .map_err(|e| e.to_string())?;
             globals.set("__ngm_cjs_source", cjs).map_err(|e| e.to_string())?;
             fonts_natives(&ctx, &bytes).map_err(|e| e.to_string())?;
+            let public = script.public.clone();
+            let media_info = Function::new(ctx.clone(), move |ctx: Ctx<'_>, src: String| -> rquickjs::Result<String> {
+                let run = || -> Result<String, String> {
+                    let path = crate::media::resolve(&src, &public)?;
+                    let i = crate::media::info(&path)?;
+                    Ok(serde_json::json!({ "duration": i.duration, "width": i.width, "height": i.height, "fps": i.fps }).to_string())
+                };
+                run().map_err(|e| rquickjs::Exception::throw_message(&ctx, &e))
+            })
+            .map_err(|e| e.to_string())?;
+            globals.set("__ngm_media_info", media_info).map_err(|e| e.to_string())?;
             // React's scheduler looks for timers when it loads; frames never wait on them.
             ctx.eval::<(), _>(PRELUDE).map_err(|e| js_error(&ctx, e))?;
             // The runtime first, so require() can hand out React.

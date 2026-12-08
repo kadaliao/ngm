@@ -41,9 +41,9 @@ with their imports unchanged, as long as they keep to what ngm supports
 (below). There is also a lower-level drawing API, "ngm/draw", a function
 from time to shapes.
 
-**Status:** early. macOS on Apple silicon only, H.264 MP4 only, no audio
-or video yet. Stylesheets, Tailwind, npm packages and web fonts work. The
-API will change.
+**Status:** early. macOS on Apple silicon only, H.264 MP4 (with AAC sound)
+only. Stylesheets, Tailwind, npm packages, web fonts, video and audio work.
+The API will change.
 
 **ngm and Remotion's code.** ngm never runs Remotion's code. Remotion and
 its `@remotion/*` packages are under the Remotion License, not an open
@@ -111,7 +111,7 @@ An entry imports its own files by relative path, and these modules:
 
 | | |
 |---|---|
-| `"ngm"`, `"remotion"` | `useCurrentFrame`, `useVideoConfig`, `interpolate`, `interpolateColors`, `spring`, `measureSpring`, `Easing`, `random`, `AbsoluteFill`, `Sequence`, `Series`, `Loop`, `Freeze`, `Img`, `staticFile` (files in `public/`), `registerRoot`, `Composition`, `Still`, `Folder`, `getInputProps`, `delayRender` |
+| `"ngm"`, `"remotion"` | `useCurrentFrame`, `useVideoConfig`, `interpolate`, `interpolateColors`, `spring`, `measureSpring`, `Easing`, `random`, `AbsoluteFill`, `Sequence`, `Series`, `Loop`, `Freeze`, `Img`, `Video`, `OffthreadVideo`, `Audio`, `staticFile` (files in `public/`), `registerRoot`, `Composition`, `Still`, `Folder`, `getInputProps`, `delayRender` |
 | `"react"` | React 19, as the runtime embeds it |
 | `"ngm/draw"` | the drawing API (below) |
 
@@ -171,7 +171,22 @@ a Tailwind 4 project set up as Remotion's template does, with lucide-react,
 clsx and tailwind-merge: `python3 bench/compare.py Showcase --project
 bench/tailwind` (also about 2/255).
 
-Not yet: `<Audio>`, `<Video>`, 3D transforms, `mix-blend-mode`,
+Video and sound: `<Video>` and `<OffthreadVideo>` (the same thing in ngm)
+draw the file's frame at the time the frame calls for, laid out like an
+`<img>` (`object-fit` and the rest apply); `<Audio>` and the videos' sound
+are mixed into an AAC track. `trimBefore`/`trimAfter` (and the older
+`startFrom`/`endAt`), `playbackRate`, `loop`, `muted` and `volume` (a number
+or a function of the frame) work as Remotion documents them. Files come from
+`staticFile()`, imports or URLs (downloaded once, like fonts). MP4, MOV,
+M4A, MP3, WAV and AAC are decoded by macOS (in hardware for H.264, HEVC and
+ProRes); WebM (VP8, VP9 and AV1, with alpha), MKV, Ogg, Opus and FLAC by
+ffmpeg, which those need installed (`brew install ffmpeg`, or
+`$NGM_FFMPEG`). Frames are exact: the frame shown is the one that starts at
+or before the time, where a browser's video element may land a frame off.
+Playback rates other than 1 change pitch with speed. [`bench/media`](bench/media)
+is the test (`./make-assets.sh` makes its files).
+
+Not yet: 3D transforms, `mix-blend-mode`,
 masks, `:hover`-style states (a video has none), and `position: absolute`
 relative to an ancestor further up than the parent.
 
@@ -350,7 +365,7 @@ ffmpeg), on the dense scene:
   to three people; larger for-profit companies need a paid company license.
 
 What Remotion has that ngm doesn't: the whole web platform (all of CSS,
-packages that need the DOM, video, audio, Lottie, WebGL), its other
+packages that need the DOM, `<canvas>`, Lottie, WebGL), its other
 `@remotion/*` packages, a preview studio, cloud rendering, and years of use
 in production. ngm draws the part of CSS listed under "Using it", and nothing
 else yet.

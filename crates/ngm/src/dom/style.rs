@@ -368,7 +368,7 @@ fn defaults(tag: &str) -> &'static [(&'static str, &'static str)] {
         "mark" => &[("display", "inline"), ("backgroundColor", "yellow"), ("color", "black")],
         "sub" | "sup" => &[("display", "inline"), ("fontSize", "0.83em")],
         "a" => &[("display", "inline"), ("color", "#0000ee"), ("textDecorationLine", "underline")],
-        "style" | "script" | "head" | "title" | "meta" | "link" | "template" | "noscript" | "base" => &[("display", "none")],
+        "style" | "script" | "head" | "title" | "meta" | "link" | "template" | "noscript" | "base" | "audio" => &[("display", "none")],
         "img" | "svg" => &[("display", "inline-block")],
         "button" => &[("display", "inline-block")],
         _ => &[("display", "inline")],

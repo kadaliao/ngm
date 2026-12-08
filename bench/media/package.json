@@ -1,0 +1,15 @@
+{
+  "name": "ngm-bench-media",
+  "private": true,
+  "description": "Video and audio as Remotion projects use them: <OffthreadVideo>, <Video> with alpha (WebM), trimming, playback rate, looping, <Audio> with a volume curve. Run make-assets.sh first",
+  "dependencies": {
+    "@remotion/cli": "4.0.549",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.549"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.3",
+    "typescript": "^5.9.3"
+  }
+}

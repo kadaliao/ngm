@@ -78,6 +78,9 @@ pub struct Painter {
     /// The frame's scene, then the layers' by depth (see `emit`).
     scenes: Vec<Scene>,
     images: HashMap<String, ImageBrush>,
+    /// Videos being drawn, by file: readers (one for each place the file
+    /// plays at once), each with its last frame as a brush.
+    videos: HashMap<String, Vec<(crate::media::VideoReader, Option<(usize, ImageBrush)>)>>,
 }
 
 fn texture(gpu: &Gpu, label: &str, w: u32, h: u32, usage: wgpu::TextureUsages) -> wgpu::Texture {
@@ -153,6 +156,7 @@ impl Painter {
             tiers: TIERS.iter().map(|_| None).collect(),
             scenes: Vec::new(),
             images: HashMap::new(),
+            videos: HashMap::new(),
         })
     }
 
@@ -215,6 +219,43 @@ impl Painter {
 
     /// A picture file, decoded the first time a frame shows it.
     fn image(&mut self, src: &str) -> Result<ImageBrush, String> {
+        if let Some(rest) = src.strip_prefix("ngm-video:") {
+            let (time, path) = rest.split_once('|').ok_or("a video source without a time")?;
+            let time: f64 = time.parse().map_err(|_| format!("video time {time:?}"))?;
+            let readers = self.videos.entry(path.to_string()).or_default();
+            // The reader that gets there by reading on; or a new one; past a
+            // few, the one used longest ago seeks.
+            let i = match readers.iter().position(|(r, _)| r.reaches(time)) {
+                Some(i) => i,
+                None if readers.len() < 4 => {
+                    readers.push((crate::media::VideoReader::open(std::path::Path::new(path))?, None));
+                    readers.len() - 1
+                }
+                None => 0,
+            };
+            let entry = readers.remove(i);
+            readers.push(entry);
+            let (reader, last) = readers.last_mut().unwrap();
+            let frame = reader.frame_at(time)?;
+            // The same frame again (a still, or a slower video): the same
+            // brush, so the GPU keeps the upload.
+            let key = Arc::as_ptr(&frame.rgba) as *const u8 as usize;
+            if let Some((k, b)) = last {
+                if *k == key {
+                    return Ok(b.clone());
+                }
+            }
+            let data = ImageData {
+                data: Blob::new(frame.rgba.clone() as Arc<dyn AsRef<[u8]> + Send + Sync>),
+                format: ImageFormat::Rgba8,
+                alpha_type: ImageAlphaType::Alpha,
+                width: frame.width,
+                height: frame.height,
+            };
+            let brush = ImageBrush::new(data).with_quality(ImageQuality::High);
+            *last = Some((key, brush.clone()));
+            return Ok(brush);
+        }
         if let Some(b) = self.images.get(src) {
             return Ok(b.clone());
         }

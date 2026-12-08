@@ -51,6 +51,27 @@ pub struct Element {
     pub c: Vec<DomNode>,
 }
 
+/// The sounds a frame plays: each `<audio>` and `<video>` element's
+/// source, time in the file, volume and rate, as the runtime set them.
+pub fn media_cues(dom: &[DomNode]) -> Vec<(String, f64, f32, f64)> {
+    fn walk(nodes: &[DomNode], out: &mut Vec<(String, f64, f32, f64)>) {
+        for n in nodes {
+            if let DomNode::Element(el) = n {
+                if matches!(el.t.as_str(), "audio" | "video") {
+                    let num = |k: &str| el.attr(k).and_then(|v| v.parse::<f64>().ok());
+                    if let (Some(src), Some(time)) = (el.attr("src"), num("data-ngm-time")) {
+                        out.push((src, time, num("data-ngm-volume").unwrap_or(1.0) as f32, num("data-ngm-rate").unwrap_or(1.0)));
+                    }
+                }
+                walk(&el.c, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dom, &mut out);
+    out
+}
+
 impl Element {
     fn attr(&self, name: &str) -> Option<String> {
         match self.a.get(name)? {
@@ -324,11 +345,21 @@ impl<'d> Builder<'d, '_> {
                 let (w, h) = self.assets.size(&path)?;
                 (Kind::Image(el, path, (w, h)), Some(Measure::Natural(w as f32, h as f32)))
             }
+            "video" => {
+                // A frame of the file at the time the element says, drawn
+                // like a picture.
+                let src = el.attr("src").ok_or("<Video> without src")?;
+                let path = crate::media::resolve(&src, &self.assets.public)?;
+                let info = crate::media::info(&path)?;
+                let time = el.attr("data-ngm-time").and_then(|t| t.parse::<f64>().ok()).unwrap_or(0.0);
+                let (w, h) = (info.width, info.height);
+                (Kind::Image(el, format!("ngm-video:{time}|{}", path.display()), (w, h)), Some(Measure::Natural(w as f32, h as f32)))
+            }
             "svg" => {
                 let (w, h) = svg::natural_size(el);
                 (Kind::Svg(el), Some(Measure::Natural(w, h)))
             }
-            "video" | "canvas" | "iframe" => (Kind::Box, Some(Measure::Natural(300.0, 150.0))),
+            "canvas" | "iframe" => (Kind::Box, Some(Measure::Natural(300.0, 150.0))),
             _ => (Kind::Box, None),
         };
         let i = self.items.len();
