@@ -8,7 +8,15 @@
 //! - "ngm" (the React API) and "ngm/draw" (the drawing API);
 //! - "react", "react/jsx-runtime": the React that ngm embeds;
 //! - "remotion": the same as "ngm", so components written for Remotion run
-//!   with their imports unchanged.
+//!   with their imports unchanged;
+//! - npm packages from node_modules, ES modules or CommonJS, resolved as a
+//!   bundler targeting the browser would;
+//! - CSS files, which become the page's style sheets (Tailwind's included,
+//!   see `styles`), and pictures, fonts and JSON.
+
+mod npm;
+mod styles;
+mod tailwind;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -61,6 +69,8 @@ fn builtin(name: &str) -> Option<String> {
         "react/jsx-runtime" | "react/jsx-dev-runtime" | "ngm/jsx-runtime" => {
             "export { jsx, jsxs, Fragment, jsx as jsxDEV } from \"ngm:runtime\";".to_string()
         }
+        "react-dom" => "import { reactDom } from \"ngm:runtime\";\nexport default reactDom;\nexport const { createPortal, flushSync, unstable_batchedUpdates, findDOMNode, preload, preconnect, prefetchDNS, preinit, version } = reactDom;".to_string(),
+        "ngm:boot" => "import \"ngm:runtime\";".to_string(),
         _ => return None,
     })
 }
@@ -75,35 +85,48 @@ fn builtin_name(name: &str) -> Option<&'static str> {
         "react/jsx-runtime" => "react/jsx-runtime",
         "react/jsx-dev-runtime" => "react/jsx-dev-runtime",
         "ngm/jsx-runtime" => "ngm/jsx-runtime",
+        "react-dom" | "react-dom/client" => "react-dom",
+        "ngm:boot" => "ngm:boot",
         _ => return None,
     })
 }
 
-const EXTENSIONS: &[&str] = &["tsx", "ts", "jsx", "js", "mts", "mjs"];
 /// Files imported for their path, as a bundler would give their URL.
-const ASSETS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg", "mp3", "wav", "m4a", "aac", "mp4", "mov", "webm", "ttf", "otf", "woff", "woff2", "json"];
+const ASSETS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "mp3", "wav", "m4a", "aac", "ogg", "mp4", "mov", "webm", "ttf", "otf", "woff", "woff2"];
+
+/// Node's own modules, which have no place in a video.
+const NODE_BUILTINS: &[&str] = &[
+    "fs", "path", "os", "crypto", "child_process", "http", "https", "net", "tls", "zlib", "stream", "util", "events",
+    "url", "buffer", "assert", "worker_threads", "module", "readline", "vm", "process", "querystring", "dns", "tty",
+];
 
 /// The file a relative import names: as written, with an extension added,
 /// or as a folder's index.
 fn find_file(base: &Path, name: &str) -> Option<PathBuf> {
     let dir = base.parent()?;
-    let path = dir.join(name);
-    if path.is_file() {
-        return Some(path);
+    npm::find_file(&dir.join(name))
+}
+
+/// What an import or require() of `name` from the file `base` gets: a
+/// builtin's name or a file's path.
+fn resolve_name(base: &str, name: &str, kind: npm::Kind) -> Result<String, String> {
+    if let Some(b) = builtin_name(name) {
+        return Ok(b.to_string());
     }
-    for ext in EXTENSIONS {
-        let with = PathBuf::from(format!("{}.{ext}", path.display()));
-        if with.is_file() {
-            return Some(with);
-        }
+    if name.starts_with("./") || name.starts_with("../") || name.starts_with('/') || name == "." || name == ".." {
+        let name = if name == "." || name == ".." { format!("{name}/") } else { name.to_string() };
+        return find_file(Path::new(base), &name).map(|f| f.to_string_lossy().into_owned()).ok_or_else(|| "no such file".to_string());
     }
-    for ext in EXTENSIONS {
-        let index = path.join(format!("index.{ext}"));
-        if index.is_file() {
-            return Some(index);
-        }
+    let bare = name.strip_prefix("node:").unwrap_or(name);
+    if name.starts_with("node:") || NODE_BUILTINS.contains(&bare.split('/').next().unwrap_or(bare)) {
+        return Err(format!("{name} is part of Node, which a video doesn't run in"));
     }
-    None
+    let from = Path::new(base).parent().unwrap_or(Path::new("/"));
+    npm::resolve(from, name, kind).map(|f| f.to_string_lossy().into_owned())
+}
+
+fn in_node_modules(path: &Path) -> bool {
+    path.components().any(|c| c.as_os_str() == "node_modules")
 }
 
 /// A composition: its entry file and every file it imports, as JavaScript.
@@ -111,10 +134,14 @@ fn find_file(base: &Path, name: &str) -> Option<PathBuf> {
 #[derive(Clone)]
 pub struct Script {
     pub entry: PathBuf,
-    /// The folder `staticFile()` names files in: `public/` next to the
-    /// nearest package.json above the entry (or next to the entry).
+    /// The folder with the nearest package.json above the entry (or the
+    /// entry's own).
+    pub project: PathBuf,
+    /// The folder `staticFile()` names files in: the project's `public/`.
     pub public: PathBuf,
     compiled: Arc<Mutex<HashMap<PathBuf, String>>>,
+    commonjs: Arc<Mutex<HashMap<PathBuf, bool>>>,
+    styles: Arc<Mutex<HashMap<(Vec<PathBuf>, u32, u32), crate::dom::sheet::Styles>>>,
 }
 
 impl Script {
@@ -122,10 +149,27 @@ impl Script {
         let entry = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
         let dir = entry.parent().unwrap_or(Path::new("/")).to_path_buf();
         let project = dir.ancestors().find(|d| d.join("package.json").is_file()).unwrap_or(&dir).to_path_buf();
-        let script = Script { entry: entry.clone(), public: project.join("public"), compiled: Arc::default() };
+        let script = Script { entry: entry.clone(), public: project.join("public"), project, compiled: Arc::default(), commonjs: Arc::default(), styles: Arc::default() };
         // Compile the entry now, so its errors show before anything starts.
         script.source(&entry)?;
         Ok(script)
+    }
+
+    /// Whether a .js file is CommonJS rather than an ES module.
+    fn is_commonjs(&self, path: &Path) -> bool {
+        if let Some(&c) = self.commonjs.lock().unwrap().get(path) {
+            return c;
+        }
+        let c = std::fs::read_to_string(path).is_ok_and(|text| npm::is_commonjs(path, &text));
+        self.commonjs.lock().unwrap().insert(path.to_path_buf(), c);
+        c
+    }
+
+    /// The files of the composition (not packages') that have been loaded.
+    fn own_files(&self) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = self.compiled.lock().unwrap().keys().filter(|p| !in_node_modules(p)).cloned().collect();
+        files.sort();
+        files
     }
 
     /// A file's JavaScript, compiled the first time it is asked for.
@@ -134,7 +178,16 @@ impl Script {
             return Ok(js.clone());
         }
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        let js = if ext == "json" {
+        let js = if ext == "css" {
+            // Style sheets join the page's; CSS modules' class names are
+            // left as written, so each name maps to itself.
+            let path_js = serde_json::to_string(&path.to_string_lossy()).unwrap();
+            let module = path.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".module.css"));
+            format!(
+                "globalThis.__ngm_css({path_js});\nexport default {};",
+                if module { "new Proxy({}, { get: (_, k) => (typeof k === \"string\" ? k : undefined) })" } else { "{}" }
+            )
+        } else if ext == "json" {
             // JSON modules export their value.
             let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
             serde_json::from_str::<serde_json::Value>(&text).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -145,7 +198,12 @@ impl Script {
             format!("export default {};", serde_json::to_string(&path.to_string_lossy()).unwrap())
         } else {
             let source = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            compile(path, &source)?
+            if in_node_modules(path) && matches!(ext.as_str(), "js" | "mjs" | "cjs") {
+                // Packages ship plain JavaScript already.
+                source
+            } else {
+                compile(path, &source)?
+            }
         };
         self.compiled.lock().unwrap().insert(path.to_path_buf(), js.clone());
         Ok(js)
@@ -179,15 +237,7 @@ struct Modules {
 
 impl Resolver for Modules {
     fn resolve<'js>(&mut self, _ctx: &Ctx<'js>, base: &str, name: &str, _attributes: Option<ImportAttributes<'js>>) -> rquickjs::Result<String> {
-        if let Some(b) = builtin_name(name) {
-            return Ok(b.to_string());
-        }
-        if name.starts_with("./") || name.starts_with("../") || name.starts_with('/') {
-            let file = find_file(Path::new(base), name)
-                .ok_or_else(|| rquickjs::Error::new_resolving_message(base, name, "no such file"))?;
-            return Ok(file.to_string_lossy().into_owned());
-        }
-        Err(rquickjs::Error::new_resolving_message(base, name, "npm packages can't be imported yet"))
+        resolve_name(base, name, npm::Kind::Import).map_err(|e| rquickjs::Error::new_resolving_message(base, name, e))
     }
 }
 
@@ -195,11 +245,105 @@ impl Loader for Modules {
     fn load<'js>(&mut self, ctx: &Ctx<'js>, name: &str, _attributes: Option<ImportAttributes<'js>>) -> rquickjs::Result<Module<'js, Declared>> {
         let source = match builtin(name) {
             Some(s) => s,
-            None => self.script.source(Path::new(name)).map_err(|e| rquickjs::Error::new_loading_message(name, e))?,
+            None => {
+                let path = Path::new(name);
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if matches!(ext, "js" | "cjs") && self.script.is_commonjs(path) {
+                    commonjs_wrapper(ctx, name)?
+                } else {
+                    self.script.source(path).map_err(|e| rquickjs::Error::new_loading_message(name, e))?
+                }
+            }
         };
         Module::declare(ctx.clone(), name, source)
     }
 }
+
+const RESERVED: &[&str] = &[
+    "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export",
+    "extends", "false", "finally", "for", "function", "if", "import", "in", "instanceof", "new", "null", "return", "super",
+    "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield", "let", "static",
+    "implements", "interface", "package", "private", "protected", "public", "await", "arguments", "eval",
+];
+
+/// An ES module standing for a CommonJS one: it runs the module (now, to
+/// learn what it exports) and exports `module.exports` as the default and
+/// its properties by name, as bundlers do.
+fn commonjs_wrapper(ctx: &Ctx, path: &str) -> rquickjs::Result<String> {
+    let path_js = serde_json::to_string(path).unwrap();
+    let keys: Vec<String> = ctx
+        .eval(format!("(() => {{ const m = __ngm_require({path_js}); return m !== null && (typeof m === 'object' || typeof m === 'function') ? Object.keys(m) : []; }})()"))
+        .map_err(|e| rquickjs::Error::new_loading_message(path, js_error(ctx, e)))?;
+    let names: Vec<&String> = keys
+        .iter()
+        .filter(|k| {
+            k.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
+                && k.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+                && !RESERVED.contains(&k.as_str())
+                && *k != "__esModule"
+        })
+        .collect();
+    let mut out = format!("const m = __ngm_require({path_js});\nexport default m && m.__esModule && \"default\" in m ? m.default : m;\n");
+    if !names.is_empty() {
+        out += &format!("export const {{ {} }} = m;\n", names.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
+    }
+    Ok(out)
+}
+
+/// What require() runs for a file: its CommonJS source wrapped in a
+/// function of `exports, require, module, __filename, __dirname`.
+fn commonjs_source(script: &Script, path: &str) -> Result<String, String> {
+    let p = Path::new(path);
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let body = if ext == "json" {
+        format!("module.exports = {};", std::fs::read_to_string(p).map_err(|e| format!("{path}: {e}"))?)
+    } else if ext == "css" {
+        format!("globalThis.__ngm_css({});", serde_json::to_string(path).unwrap())
+    } else if ASSETS.contains(&ext.as_str()) {
+        format!("module.exports = {};", serde_json::to_string(path).unwrap())
+    } else {
+        let text = std::fs::read_to_string(p).map_err(|e| format!("{path}: {e}"))?;
+        if !script.is_commonjs(p) {
+            return Err(format!("{path} is an ES module, which require() can't load; import it instead"));
+        }
+        if in_node_modules(p) { text } else { compile(p, &text)? }
+    };
+    Ok(format!("(function (exports, require, module, __filename, __dirname) {{\n{body}\n}})"))
+}
+
+/// Sets up what packages expect of their surroundings (`process.env`,
+/// `global`, require()) and of the page (style sheets imported).
+const PRELUDE: &str = r#"
+globalThis.setTimeout = () => 0;
+globalThis.clearTimeout = () => {};
+globalThis.queueMicrotask ??= (f) => Promise.resolve().then(f);
+globalThis.global ??= globalThis;
+globalThis.process ??= { env: { NODE_ENV: "production" }, browser: true, platform: "browser", version: "", versions: {}, argv: [], cwd: () => "/", nextTick: (f, ...a) => Promise.resolve().then(() => f(...a)) };
+globalThis.__ngm_css_files = [];
+globalThis.__ngm_css = (path) => {
+  if (!__ngm_css_files.includes(path)) __ngm_css_files.push(path);
+};
+{
+  const cache = new Map();
+  const load = (path) => {
+    const cached = cache.get(path);
+    if (cached) return cached.exports;
+    const module = { exports: {}, id: path, filename: path, loaded: false };
+    cache.set(path, module);
+    const dir = path.slice(0, path.lastIndexOf("/"));
+    const fn = (0, eval)(__ngm_cjs_source(path));
+    const require = (spec) => {
+      const r = __ngm_resolve(spec, path);
+      return r.startsWith("builtin:") ? __ngm_builtin(r.slice(8)) : load(r);
+    };
+    require.resolve = (spec) => __ngm_resolve(spec, path);
+    fn.call(module.exports, module.exports, require, module, path, dir);
+    module.loaded = true;
+    return module.exports;
+  };
+  globalThis.__ngm_require = load;
+}
+"#;
 
 /// What a frame is made of: the drawing API's nodes, or React's elements
 /// (laid out and turned into nodes by `dom`).
@@ -214,6 +358,8 @@ pub enum Frame {
 pub struct Instance {
     _runtime: Runtime,
     context: Context,
+    /// The CSS files the composition imported, in the order it did.
+    pub stylesheets: Vec<PathBuf>,
 }
 
 fn js_error(ctx: &rquickjs::Ctx, e: rquickjs::Error) -> String {
@@ -229,14 +375,39 @@ impl Instance {
         let context = Context::full(&runtime).map_err(|e| e.to_string())?;
         let entry = script.entry.to_string_lossy().into_owned();
         let source = script.source(&script.entry)?;
-        context.with(|ctx| -> Result<(), String> {
+        let stylesheets = context.with(|ctx| -> Result<Vec<PathBuf>, String> {
+            let globals = ctx.globals();
+            let resolve = Function::new(ctx.clone(), |ctx: Ctx<'_>, spec: String, from: String| -> rquickjs::Result<String> {
+                match resolve_name(&from, &spec, npm::Kind::Require) {
+                    Ok(r) if builtin_name(&spec).is_some() => Ok(format!("builtin:{r}")),
+                    Ok(r) => Ok(r),
+                    // Node's modules: packages that require() them mostly
+                    // only use them on Node.
+                    Err(_) if NODE_BUILTINS.contains(&spec.strip_prefix("node:").unwrap_or(&spec)) => Ok("builtin:node".to_string()),
+                    Err(e) => Err(rquickjs::Exception::throw_message(&ctx, &format!("require({spec:?}) from {from}: {e}"))),
+                }
+            })
+            .map_err(|e| e.to_string())?;
+            globals.set("__ngm_resolve", resolve).map_err(|e| e.to_string())?;
+            let s = script.clone();
+            let cjs = Function::new(ctx.clone(), move |ctx: Ctx<'_>, path: String| -> rquickjs::Result<String> {
+                commonjs_source(&s, &path).map_err(|e| rquickjs::Exception::throw_message(&ctx, &e))
+            })
+            .map_err(|e| e.to_string())?;
+            globals.set("__ngm_cjs_source", cjs).map_err(|e| e.to_string())?;
             // React's scheduler looks for timers when it loads; frames never wait on them.
-            ctx.eval::<(), _>("globalThis.setTimeout = () => 0; globalThis.clearTimeout = () => {}; globalThis.queueMicrotask ??= (f) => Promise.resolve().then(f);")
+            ctx.eval::<(), _>(PRELUDE).map_err(|e| js_error(&ctx, e))?;
+            // The runtime first, so require() can hand out React.
+            Module::evaluate(ctx.clone(), "ngm:boot-entry", "import \"ngm:boot\";")
+                .and_then(|p| p.finish::<()>())
                 .map_err(|e| js_error(&ctx, e))?;
+            ctx.eval::<(), _>("{ const b = __ngm_builtin; globalThis.__ngm_builtin = (n) => (n === \"node\" ? {} : b(n)); }").map_err(|e| js_error(&ctx, e))?;
             let promise = Module::evaluate(ctx.clone(), entry, source).map_err(|e| js_error(&ctx, e))?;
-            promise.finish::<()>().map_err(|e| js_error(&ctx, e))
+            promise.finish::<()>().map_err(|e| js_error(&ctx, e))?;
+            let files: Vec<String> = ctx.eval("__ngm_css_files").map_err(|e| js_error(&ctx, e))?;
+            Ok(files.into_iter().map(PathBuf::from).collect())
         })?;
-        Ok(Instance { _runtime: runtime, context })
+        Ok(Instance { _runtime: runtime, context, stylesheets })
     }
 
     /// Picks the composition (by id, or the first), gives it `props` (a

@@ -189,6 +189,12 @@ pub struct Span {
     pub underline: bool,
     #[serde(default)]
     pub strike: bool,
+    /// Room kept before and after the text, as an inline box's padding,
+    /// border and margin take.
+    #[serde(default)]
+    pub before: f32,
+    #[serde(default)]
+    pub after: f32,
 }
 
 impl TextNode {

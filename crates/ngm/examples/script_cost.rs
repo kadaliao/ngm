@@ -15,6 +15,7 @@ fn main() {
     let meta = instance.meta(id.as_deref(), None).unwrap();
     let setup = t0.elapsed();
     let assets = Assets::new(script.public.clone());
+    let styles = script.styles(&instance.stylesheets, (meta.width as f32, meta.height as f32)).unwrap();
     let mut text = Text::default();
     let (mut js, mut layout) = (Duration::ZERO, Duration::ZERO);
     let mut nodes = 0;
@@ -25,7 +26,7 @@ fn main() {
         let t0 = Instant::now();
         nodes += match frame {
             Frame::Nodes(n) => n.len(),
-            Frame::Dom(d) => dom::lower(&d, &mut text, &assets, meta.width as f32, meta.height as f32).unwrap().len(),
+            Frame::Dom(d) => dom::lower(&d, &mut text, &assets, &styles, meta.width as f32, meta.height as f32).unwrap().len(),
         };
         layout += t0.elapsed();
     }

@@ -1,0 +1,10 @@
+@import "tailwindcss";
+
+@theme {
+  --color-brand: #6d5dfc;
+  --font-display: "Avenir Next", system-ui, sans-serif;
+}
+
+.card-title {
+  @apply text-2xl font-semibold tracking-tight text-white;
+}

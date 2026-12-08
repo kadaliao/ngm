@@ -5,18 +5,21 @@
 //! What is covered is the part of CSS videos use: boxes with backgrounds
 //! (colors, gradients, pictures), borders, rounded corners, shadows,
 //! transforms, opacity, filters and clipping; text with inline styling;
-//! pictures; and SVG. Stylesheets and class names come from the runtime
-//! already resolved into the same declarations.
+//! pictures; and SVG. Style sheets (imported CSS files, Tailwind's output,
+//! `<style>` elements) are cascaded onto the elements first, so class names
+//! work as in a page.
 
 pub mod css;
 mod paint;
+pub mod select;
+pub mod sheet;
 mod style;
 mod svg;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -24,6 +27,8 @@ use taffy::prelude::*;
 
 use crate::display::{self, Node, TextNode};
 use crate::text::Text;
+use select::Tree;
+use sheet::{Env, Sheet, Styles};
 use style::{Computed, Display as Show, WhiteSpace};
 
 /// One node of React's tree: text, or an element with its style
@@ -61,11 +66,22 @@ pub struct Assets {
     /// What `staticFile()` names files in.
     pub public: PathBuf,
     sizes: Mutex<HashMap<String, (u32, u32)>>,
+    /// The sheets of `<style>` elements, by their text.
+    sheets: Mutex<HashMap<String, Arc<Sheet>>>,
 }
 
 impl Assets {
     pub fn new(public: PathBuf) -> Assets {
-        Assets { public, sizes: Mutex::new(HashMap::new()) }
+        Assets { public, sizes: Mutex::new(HashMap::new()), sheets: Mutex::new(HashMap::new()) }
+    }
+
+    fn sheet(&self, text: &str, env: Env) -> Arc<Sheet> {
+        if let Some(s) = self.sheets.lock().unwrap().get(text) {
+            return s.clone();
+        }
+        let s = Arc::new(Sheet::parse(text, env, &|_| None));
+        self.sheets.lock().unwrap().insert(text.to_string(), s.clone());
+        s
     }
 
     /// The file a `src` names.
@@ -110,8 +126,10 @@ enum Kind<'d> {
     /// A picture: its file and natural size.
     Image(&'d Element, String, (u32, u32)),
     Svg(&'d Element),
-    /// A run of text and inline elements, as one block.
-    Text(TextNode),
+    /// A run of text and inline elements, as one block; and the inline
+    /// elements in it drawn with backgrounds or borders (as indexes into
+    /// `Builder::decos`), each with the spans it holds.
+    Text(TextNode, Vec<(usize, Vec<usize>)>),
 }
 
 struct Item<'d> {
@@ -128,10 +146,21 @@ enum Child<'d> {
     Element(&'d Element, Rc<Computed>),
 }
 
-/// A piece of a run of text, before white space is collapsed.
+/// A piece of a run of text, before white space is collapsed: its style,
+/// the inline elements with boxes it is inside (outermost first), and the
+/// room their edges take before and after it.
 struct Piece {
     text: String,
     style: Rc<Computed>,
+    decos: Rc<Vec<usize>>,
+    before: f32,
+    after: f32,
+}
+
+impl Piece {
+    fn new(text: String, style: Rc<Computed>, decos: &Rc<Vec<usize>>) -> Piece {
+        Piece { text, style, decos: decos.clone(), before: 0.0, after: 0.0 }
+    }
 }
 
 struct Builder<'d, 'a> {
@@ -139,21 +168,31 @@ struct Builder<'d, 'a> {
     taffy: TaffyTree<Measure>,
     assets: &'a Assets,
     viewport: (f32, f32),
+    tree: Tree<'d>,
+    styles: Styles,
+    calcs: paint::Calcs,
+    /// Inline elements drawn with a box of their own.
+    decos: Vec<Rc<Computed>>,
 }
 
 const REPLACED: &[&str] = &["img", "svg", "video", "canvas", "iframe"];
 
 impl<'d> Builder<'d, '_> {
     fn style(&self, el: &Element, parent: &Computed) -> Computed {
-        let mut own = style::declarations(&el.s);
+        let mut own = Vec::new();
         // Width and height attributes are styles of the lowest rank.
         if matches!(el.t.as_str(), "svg" | "img" | "video" | "canvas") {
             for key in ["width", "height"] {
                 if let Some(v) = el.attr(key) {
                     let v = if v.parse::<f32>().is_ok() { format!("{v}px") } else { v };
-                    own.insert(0, (key.to_string(), v));
+                    own.push((key.to_string(), v));
                 }
             }
+        }
+        let inline = style::declarations(&el.s);
+        match self.tree.of(el) {
+            Some(node) if !self.styles.is_empty() => own.extend(self.styles.cascade(&self.tree, node, inline)),
+            _ => own.extend(inline),
         }
         Computed::of(parent, &el.t, &own, self.viewport)
     }
@@ -175,39 +214,76 @@ impl<'d> Builder<'d, '_> {
     }
 
     /// Adds `el`'s text and inline descendants to `pieces`; false (and
-    /// nothing added) if it holds anything that must be a box.
-    fn inline(&self, el: &'d Element, style: &Rc<Computed>, pieces: &mut Vec<Piece>) -> bool {
-        if style.display != Show::Inline || style.has_box() || REPLACED.contains(&el.t.as_str()) {
+    /// nothing added) if it holds anything that must be a box. Inline
+    /// elements with backgrounds, borders or padding stay in the line, as
+    /// boxes drawn around their text.
+    fn inline(&mut self, el: &'d Element, style: &Rc<Computed>, pieces: &mut Vec<Piece>, decos: &Rc<Vec<usize>>) -> bool {
+        if style.display != Show::Inline || REPLACED.contains(&el.t.as_str()) {
+            return false;
+        }
+        let boxed = style.has_box();
+        if boxed && (style.positioned || ["transform", "filter", "boxShadow"].iter().any(|k| style.get(k).is_some_and(|v| v != "none"))) {
             return false;
         }
         let start = pieces.len();
         if el.t == "br" {
-            pieces.push(Piece { text: "\n".into(), style: Rc::new(Computed { white_space: WhiteSpace::Pre, ..(**style).clone() }) });
+            pieces.push(Piece::new("\n".into(), Rc::new(Computed { white_space: WhiteSpace::Pre, ..(**style).clone() }), decos));
             return true;
         }
+        let decos = if boxed {
+            self.decos.push(style.clone());
+            let mut d = (**decos).clone();
+            d.push(self.decos.len() - 1);
+            Rc::new(d)
+        } else {
+            decos.clone()
+        };
         let mut kids = Vec::new();
         self.children(&el.c, style, &mut kids);
         for k in kids {
             let ok = match k {
                 Child::Text(t, s) => {
-                    pieces.push(Piece { text: t.to_string(), style: s });
+                    pieces.push(Piece::new(t.to_string(), s, &decos));
                     true
                 }
-                Child::Element(e, s) => self.inline(e, &s, pieces),
+                Child::Element(e, s) => self.inline(e, &s, pieces, &decos),
             };
             if !ok {
                 pieces.truncate(start);
                 return false;
             }
         }
+        if boxed {
+            let u = style.units(self.viewport);
+            let edge = |side: &str| -> f32 {
+                let px = |k: String| style.get(&k).and_then(css::length).and_then(|l| l.px(&u, 0.0)).unwrap_or(0.0);
+                let border = if matches!(style.get(&format!("border{side}Style")), None | Some("none" | "hidden")) { 0.0 } else { px(format!("border{side}Width")) };
+                px(format!("margin{side}")) + border + px(format!("padding{side}"))
+            };
+            if pieces.len() == start {
+                pieces.push(Piece::new(String::new(), style.clone(), &decos));
+            }
+            pieces[start].before += edge("Left");
+            pieces.last_mut().unwrap().after += edge("Right");
+        }
         true
     }
 
     /// A run of text as one block; None if it is only white space.
     fn run(&mut self, pieces: Vec<Piece>, block: &Rc<Computed>) -> Result<Option<usize>, String> {
-        let spans = spans(&pieces);
-        if spans.iter().all(|s| s.text.trim().is_empty()) {
+        let (spans, span_decos) = spans(&pieces);
+        if spans.iter().all(|s| s.text.trim().is_empty() && s.before == 0.0 && s.after == 0.0) {
             return Ok(None);
+        }
+        // Each boxed inline element, outermost first, with its spans.
+        let mut decos: Vec<(usize, Vec<usize>)> = Vec::new();
+        for (i, list) in span_decos.iter().enumerate() {
+            for &d in list.iter() {
+                match decos.iter_mut().find(|(x, _)| *x == d) {
+                    Some((_, spans)) => spans.push(i),
+                    None => decos.push((d, vec![i])),
+                }
+            }
         }
         let node = TextNode {
             text: String::new(),
@@ -233,13 +309,13 @@ impl<'d> Builder<'d, '_> {
         };
         let i = self.items.len();
         let taffy_node = self.taffy.new_leaf_with_context(Style::default(), Measure::Text(i)).map_err(|e| e.to_string())?;
-        self.items.push(Item { kind: Kind::Text(node), style: block.clone(), node: taffy_node, children: Vec::new() });
+        self.items.push(Item { kind: Kind::Text(node, decos), style: block.clone(), node: taffy_node, children: Vec::new() });
         Ok(Some(i))
     }
 
     fn element(&mut self, el: &'d Element, style: Rc<Computed>) -> Result<usize, String> {
         let units = style.units(self.viewport);
-        let mut layout = paint::layout_style(&style, &units);
+        let mut layout = paint::layout_style(&style, &units, &self.calcs);
         let tag = el.t.as_str();
         let (kind, measure) = match tag {
             "img" => {
@@ -276,9 +352,9 @@ impl<'d> Builder<'d, '_> {
             let mut pieces: Vec<Piece> = Vec::new();
             for k in kids {
                 match k {
-                    Child::Text(t, s) => pieces.push(Piece { text: t.to_string(), style: s }),
+                    Child::Text(t, s) => pieces.push(Piece::new(t.to_string(), s, &Rc::default())),
                     Child::Element(e, s) => {
-                        if flow && self.inline(e, &s, &mut pieces) {
+                        if flow && self.inline(e, &s, &mut pieces, &Rc::default()) {
                             continue;
                         }
                         // Flex and grid items each stand alone; so do blocks.
@@ -305,10 +381,32 @@ impl<'d> Builder<'d, '_> {
     }
 }
 
+/// The text of each `<style>` element.
+fn collect_style_elements(dom: &[DomNode], f: &mut dyn FnMut(&str)) {
+    for n in dom {
+        if let DomNode::Element(el) = n {
+            if el.t == "style" {
+                let css: String = el.c.iter().filter_map(|c| if let DomNode::Text(t) = c { Some(t.as_str()) } else { None }).collect();
+                let css = match el.a.get("dangerouslySetInnerHTML") {
+                    Some(Value::String(s)) => s.clone(),
+                    _ => css,
+                };
+                if !css.trim().is_empty() {
+                    f(&css);
+                }
+            } else {
+                collect_style_elements(&el.c, f);
+            }
+        }
+    }
+}
+
 /// The pieces of a run as spans: white space collapsed as each piece's
-/// `white-space` says, text transformed, styles resolved.
-fn spans(pieces: &[Piece]) -> Vec<display::Span> {
+/// `white-space` says, text transformed, styles resolved; and with each
+/// span, the boxed inline elements it is in.
+fn spans(pieces: &[Piece]) -> (Vec<display::Span>, Vec<Rc<Vec<usize>>>) {
     let mut out: Vec<display::Span> = Vec::new();
+    let mut decos: Vec<Rc<Vec<usize>>> = Vec::new();
     // Whether the text so far ends in collapsible space (or is empty).
     let mut after_space = true;
     for p in pieces {
@@ -340,8 +438,12 @@ fn spans(pieces: &[Piece]) -> Vec<display::Span> {
             "capitalize" => capitalize(&text),
             _ => text,
         };
-        if text.is_empty() {
+        if text.is_empty() && p.before == 0.0 && p.after == 0.0 {
             continue;
+        }
+        if p.before > 0.0 {
+            // Room before an inline box ends a run of spaces like text does.
+            after_space = false;
         }
         let fill = s.text_fill.unwrap_or(s.color);
         out.push(display::Span {
@@ -354,7 +456,10 @@ fn spans(pieces: &[Piece]) -> Vec<display::Span> {
             letter_spacing: Some(s.letter_spacing),
             underline: s.underline,
             strike: s.strike,
+            before: p.before,
+            after: p.after,
         });
+        decos.push(p.decos.clone());
     }
     // Space at the end of the run collapses away too.
     if let Some(last) = out.iter_mut().rev().find(|s| !s.text.is_empty()) {
@@ -362,8 +467,12 @@ fn spans(pieces: &[Piece]) -> Vec<display::Span> {
             last.text.pop();
         }
     }
-    out.retain(|s| !s.text.is_empty());
-    out
+    let keep: Vec<bool> = out.iter().map(|s| !s.text.is_empty() || s.before > 0.0 || s.after > 0.0).collect();
+    let mut k = keep.iter();
+    out.retain(|_| *k.next().unwrap());
+    let mut k = keep.iter();
+    decos.retain(|_| *k.next().unwrap());
+    (out, decos)
 }
 
 fn capitalize(s: &str) -> String {
@@ -382,7 +491,7 @@ fn capitalize(s: &str) -> String {
 
 /// How big a text item is, laid out as `known` and `available` allow.
 fn measure_text(text: &mut Text, item: &Item, known: Size<Option<f32>>, available: Size<AvailableSpace>) -> Size<f32> {
-    let Kind::Text(node) = &item.kind else { return Size::ZERO };
+    let Kind::Text(node, _) = &item.kind else { return Size::ZERO };
     let limit = match (known.width, available.width) {
         (Some(w), _) => Some(w),
         (None, AvailableSpace::Definite(w)) => Some(w),
@@ -407,12 +516,25 @@ fn measure_natural(known: Size<Option<f32>>, w: f32, h: f32) -> Size<f32> {
 
 /// Lays out one frame's elements in a `width` by `height` viewport and
 /// turns them into drawing nodes.
-pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, width: f32, height: f32) -> Result<Vec<Node>, String> {
-    let mut b = Builder { items: Vec::new(), taffy: TaffyTree::new(), assets, viewport: (width, height) };
+pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles, width: f32, height: f32) -> Result<Vec<Node>, String> {
+    let env = Env { viewport: (width, height) };
+    // <style> elements add to the page's sheets.
+    let mut inline_sheets = Vec::new();
+    collect_style_elements(dom, &mut |css| inline_sheets.push(assets.sheet(css, env)));
+    let styles = if inline_sheets.is_empty() { styles.clone() } else { styles.with(inline_sheets) };
+    let tree = Tree::new(dom);
+    let mut b = Builder { items: Vec::new(), taffy: TaffyTree::new(), assets, viewport: (width, height), tree, styles, calcs: paint::Calcs::default(), decos: Vec::new() };
     b.taffy.disable_rounding();
-    let root_style = Rc::new(Computed::root());
+    let root_style = Rc::new(Computed::root_with(b.styles.registered.clone()));
+    // The page's html and body, for what they pass down.
+    let page = |b: &Builder, node: usize, tag: &str, parent: &Computed| {
+        let own = b.styles.cascade(&b.tree, node, Vec::new());
+        Computed::of(parent, tag, &own, (width, height))
+    };
+    let html = page(&b, select::HTML, "html", &root_style);
+    let body = Rc::new(page(&b, select::BODY, "body", &html));
     let mut kids = Vec::new();
-    b.children(dom, &root_style, &mut kids);
+    b.children(dom, &body, &mut kids);
     let mut top = Vec::new();
     for k in kids {
         if let Child::Element(e, s) = k {
@@ -434,7 +556,39 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, width: f32, heig
             })
         })
         .map_err(|e| e.to_string())?;
-    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height) };
+    if std::env::var_os("NGM_DEBUG_LAYOUT").is_some() {
+        fn dump(b: &Builder, i: usize, depth: usize) {
+            let item = &b.items[i];
+            let l = b.taffy.layout(item.node).unwrap();
+            let what = match &item.kind {
+                Kind::Box => "box".to_string(),
+                Kind::Image(..) => "img".to_string(),
+                Kind::Svg(_) => "svg".to_string(),
+                Kind::Text(n, _) => format!("text {:?}", n.spans.iter().map(|s| s.text.as_str()).collect::<String>().chars().take(30).collect::<String>()),
+            };
+            let s = &item.style;
+            eprintln!(
+                "{:indent$}{what} at {:.1},{:.1} size {:.1}x{:.1} font {} lh {:?} pad {:.1},{:.1}",
+                "",
+                l.location.x,
+                l.location.y,
+                l.size.width,
+                l.size.height,
+                s.font_size,
+                s.line_height,
+                l.padding.top,
+                l.padding.bottom,
+                indent = depth * 2
+            );
+            for &c in &item.children {
+                dump(b, c, depth + 1);
+            }
+        }
+        for &t in &top {
+            dump(&b, t, 0);
+        }
+    }
+    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos };
     let mut out = Vec::new();
     for i in paint::stacking(&b.items, &top) {
         painter.item(i, &mut out)?;
@@ -453,7 +607,7 @@ mod tests {
     fn lowered(json: &str) -> Vec<Node> {
         let mut text = Text::default();
         let assets = Assets::new(PathBuf::from("/nonexistent"));
-        lower(&dom(json), &mut text, &assets, 400.0, 200.0).unwrap()
+        lower(&dom(json), &mut text, &assets, &Styles::default(), 400.0, 200.0).unwrap()
     }
 
     fn group(n: &Node) -> &display::Group {
@@ -488,8 +642,8 @@ mod tests {
 
     #[test]
     fn whitespace_collapses() {
-        let s = |t: &str| Piece { text: t.into(), style: Rc::new(Computed::root()) };
-        let out = spans(&[s("  a \n b "), s(" c  ")]);
+        let s = |t: &str| Piece::new(t.into(), Rc::new(Computed::root()), &Rc::default());
+        let (out, _) = spans(&[s("  a \n b "), s(" c  ")]);
         let texts: Vec<&str> = out.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(texts, ["a b ", "c"]);
     }

@@ -1,12 +1,14 @@
 //! CSS values: lengths, colors, gradients, shadows, transforms, filters.
 //! Only the parsing; what they mean for a box is in `style` and `paint`.
 
+use std::sync::Arc;
+
 use vello::kurbo::Affine;
 
 /// A color as straight-alpha sRGB, each channel 0 to 1.
 pub type Rgba = [f32; 4];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Length {
     Px(f32),
     Percent(f32),
@@ -15,6 +17,302 @@ pub enum Length {
     Vw(f32),
     Vh(f32),
     Auto,
+    /// calc(), min(), max(), clamp(): worked out where the units are known.
+    Calc(Arc<Expr>),
+}
+
+/// A math expression, as calc() and its kin hold one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Expr {
+    Number(f64),
+    /// A value with its unit (lowercase): px, em, rem, vw, %, deg…
+    Dim(f64, String),
+    Sum(Box<Expr>, Box<Expr>),
+    Difference(Box<Expr>, Box<Expr>),
+    Product(Box<Expr>, Box<Expr>),
+    Quotient(Box<Expr>, Box<Expr>),
+    Min(Vec<Expr>),
+    Max(Vec<Expr>),
+    Clamp(Box<Expr>, Box<Expr>, Box<Expr>),
+}
+
+/// A value worked out: a plain number, or a length (px) or angle (rad).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Value {
+    Number(f64),
+    Size(f64),
+}
+
+/// CSS clamps infinity to the largest value it can hold; this is large
+/// enough for anything drawn.
+const INFINITY: f64 = 1e7;
+
+impl Expr {
+    fn eval(&self, u: &Units, basis: f64) -> Option<Value> {
+        use Value::*;
+        Some(match self {
+            Expr::Number(n) => Number(*n),
+            Expr::Dim(v, unit) => Size(match unit.as_str() {
+                "%" => v / 100.0 * basis,
+                "px" => *v,
+                "em" => v * u.font_size as f64,
+                "rem" => v * u.root_font_size as f64,
+                "vw" => v / 100.0 * u.viewport.0 as f64,
+                "vh" => v / 100.0 * u.viewport.1 as f64,
+                "vmin" => v / 100.0 * u.viewport.0.min(u.viewport.1) as f64,
+                "vmax" => v / 100.0 * u.viewport.0.max(u.viewport.1) as f64,
+                "ch" | "ex" => v * 0.5 * u.font_size as f64,
+                "pt" => v * 4.0 / 3.0,
+                "pc" => v * 16.0,
+                "in" => v * 96.0,
+                "cm" => v * 96.0 / 2.54,
+                "mm" => v * 96.0 / 25.4,
+                "deg" => v.to_radians(),
+                "rad" => *v,
+                "grad" => v * std::f64::consts::PI / 200.0,
+                "turn" => v * std::f64::consts::TAU,
+                "s" => *v,
+                "ms" => v / 1000.0,
+                _ => return None,
+            }),
+            Expr::Sum(a, b) | Expr::Difference(a, b) => {
+                let sign = if matches!(self, Expr::Sum(..)) { 1.0 } else { -1.0 };
+                match (a.eval(u, basis)?, b.eval(u, basis)?) {
+                    (Number(x), Number(y)) => Number(x + sign * y),
+                    (Size(x), Size(y)) => Size(x + sign * y),
+                    // calc(0 + 1px) is invalid, but a bare 0 is common enough.
+                    (Number(x), Size(y)) if x == 0.0 => Size(sign * y),
+                    (Size(x), Number(y)) if y == 0.0 => Size(x),
+                    _ => return None,
+                }
+            }
+            Expr::Product(a, b) => match (a.eval(u, basis)?, b.eval(u, basis)?) {
+                (Number(x), Number(y)) => Number(x * y),
+                (Size(x), Number(y)) | (Number(y), Size(x)) => Size(x * y),
+                _ => return None,
+            },
+            Expr::Quotient(a, b) => match (a.eval(u, basis)?, b.eval(u, basis)?) {
+                (Number(x), Number(y)) => Number(x / y),
+                (Size(x), Number(y)) => Size(x / y),
+                (Size(x), Size(y)) => Number(x / y),
+                _ => return None,
+            },
+            Expr::Min(list) | Expr::Max(list) => {
+                let mut out: Option<Value> = None;
+                for e in list {
+                    let v = e.eval(u, basis)?;
+                    out = Some(match (out, v) {
+                        (None, v) => v,
+                        (Some(Number(a)), Number(b)) => Number(if matches!(self, Expr::Min(_)) { a.min(b) } else { a.max(b) }),
+                        (Some(Size(a)), Size(b)) => Size(if matches!(self, Expr::Min(_)) { a.min(b) } else { a.max(b) }),
+                        _ => return None,
+                    });
+                }
+                out?
+            }
+            Expr::Clamp(lo, v, hi) => match (lo.eval(u, basis)?, v.eval(u, basis)?, hi.eval(u, basis)?) {
+                (Number(a), Number(b), Number(c)) => Number(b.min(c).max(a)),
+                (Size(a), Size(b), Size(c)) => Size(b.min(c).max(a)),
+                _ => return None,
+            },
+        })
+        .map(|v| match v {
+            Number(n) => Number(n.clamp(-INFINITY, INFINITY)),
+            Size(n) => Size(n.clamp(-INFINITY, INFINITY)),
+        })
+    }
+
+    /// Whether any part is a percentage.
+    pub fn has_percent(&self) -> bool {
+        match self {
+            Expr::Dim(_, unit) => unit == "%",
+            Expr::Number(_) => false,
+            Expr::Sum(a, b) | Expr::Difference(a, b) | Expr::Product(a, b) | Expr::Quotient(a, b) => a.has_percent() || b.has_percent(),
+            Expr::Min(l) | Expr::Max(l) => l.iter().any(Expr::has_percent),
+            Expr::Clamp(a, b, c) => a.has_percent() || b.has_percent() || c.has_percent(),
+        }
+    }
+}
+
+/// Parses the inside of calc() (or a whole `calc(...)`, `min(...)`…).
+pub fn expr(s: &str) -> Option<Expr> {
+    let tokens = tokenize(s)?;
+    let mut p = ExprParser { tokens: &tokens, at: 0 };
+    let e = p.sum()?;
+    (p.at == tokens.len()).then_some(e)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    Num(f64, String),
+    Op(char),
+    Open(String),
+    Close,
+    Comma,
+}
+
+fn tokenize(s: &str) -> Option<Vec<Tok>> {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i] as char;
+        if c.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        // A sign belongs to a number when no value comes before it.
+        let value_before = matches!(out.last(), Some(Tok::Num(..)) | Some(Tok::Close));
+        if c.is_ascii_digit() || c == '.' || ((c == '-' || c == '+') && !value_before && i + 1 < b.len() && ((b[i + 1] as char).is_ascii_digit() || b[i + 1] == b'.')) {
+            let start = i;
+            i += 1;
+            while i < b.len() && ((b[i] as char).is_ascii_digit() || b[i] == b'.' || ((b[i] == b'e' || b[i] == b'E') && i + 1 < b.len() && ((b[i + 1] as char).is_ascii_digit() || b[i + 1] == b'-'))) {
+                if b[i] == b'e' || b[i] == b'E' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            let n: f64 = s[start..i].parse().ok()?;
+            let ustart = i;
+            while i < b.len() && ((b[i] as char).is_ascii_alphabetic() || b[i] == b'%') {
+                i += 1;
+            }
+            out.push(Tok::Num(n, s[ustart..i].to_ascii_lowercase()));
+            continue;
+        }
+        match c {
+            '+' | '-' | '*' | '/' => {
+                out.push(Tok::Op(c));
+                i += 1;
+            }
+            '(' => {
+                out.push(Tok::Open(String::new()));
+                i += 1;
+            }
+            ')' => {
+                out.push(Tok::Close);
+                i += 1;
+            }
+            ',' => {
+                out.push(Tok::Comma);
+                i += 1;
+            }
+            _ if c.is_ascii_alphabetic() => {
+                let start = i;
+                while i < b.len() && ((b[i] as char).is_ascii_alphanumeric() || b[i] == b'-') {
+                    i += 1;
+                }
+                let word = s[start..i].to_ascii_lowercase();
+                if i < b.len() && b[i] == b'(' {
+                    out.push(Tok::Open(word));
+                    i += 1;
+                } else {
+                    // Constants.
+                    let v = match word.as_str() {
+                        "infinity" => INFINITY,
+                        "pi" => std::f64::consts::PI,
+                        "e" => std::f64::consts::E,
+                        _ => return None,
+                    };
+                    out.push(Tok::Num(v, String::new()));
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+struct ExprParser<'a> {
+    tokens: &'a [Tok],
+    at: usize,
+}
+
+impl ExprParser<'_> {
+    fn peek(&self) -> Option<&Tok> {
+        self.tokens.get(self.at)
+    }
+
+    fn sum(&mut self) -> Option<Expr> {
+        let mut left = self.product()?;
+        while let Some(Tok::Op(op @ ('+' | '-'))) = self.peek().cloned() {
+            self.at += 1;
+            let right = self.product()?;
+            left = if op == '+' { Expr::Sum(Box::new(left), Box::new(right)) } else { Expr::Difference(Box::new(left), Box::new(right)) };
+        }
+        Some(left)
+    }
+
+    fn product(&mut self) -> Option<Expr> {
+        let mut left = self.unit()?;
+        while let Some(Tok::Op(op @ ('*' | '/'))) = self.peek().cloned() {
+            self.at += 1;
+            let right = self.unit()?;
+            left = if op == '*' { Expr::Product(Box::new(left), Box::new(right)) } else { Expr::Quotient(Box::new(left), Box::new(right)) };
+        }
+        Some(left)
+    }
+
+    fn args(&mut self) -> Option<Vec<Expr>> {
+        let mut out = vec![self.sum()?];
+        loop {
+            match self.peek()? {
+                Tok::Comma => {
+                    self.at += 1;
+                    out.push(self.sum()?);
+                }
+                Tok::Close => {
+                    self.at += 1;
+                    return Some(out);
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn unit(&mut self) -> Option<Expr> {
+        let t = self.peek()?.clone();
+        self.at += 1;
+        match t {
+            Tok::Num(n, unit) if unit.is_empty() => Some(Expr::Number(n)),
+            Tok::Num(n, unit) => Some(Expr::Dim(n, unit)),
+            Tok::Op('-') => Some(Expr::Product(Box::new(Expr::Number(-1.0)), Box::new(self.unit()?))),
+            Tok::Open(name) => {
+                let mut args = self.args()?;
+                match name.as_str() {
+                    "" | "calc" if args.len() == 1 => args.pop(),
+                    "min" => Some(Expr::Min(args)),
+                    "max" => Some(Expr::Max(args)),
+                    "clamp" if args.len() == 3 => {
+                        let hi = args.pop()?;
+                        let v = args.pop()?;
+                        let lo = args.pop()?;
+                        Some(Expr::Clamp(Box::new(lo), Box::new(v), Box::new(hi)))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+fn is_math(s: &str) -> bool {
+    let s = s.trim_start();
+    ["calc(", "min(", "max(", "clamp("].iter().any(|f| s.len() > f.len() && s[..f.len()].eq_ignore_ascii_case(f))
+}
+
+/// A unitless number, calc() included.
+pub fn number(s: &str) -> Option<f32> {
+    let s = s.trim();
+    if is_math(s) {
+        let u = Units { font_size: 16.0, root_font_size: 16.0, viewport: (0.0, 0.0) };
+        return match expr(s)?.eval(&u, 0.0)? {
+            Value::Number(n) => Some(n as f32),
+            Value::Size(_) => None,
+        };
+    }
+    s.parse::<f32>().ok().filter(|v| v.is_finite())
 }
 
 /// What lengths are relative to where they are used.
@@ -27,16 +325,37 @@ pub struct Units {
 
 impl Length {
     /// In pixels, with percentages of `basis`; None for auto.
-    pub fn px(self, u: &Units, basis: f32) -> Option<f32> {
+    pub fn px(&self, u: &Units, basis: f32) -> Option<f32> {
         Some(match self {
-            Length::Px(v) => v,
+            Length::Px(v) => *v,
             Length::Percent(p) => p / 100.0 * basis,
             Length::Em(v) => v * u.font_size,
             Length::Rem(v) => v * u.root_font_size,
             Length::Vw(v) => v / 100.0 * u.viewport.0,
             Length::Vh(v) => v / 100.0 * u.viewport.1,
             Length::Auto => return None,
+            Length::Calc(e) => match e.eval(u, basis as f64)? {
+                Value::Size(v) => v as f32,
+                // calc(0) and the like.
+                Value::Number(n) if n == 0.0 => 0.0,
+                Value::Number(_) => return None,
+            },
         })
+    }
+
+    /// For layout, which resolves percentages itself: the length as pixels
+    /// and a percentage (0-100) that add up to it.
+    pub fn split(&self, u: &Units) -> Option<(f32, f32)> {
+        match self {
+            Length::Percent(p) => Some((0.0, *p)),
+            Length::Auto => None,
+            Length::Calc(e) if e.has_percent() => {
+                let at0 = self.px(u, 0.0)?;
+                let at100 = self.px(u, 100.0)?;
+                Some((at0, at100 - at0))
+            }
+            other => Some((other.px(u, 0.0)?, 0.0)),
+        }
     }
 }
 
@@ -75,14 +394,13 @@ pub fn function(s: &str) -> Option<(&str, &str)> {
     Some((s[..open].trim(), &inner[open + 1..]))
 }
 
-fn number(s: &str) -> Option<f32> {
-    s.trim().parse::<f32>().ok().filter(|v| v.is_finite())
-}
-
 pub fn length(s: &str) -> Option<Length> {
     let s = s.trim();
     if s == "auto" {
         return Some(Length::Auto);
+    }
+    if is_math(s) {
+        return expr(s).map(|e| Length::Calc(Arc::new(e)));
     }
     if let Some(v) = s.strip_suffix("px") {
         return number(v).map(Length::Px);
@@ -111,6 +429,14 @@ pub fn length(s: &str) -> Option<Length> {
 /// An angle in radians: deg, rad, turn, grad (a bare 0 too).
 pub fn angle(s: &str) -> Option<f64> {
     let s = s.trim();
+    if is_math(s) {
+        let u = Units { font_size: 16.0, root_font_size: 16.0, viewport: (0.0, 0.0) };
+        return match expr(s)?.eval(&u, 0.0)? {
+            Value::Size(v) => Some(v),
+            Value::Number(n) if n == 0.0 => Some(0.0),
+            Value::Number(_) => None,
+        };
+    }
     let n = |v: &str| v.trim().parse::<f64>().ok();
     if let Some(v) = s.strip_suffix("deg") {
         return n(v).map(f64::to_radians);
@@ -151,6 +477,111 @@ fn linear_to_srgb(c: f32) -> f32 {
     if c <= 0.0031308 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
 }
 
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+fn rgb_to_oklab(c: [f32; 3]) -> [f32; 3] {
+    let [r, g, b] = c.map(srgb_to_linear);
+    let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+    [
+        0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+        1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+        0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+    ]
+}
+
+/// The color `t` of the way from `a` to `b`, mixed in `space` with alpha
+/// premultiplied, as color-mix() and gradients do.
+pub fn mix_colors(a: Rgba, b: Rgba, t: f32, space: &str) -> Rgba {
+    let alpha = a[3] + (b[3] - a[3]) * t;
+    if alpha <= 0.0 {
+        return [0.0, 0.0, 0.0, 0.0];
+    }
+    // Coordinates in the space, and which of them is a hue.
+    let to = |c: Rgba| -> [f32; 3] {
+        let rgb = [c[0], c[1], c[2]];
+        match space {
+            "srgb-linear" => rgb.map(srgb_to_linear),
+            "oklab" | "lab" => rgb_to_oklab(rgb),
+            "oklch" | "lch" => {
+                let [l, a, b] = rgb_to_oklab(rgb);
+                [l, a.hypot(b), b.atan2(a).to_degrees().rem_euclid(360.0)]
+            }
+            _ => rgb,
+        }
+    };
+    let hue = matches!(space, "oklch" | "lch");
+    let (mut ca, mut cb) = (to(a), to(b));
+    if hue {
+        // A color without chroma (or alpha) takes the other's hue.
+        if ca[1] < 1e-4 || a[3] <= 0.0 {
+            ca[2] = cb[2];
+        }
+        if cb[1] < 1e-4 || b[3] <= 0.0 {
+            cb[2] = ca[2];
+        }
+        // The shorter way round.
+        let d = cb[2] - ca[2];
+        if d > 180.0 {
+            ca[2] += 360.0;
+        } else if d < -180.0 {
+            cb[2] += 360.0;
+        }
+    }
+    let mut out = [0.0; 3];
+    for i in 0..3 {
+        out[i] = if hue && i == 2 {
+            (ca[2] + (cb[2] - ca[2]) * t).rem_euclid(360.0)
+        } else {
+            (ca[i] * a[3] + (cb[i] * b[3] - ca[i] * a[3]) * t) / alpha
+        };
+    }
+    let rgb = match space {
+        "srgb-linear" => out.map(|v| linear_to_srgb(v).clamp(0.0, 1.0)),
+        "oklab" | "lab" => oklab_to_rgb(out[0], out[1], out[2]),
+        "oklch" | "lch" => {
+            let h = out[2].to_radians();
+            oklab_to_rgb(out[0], out[1] * h.cos(), out[1] * h.sin())
+        }
+        _ => out.map(|v| v.clamp(0.0, 1.0)),
+    };
+    [rgb[0], rgb[1], rgb[2], alpha]
+}
+
+/// color-mix(in space, a p%, b q%).
+fn color_mix(args: &str) -> Option<Rgba> {
+    let parts = split(args, ',');
+    let [space, first, second] = parts.as_slice() else { return None };
+    let space = space.trim().strip_prefix("in")?.split_whitespace().next()?.to_string();
+    let item = |p: &str| -> Option<(Rgba, Option<f32>)> {
+        let words = split(p, ' ');
+        let pct = |w: &str| w.strip_suffix('%').and_then(number).map(|v| v / 100.0);
+        match words.as_slice() {
+            [c] => Some((color(c)?, None)),
+            [c, p] if p.ends_with('%') => Some((color(c)?, Some(pct(p)?))),
+            [p, c] if p.ends_with('%') => Some((color(c)?, Some(pct(p)?))),
+            _ => None,
+        }
+    };
+    let ((a, pa), (b, pb)) = (item(first)?, item(second)?);
+    let (pa, pb) = match (pa, pb) {
+        (None, None) => (0.5, 0.5),
+        (Some(x), None) => (x, 1.0 - x),
+        (None, Some(y)) => (1.0 - y, y),
+        (Some(x), Some(y)) => (x, y),
+    };
+    let sum = pa + pb;
+    if sum <= 0.0 {
+        return None;
+    }
+    let mut c = mix_colors(a, b, pb / sum, &space);
+    c[3] *= sum.min(1.0);
+    Some(c)
+}
+
 fn oklab_to_rgb(l: f32, a: f32, b: f32) -> [f32; 3] {
     let l_ = l + 0.396_337_78 * a + 0.215_803_76 * b;
     let m_ = l - 0.105_561_346 * a - 0.063_854_17 * b;
@@ -187,6 +618,9 @@ pub fn color(s: &str) -> Option<Rgba> {
         };
     }
     if let Some((name, args)) = function(&lower) {
+        if name == "color-mix" {
+            return color_mix(args);
+        }
         let a = color_args(args);
         let alpha = |i: usize| a.get(i).map_or(Some(1.0), |v| channel(v, 1.0));
         return match name {
@@ -303,9 +737,23 @@ pub enum RadialSize {
 
 #[derive(Clone, Debug)]
 pub enum Image {
-    Linear { direction: Direction, stops: Vec<Stop> },
-    Radial { circle: bool, size: RadialSize, at: (Length, Length), stops: Vec<Stop> },
+    /// `space`: the color space stops are mixed in (`in oklab`), if given.
+    Linear { direction: Direction, stops: Vec<Stop>, space: Option<String> },
+    Radial { circle: bool, size: RadialSize, at: (Length, Length), stops: Vec<Stop>, space: Option<String> },
     Url(String),
+}
+
+/// A gradient's first part without its `in <space> [hue]`, and the space.
+fn interpolation(first: &str) -> (String, Option<String>) {
+    let words = split(first, ' ');
+    match words.iter().position(|w| *w == "in") {
+        Some(i) => {
+            let space = words.get(i + 1).map(|s| s.to_string());
+            let rest: Vec<&str> = words[..i].iter().chain(words[(i + 2).min(words.len())..].iter().filter(|w| !matches!(**w, "shorter" | "longer" | "increasing" | "decreasing" | "hue"))).copied().collect();
+            (rest.join(" "), space)
+        }
+        None => (first.to_string(), None),
+    }
 }
 
 fn stops(parts: &[&str]) -> Option<Vec<Stop>> {
@@ -352,8 +800,14 @@ pub fn image(s: &str) -> Option<Image> {
     let parts = split(args, ',');
     match name {
         "url" => Some(Image::Url(args.trim().trim_matches(|c| c == '"' || c == '\'').to_string())),
-        "linear-gradient" => {
-            let first = *parts.first()?;
+        "linear-gradient" | "-webkit-linear-gradient" => {
+            let (first_text, space) = interpolation(parts.first()?);
+            let mut parts = parts.clone();
+            if first_text.is_empty() {
+                parts.remove(0);
+                parts.insert(0, "to bottom");
+            }
+            let first = if first_text.is_empty() { "to bottom" } else { first_text.as_str() };
             let (direction, rest) = if let Some(a) = angle(first) {
                 (Direction::Angle(a), &parts[1..])
             } else if let Some(to) = first.strip_prefix("to ") {
@@ -371,10 +825,16 @@ pub fn image(s: &str) -> Option<Image> {
             } else {
                 (Direction::Angle(std::f64::consts::PI), &parts[..])
             };
-            Some(Image::Linear { direction, stops: stops(rest)? })
+            Some(Image::Linear { direction, stops: stops(rest)?, space })
         }
-        "radial-gradient" => {
-            let first = *parts.first()?;
+        "radial-gradient" | "-webkit-radial-gradient" => {
+            let (first_text, space) = interpolation(parts.first()?);
+            let mut parts = parts.clone();
+            if first_text.is_empty() {
+                parts.remove(0);
+                parts.insert(0, "ellipse");
+            }
+            let first = if first_text.is_empty() { "ellipse" } else { first_text.as_str() };
             // The first part is a shape/size/position if it isn't a color stop.
             let is_stop = color(split(first, ' ').first()?).is_some();
             let (mut circle, mut size, mut at) = (false, RadialSize::FarthestCorner, (Length::Percent(50.0), Length::Percent(50.0)));
@@ -404,7 +864,7 @@ pub fn image(s: &str) -> Option<Image> {
                 }
                 &parts[1..]
             };
-            Some(Image::Radial { circle, size, at, stops: stops(rest)? })
+            Some(Image::Radial { circle, size, at, stops: stops(rest)?, space })
         }
         _ => None,
     }
@@ -445,7 +905,7 @@ pub fn shadows(s: &str) -> Vec<Shadow> {
             if lengths.len() < 2 {
                 return None;
             }
-            let at = |i: usize| lengths.get(i).copied().unwrap_or(Length::Px(0.0));
+            let at = |i: usize| lengths.get(i).cloned().unwrap_or(Length::Px(0.0));
             Some(Shadow { x: at(0), y: at(1), blur: at(2), spread: at(3), color: c, inset })
         })
         .collect()
@@ -509,12 +969,12 @@ pub fn transforms(s: &str) -> Option<Vec<Transform>> {
 pub fn matrix(list: &[Transform], u: &Units, w: f32, h: f32) -> Affine {
     let mut m = Affine::IDENTITY;
     for t in list {
-        m *= match *t {
+        m *= match t {
             Transform::Translate(x, y) => Affine::translate((x.px(u, w).unwrap_or(0.0) as f64, y.px(u, h).unwrap_or(0.0) as f64)),
-            Transform::Scale(x, y) => Affine::scale_non_uniform(x, y),
-            Transform::Rotate(a) => Affine::rotate(a),
+            Transform::Scale(x, y) => Affine::scale_non_uniform(*x, *y),
+            Transform::Rotate(a) => Affine::rotate(*a),
             Transform::Skew(x, y) => Affine::skew(x.tan(), y.tan()),
-            Transform::Matrix(v) => Affine::new(v),
+            Transform::Matrix(v) => Affine::new(*v),
         };
     }
     m
@@ -567,6 +1027,31 @@ mod tests {
     }
 
     #[test]
+    fn math() {
+        let u = Units { font_size: 20.0, root_font_size: 16.0, viewport: (1000.0, 500.0) };
+        let l = length("calc(100% - 2rem)").unwrap();
+        assert_eq!(l.px(&u, 200.0), Some(168.0));
+        assert_eq!(l.split(&u), Some((-32.0, 100.0)));
+        assert_eq!(length("calc(infinity * 1px)").unwrap().px(&u, 0.0), Some(1e7));
+        assert_eq!(length("clamp(1rem, 5vw, 40px)").unwrap().px(&u, 0.0), Some(40.0));
+        assert_eq!(length("max(10px, 2em)").unwrap().px(&u, 0.0), Some(40.0));
+        assert_eq!(number("calc(1.25 / 0.875)").map(|v| (v * 1000.0).round()), Some(1429.0));
+        assert_eq!(angle("calc(45deg * 2)").map(|a| a.to_degrees().round()), Some(90.0));
+    }
+
+    #[test]
+    fn mixing() {
+        let c = color("color-mix(in oklab, #ff0000 50%, transparent)").unwrap();
+        assert!((c[0] - 1.0).abs() < 0.01 && c[1] < 0.01 && (c[3] - 0.5).abs() < 1e-3, "{c:?}");
+        let c = color("color-mix(in srgb, white, black)").unwrap();
+        assert!((c[0] - 0.5).abs() < 1e-3);
+        let Some(Image::Linear { space, .. }) = image("linear-gradient(to right in oklab, red, blue)") else { panic!() };
+        assert_eq!(space.as_deref(), Some("oklab"));
+        let Some(Image::Linear { direction: Direction::To(x, y), space, .. }) = image("linear-gradient(in oklch, red, blue)") else { panic!() };
+        assert_eq!((x, y, space.as_deref()), (0.0, 1.0, Some("oklch")));
+    }
+
+    #[test]
     fn values() {
         assert_eq!(length("12px"), Some(Length::Px(12.0)));
         assert_eq!(length("1.5em"), Some(Length::Em(1.5)));
@@ -574,7 +1059,7 @@ mod tests {
         let s = shadows("0 12px 30px #000a, inset 1px 1px red");
         assert_eq!(s.len(), 2);
         assert!(s[1].inset);
-        let Some(Image::Linear { direction: Direction::To(x, y), stops }) = image("linear-gradient(to bottom right, #0b1023, #140a2a)") else { panic!() };
+        let Some(Image::Linear { direction: Direction::To(x, y), stops, .. }) = image("linear-gradient(to bottom right, #0b1023, #140a2a)") else { panic!() };
         assert_eq!((x, y, stops.len()), (1.0, 1.0, 2));
         let t = transforms("translate(-50%, 10px) scale(1.2) rotate(90deg)").unwrap();
         assert_eq!(t.len(), 3);

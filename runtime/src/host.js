@@ -147,6 +147,8 @@ function serializeNode(node, out) {
     if (type === "function" || (key.length > 2 && key[0] === "o" && key[1] === "n" && key[2] >= "A" && key[2] <= "Z")) continue;
     (attributes ??= {})[key] = v;
   }
+  const html = props.dangerouslySetInnerHTML?.__html;
+  if (typeof html === "string") (attributes ??= {}).dangerouslySetInnerHTML = html;
   if (attributes) element.a = attributes;
   const children = [];
   for (const child of node.children) serializeNode(child, children);

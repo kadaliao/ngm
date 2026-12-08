@@ -334,7 +334,7 @@ fn fit(el: &Element, w: f64, h: f64) -> Affine {
 
 /// An `<svg>` element drawn into its content box `b`; `color` is what
 /// currentColor means.
-pub fn lower(el: &Element, b: Rect, color: Rgba) -> Result<Vec<Node>, String> {
+pub fn lower(el: &Element, b: Rect, color: Rgba, style: &HashMap<String, String>) -> Result<Vec<Node>, String> {
     let mut gradients = HashMap::new();
     collect_gradients(&el.c, &mut gradients);
     let l = Lower { gradients };
@@ -353,6 +353,13 @@ pub fn lower(el: &Element, b: Rect, color: Rgba) -> Result<Vec<Node>, String> {
     };
     // The svg's own painting attributes apply to its children.
     let mut root = el.clone();
+    // Style sheets' painting properties (`fill-current`, `stroke-2`) beat
+    // the attributes.
+    for key in ["fill", "stroke", "strokeWidth", "strokeLinecap", "strokeLinejoin", "strokeDasharray", "strokeDashoffset", "fillOpacity", "strokeOpacity", "fillRule"] {
+        if let Some(v) = style.get(key) {
+            root.s.insert(key.to_string(), Value::String(v.clone()));
+        }
+    }
     root.t = "g".into();
     root.a.remove("transform");
     root.a.remove("opacity");
@@ -375,7 +382,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(natural_size(&el), (24.0, 24.0));
-        let nodes = lower(&el, Rect::new(0.0, 0.0, 48.0, 48.0), [1.0, 0.0, 0.0, 1.0]).unwrap();
+        let nodes = lower(&el, Rect::new(0.0, 0.0, 48.0, 48.0), [1.0, 0.0, 0.0, 1.0], &HashMap::new()).unwrap();
         let Node::Group(g) = &nodes[0] else { panic!() };
         assert_eq!(g.matrix.unwrap()[0], 2.0);
         assert_eq!(g.children.len(), 2);

@@ -13,6 +13,7 @@ import { jsx, jsxs } from "react/jsx-runtime";
 import { createRoot, serialize } from "./host.js";
 import { flat } from "./draw.js";
 import { TimelineContext, setInputProps } from "./video.js";
+import * as video from "./video.js";
 
 export { React, jsx, jsxs, Fragment };
 export * from "./video.js";
@@ -117,4 +118,44 @@ globalThis.__ngm_frame = (i) => {
   const stage = { position: "relative", width: c.width, height: c.height, overflow: "hidden" };
   root.render(h(TimelineContext.Provider, { value: timeline }, h("div", { style: stage }, h(c.component, c.props))));
   return '{"dom":' + serialize(root.container) + "}";
+};
+
+// ---------------------------------------------------------------- builtins
+
+// What react-dom gives code that only needs its helpers: portals render
+// in place (there is one page), updates are already synchronous.
+export const reactDom = {
+  createPortal: (children) => children,
+  flushSync: (f) => f?.(),
+  unstable_batchedUpdates: (f, a) => f(a),
+  findDOMNode: () => null,
+  preload() {},
+  preconnect() {},
+  prefetchDNS() {},
+  preinit() {},
+  version: React.version,
+};
+
+// The builtin modules, for CommonJS packages that require() them.
+const api = () => {
+  const out = {};
+  for (const [k, v] of Object.entries(video)) if (k !== "TimelineContext" && k !== "setInputProps") out[k] = v;
+  return Object.assign(out, { Composition, Still, Folder, composition, registerRoot });
+};
+globalThis.__ngm_builtin = (name) => {
+  switch (name) {
+    case "react":
+      return React;
+    case "react/jsx-runtime":
+    case "react/jsx-dev-runtime":
+    case "ngm/jsx-runtime":
+      return { jsx, jsxs, jsxDEV: jsx, Fragment };
+    case "react-dom":
+    case "react-dom/client":
+      return reactDom;
+    case "ngm":
+      return api();
+    default:
+      throw new Error(`no builtin ${name}`);
+  }
 };

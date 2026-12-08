@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Render frames of a composition in bench/remotion with ngm and with
-Remotion, and report how far apart they are.
+"""Render frames of a composition in a Remotion project (bench/remotion
+unless --project says otherwise) with ngm and with Remotion, and report how
+far apart they are.
 
     python3 bench/compare.py Features --frames 0 60
     python3 bench/compare.py Cards --frames 120
+    python3 bench/compare.py Showcase --project bench/tailwind --frames 30 90
 
 For each frame: the mean of the largest channel difference per pixel (out
 of 255) and the share of pixels more than 16 apart. Text is anti-aliased
@@ -12,7 +14,7 @@ frames always differ; what this catches is layout and styling that don't
 match. The frames and a side-by-side image (Remotion on top) go to
 out/compare/<composition>/.
 
-Needs ffmpeg, a release build of ngm, and `npm install` in bench/remotion.
+Needs ffmpeg, a release build of ngm, and `npm install` in the project.
 """
 
 import argparse
@@ -22,7 +24,6 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PROJECT = ROOT / "bench" / "remotion"
 NGM = ROOT / "target" / "release" / "ngm"
 
 
@@ -62,10 +63,12 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("composition")
     p.add_argument("--frames", type=int, nargs="+", default=[0])
+    p.add_argument("--project", type=Path, default=ROOT / "bench" / "remotion")
     args = p.parse_args()
+    project = args.project.resolve()
     out = ROOT / "out" / "compare" / args.composition
     out.mkdir(parents=True, exist_ok=True)
-    entry = PROJECT / "src" / "index.ts"
+    entry = project / "src" / "index.ts"
     env = dict(os.environ)
     for frame in args.frames:
         ours = out / f"ngm-{frame}.png"
@@ -73,7 +76,7 @@ def main() -> None:
         subprocess.run([str(NGM), "still", str(entry), args.composition, "--frame", str(frame), "-o", str(ours)], check=True, capture_output=True)
         subprocess.run(
             ["npx", "remotion", "still", "src/index.ts", args.composition, str(theirs), f"--frame={frame}", "--gl=angle"],
-            check=True, capture_output=True, cwd=PROJECT, env=env,
+            check=True, capture_output=True, cwd=project, env=env,
         )
         mean, over = compare(ours, theirs, out / f"pair-{frame}.png")
         print(f"{args.composition} frame {frame}: mean difference {mean:.2f}/255, {over:.2f}% of pixels over 16")

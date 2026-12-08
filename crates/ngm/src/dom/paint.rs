@@ -14,28 +14,82 @@ use crate::render::fold::compose;
 
 // ---------------------------------------------------------------- layout
 
-fn lpa(v: Option<&str>, u: &Units, missing: LengthPercentageAuto) -> LengthPercentageAuto {
-    match v.and_then(css::length) {
+/// calc() values for layout: Taffy resolves them through a handle that
+/// points at one of these (see the patch in vendor/taffy).
+#[repr(C)]
+struct CalcBox {
+    resolve: fn(*const (), f32) -> f32,
+    length: Length,
+    units: Units,
+}
+
+fn resolve_calc(ptr: *const (), basis: f32) -> f32 {
+    // SAFETY: the handles Taffy is given point at boxes in `Calcs`, which
+    // the layout doesn't outlive.
+    let b = unsafe { &*(ptr as *const CalcBox) };
+    b.length.px(&b.units, basis).unwrap_or(0.0)
+}
+
+/// The calc() values of a frame's layout.
+#[derive(Default)]
+pub struct Calcs(std::cell::RefCell<Vec<Box<CalcBox>>>);
+
+impl Calcs {
+    fn handle(&self, length: Length, units: &Units) -> taffy::style::CalcHandle {
+        let b = Box::new(CalcBox { resolve: resolve_calc, length, units: *units });
+        let ptr = &*b as *const CalcBox as *const ();
+        self.0.borrow_mut().push(b);
+        taffy::style::CalcHandle::from_ptr(ptr)
+    }
+}
+
+/// A length as layout takes it: pixels, a percentage, or calc() that needs
+/// the percentage basis.
+enum Laid {
+    Auto,
+    Px(f32),
+    Percent(f32),
+    Calc(taffy::style::CalcHandle),
+}
+
+fn laid(v: Option<&str>, u: &Units, calcs: &Calcs) -> Option<Laid> {
+    Some(match v.and_then(css::length)? {
+        Length::Auto => Laid::Auto,
+        Length::Percent(p) => Laid::Percent(p / 100.0),
+        l @ Length::Calc(_) => match l.split(u) {
+            Some((px, pct)) if pct == 0.0 => Laid::Px(px),
+            Some((px, pct)) if px == 0.0 && l.px(u, 200.0).is_some_and(|v| (v - pct * 2.0).abs() < 1e-3) => Laid::Percent(pct / 100.0),
+            _ => Laid::Calc(calcs.handle(l, u)),
+        },
+        l => Laid::Px(l.px(u, 0.0).unwrap_or(0.0)),
+    })
+}
+
+fn lpa(v: Option<&str>, u: &Units, calcs: &Calcs, missing: LengthPercentageAuto) -> LengthPercentageAuto {
+    match laid(v, u, calcs) {
         None => missing,
-        Some(Length::Auto) => LengthPercentageAuto::auto(),
-        Some(Length::Percent(p)) => LengthPercentageAuto::percent(p / 100.0),
-        Some(l) => LengthPercentageAuto::length(l.px(u, 0.0).unwrap_or(0.0)),
+        Some(Laid::Auto) => LengthPercentageAuto::auto(),
+        Some(Laid::Percent(p)) => LengthPercentageAuto::percent(p),
+        Some(Laid::Px(px)) => LengthPercentageAuto::length(px),
+        Some(Laid::Calc(h)) => LengthPercentageAuto::calc(h),
     }
 }
 
-fn dim(v: Option<&str>, u: &Units) -> Dimension {
-    match v.and_then(css::length) {
-        None | Some(Length::Auto) => Dimension::auto(),
-        Some(Length::Percent(p)) => Dimension::percent(p / 100.0),
-        Some(l) => Dimension::length(l.px(u, 0.0).unwrap_or(0.0)),
+fn dim(v: Option<&str>, u: &Units, calcs: &Calcs) -> Dimension {
+    match laid(v, u, calcs) {
+        None | Some(Laid::Auto) => Dimension::auto(),
+        Some(Laid::Percent(p)) => Dimension::percent(p),
+        Some(Laid::Px(px)) => Dimension::length(px),
+        Some(Laid::Calc(h)) => Dimension::calc(h),
     }
 }
 
-fn lp(v: Option<&str>, u: &Units) -> LengthPercentage {
-    match v.and_then(css::length) {
-        None | Some(Length::Auto) => LengthPercentage::length(0.0),
-        Some(Length::Percent(p)) => LengthPercentage::percent(p / 100.0),
-        Some(l) => LengthPercentage::length(l.px(u, 0.0).unwrap_or(0.0)),
+fn lp(v: Option<&str>, u: &Units, calcs: &Calcs) -> LengthPercentage {
+    match laid(v, u, calcs) {
+        None | Some(Laid::Auto) => LengthPercentage::length(0.0),
+        Some(Laid::Percent(p)) => LengthPercentage::percent(p),
+        Some(Laid::Px(px)) => LengthPercentage::length(px),
+        Some(Laid::Calc(h)) => LengthPercentage::calc(h),
     }
 }
 
@@ -60,7 +114,7 @@ fn rect4<T>(f: impl Fn(&str) -> T) -> taffy::Rect<T> {
 }
 
 /// CSS's layout properties as Taffy's.
-pub fn layout_style(c: &Computed, u: &Units) -> Style {
+pub fn layout_style(c: &Computed, u: &Units, calcs: &Calcs) -> Style {
     let mut s = Style {
         display: match c.display {
             Show::Flex => taffy::Display::Flex,
@@ -79,22 +133,22 @@ pub fn layout_style(c: &Computed, u: &Units) -> Style {
         _ => s.position = taffy::Position::Relative,
     }
     if matches!(get("position"), Some("absolute" | "fixed" | "relative" | "sticky")) {
-        s.inset = rect4(|side| lpa(get(&side.to_lowercase()), u, LengthPercentageAuto::auto()));
+        s.inset = rect4(|side| lpa(get(&side.to_lowercase()), u, calcs, LengthPercentageAuto::auto()));
     }
-    s.size = Size { width: dim(get("width"), u), height: dim(get("height"), u) };
-    let minmax = |k: &str| lpa(get(k).filter(|v| *v != "none"), u, LengthPercentageAuto::auto());
+    s.size = Size { width: dim(get("width"), u, calcs), height: dim(get("height"), u, calcs) };
+    let minmax = |k: &str| lpa(get(k).filter(|v| *v != "none"), u, calcs, LengthPercentageAuto::auto());
     s.min_size = Size { width: minmax("minWidth"), height: minmax("minHeight") };
     s.max_size = Size { width: minmax("maxWidth"), height: minmax("maxHeight") };
     s.aspect_ratio = get("aspectRatio").and_then(|v| {
-        let parts: Vec<f32> = v.split('/').filter_map(|p| p.trim().parse().ok()).collect();
+        let parts: Vec<f32> = v.split('/').filter_map(css::number).collect();
         match parts.as_slice() {
             [r] => Some(*r),
             [a, b] if *b != 0.0 => Some(a / b),
             _ => None,
         }
     });
-    s.margin = rect4(|side| lpa(get(&format!("margin{side}")), u, LengthPercentageAuto::length(0.0)));
-    s.padding = rect4(|side| lp(get(&format!("padding{side}")), u));
+    s.margin = rect4(|side| lpa(get(&format!("margin{side}")), u, calcs, LengthPercentageAuto::length(0.0)));
+    s.padding = rect4(|side| lp(get(&format!("padding{side}")), u, calcs));
     s.border = rect4(|side| LengthPercentage::length(border_width(c, side, u)));
     let overflow = |v: Option<&str>| match v {
         Some("hidden") => Overflow::Hidden,
@@ -111,14 +165,14 @@ pub fn layout_style(c: &Computed, u: &Units) -> Style {
     if let Some(v) = get("flexWrap").and_then(|v| v.parse().ok()) {
         s.flex_wrap = v;
     }
-    if let Some(v) = get("flexGrow").and_then(|v| v.parse().ok()) {
+    if let Some(v) = get("flexGrow").and_then(css::number) {
         s.flex_grow = v;
     }
-    if let Some(v) = get("flexShrink").and_then(|v| v.parse().ok()) {
+    if let Some(v) = get("flexShrink").and_then(css::number) {
         s.flex_shrink = v;
     }
     if let Some(v) = get("flexBasis") {
-        s.flex_basis = if v == "content" { Dimension::auto() } else { dim(Some(v), u) };
+        s.flex_basis = if v == "content" { Dimension::auto() } else { dim(Some(v), u, calcs) };
     }
     if let Some(v) = get("alignItems").and_then(|v| v.parse().ok()) {
         s.align_items = v;
@@ -134,16 +188,19 @@ pub fn layout_style(c: &Computed, u: &Units) -> Style {
     if let Some(v) = get("justifyContent").and_then(|v| v.parse().ok()) {
         s.justify_content = v;
     }
-    let gap = |k: &str| lp(get(k).filter(|v| *v != "normal"), u);
+    let gap = |k: &str| lp(get(k).filter(|v| *v != "normal"), u, calcs);
     s.gap = Size { width: gap("columnGap"), height: gap("rowGap") };
     // Grid.
     let template = |v: Option<&str>| -> Vec<GridTemplateComponent<String>> {
         let Some(v) = v.filter(|v| *v != "none") else { return Vec::new() };
-        css::split(v, ' ').into_iter().filter_map(|t| t.parse().ok()).collect()
+        let v = grid_lengths(v, u);
+        css::split(&v, ' ').into_iter().filter(|t| !t.starts_with('[')).filter_map(|t| t.parse().ok()).collect()
     };
     s.grid_template_columns = template(get("gridTemplateColumns"));
     s.grid_template_rows = template(get("gridTemplateRows"));
-    let auto_tracks = |v: Option<&str>| -> Vec<TrackSizingFunction> { v.map(|v| css::split(v, ' ').into_iter().filter_map(|t| t.parse().ok()).collect()).unwrap_or_default() };
+    let auto_tracks = |v: Option<&str>| -> Vec<TrackSizingFunction> {
+        v.map(|v| css::split(&grid_lengths(v, u), ' ').into_iter().filter_map(|t| t.parse().ok()).collect()).unwrap_or_default()
+    };
     s.grid_auto_columns = auto_tracks(get("gridAutoColumns"));
     s.grid_auto_rows = auto_tracks(get("gridAutoRows"));
     if let Some(v) = get("gridAutoFlow").and_then(|v| v.parse::<GridAutoFlow>().ok()) {
@@ -164,7 +221,7 @@ pub fn stacking(items: &[Item], list: &[usize]) -> Vec<usize> {
     let mut out = list.to_vec();
     out.sort_by_key(|&i| {
         let item = &items[i];
-        if matches!(item.kind, Kind::Text(_)) {
+        if matches!(item.kind, Kind::Text(..)) {
             return (1, 0);
         }
         let s = &item.style;
@@ -284,8 +341,8 @@ fn offsets(stops: &[css::Stop], len: f64, u: &Units) -> Vec<f64> {
     let mut at: Vec<Option<f64>> = stops
         .iter()
         .map(|s| {
-            s.at.map(|l| match l {
-                Length::Percent(p) => p as f64 / 100.0,
+            s.at.as_ref().map(|l| match l {
+                Length::Percent(p) => *p as f64 / 100.0,
                 l => l.px(u, len as f32).unwrap_or(0.0) as f64 / len.max(1e-6),
             })
         })
@@ -321,6 +378,88 @@ fn offsets(stops: &[css::Stop], len: f64, u: &Units) -> Vec<f64> {
     at.into_iter().map(|v| v.unwrap()).collect()
 }
 
+/// Gradient stops as the painter takes them. Browsers mix stops with alpha
+/// premultiplied, and in the space a gradient names (`in oklab`); the
+/// painter mixes plain sRGB, so segments that differ get stops between.
+fn mixed(stops: Vec<(f64, css::Rgba)>, space: Option<&str>) -> Vec<(f64, String)> {
+    let space = space.unwrap_or("srgb");
+    let mut out = Vec::with_capacity(stops.len());
+    for (i, &(t, c)) in stops.iter().enumerate() {
+        if i > 0 {
+            let (t0, c0) = stops[i - 1];
+            let plain = space == "srgb" && (c0[3] - c[3]).abs() < 1e-3;
+            if !plain && t > t0 && c0 != c {
+                const STEPS: usize = 12;
+                for k in 1..STEPS {
+                    let f = k as f32 / STEPS as f32;
+                    out.push((t0 + (t - t0) * f as f64, hex(css::mix_colors(c0, c, f, space))));
+                }
+            }
+        }
+        out.push((t, hex(c)));
+    }
+    out
+}
+
+/// Lengths in a grid template as Taffy reads them: pixels, and `0px`
+/// rather than a bare zero.
+fn grid_lengths(v: &str, u: &Units) -> String {
+    let mut out = String::with_capacity(v.len());
+    let b = v.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i] as char;
+        let starts_number = (c.is_ascii_digit() || c == '.') && (i == 0 || !(b[i - 1] as char).is_ascii_alphanumeric() && b[i - 1] != b'-');
+        if v[i..].starts_with("calc(") {
+            let mut depth = 0;
+            let mut end = v.len();
+            for (k, ch) in v[i..].char_indices() {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = i + k + 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            match css::length(&v[i..end]).and_then(|l| l.px(u, 0.0)) {
+                Some(px) => out.push_str(&format!("{px}px")),
+                None => out.push_str(&v[i..end]),
+            }
+            i = end;
+            continue;
+        }
+        if starts_number {
+            let start = i;
+            while i < b.len() && ((b[i] as char).is_ascii_digit() || b[i] == b'.') {
+                i += 1;
+            }
+            let num_end = i;
+            while i < b.len() && ((b[i] as char).is_ascii_alphabetic() || b[i] == b'%') {
+                i += 1;
+            }
+            let unit = &v[num_end..i];
+            let text = &v[start..i];
+            match unit {
+                "" if v[start..num_end].parse::<f64>() == Ok(0.0) => out.push_str("0px"),
+                "" | "px" | "%" | "fr" => out.push_str(text),
+                _ => match css::length(text).and_then(|l| l.px(u, 0.0)) {
+                    Some(px) => out.push_str(&format!("{px}px")),
+                    None => out.push_str(text),
+                },
+            }
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
 /// One background image over `area` (where it is positioned), painted on
 /// the shape `paint` with corners `r`.
 #[allow(clippy::too_many_arguments)]
@@ -337,7 +476,7 @@ fn background_image(
     repeat: &str,
 ) -> Result<(), String> {
     match image {
-        Image::Linear { direction, stops } => {
+        Image::Linear { direction, stops, space } => {
             let (w, h) = (area.width(), area.height());
             let (dx, dy) = match *direction {
                 Direction::Angle(a) => (a.sin(), -a.cos()),
@@ -359,10 +498,10 @@ fn background_image(
                 p1 = a + (b - a) * hi;
                 at = at.iter().map(|t| (t - lo) / (hi - lo)).collect();
             }
-            let stops = stops.iter().zip(at).map(|(s, t)| (t, hex(s.color))).collect();
+            let stops = mixed(stops.iter().zip(at).map(|(s, t)| (t, s.color)).collect(), space.as_deref());
             out.push(shape(paint, r, Paint::Linear { linear: [p0.x, p0.y, p1.x, p1.y], stops }));
         }
-        Image::Radial { circle, size: rs, at: (ax, ay), stops } => {
+        Image::Radial { circle, size: rs, at: (ax, ay), stops, space } => {
             let (w, h) = (area.width(), area.height());
             let cx = area.x0 + ax.px(u, w as f32).unwrap_or(0.0) as f64;
             let cy = area.y0 + ay.px(u, h as f32).unwrap_or(0.0) as f64;
@@ -399,7 +538,7 @@ fn background_image(
                 at = at.iter().map(|t| t / hi).collect();
             }
             let (rx, ry) = (rx * hi, ry * hi);
-            let stops: Vec<(f64, String)> = stops.iter().zip(at).map(|(s, t)| (t.max(0.0), hex(s.color))).collect();
+            let stops = mixed(stops.iter().zip(at).map(|(s, t)| (t.max(0.0), s.color)).collect(), space.as_deref());
             if (rx - ry).abs() < 1e-6 {
                 out.push(shape(paint, r, Paint::Radial { radial: [cx, cy, rx], stops }));
             } else {
@@ -565,8 +704,8 @@ fn filters(c: &Computed, u: &Units) -> Vec<Effect> {
             }
             "drop-shadow" => {
                 if let Some(s) = css::shadows(args).into_iter().next() {
-                    let px = |l: Length| l.px(u, 0.0).unwrap_or(0.0) as f64;
-                    out.push(Effect::Shadow { x: px(s.x), y: px(s.y), blur: px(s.blur), color: hex(s.color.unwrap_or(c.color)), only: false });
+                    let px = |l: &Length| l.px(u, 0.0).unwrap_or(0.0) as f64;
+                    out.push(Effect::Shadow { x: px(&s.x), y: px(&s.y), blur: px(&s.blur), color: hex(s.color.unwrap_or(c.color)), only: false });
                 }
             }
             "opacity" => {
@@ -632,6 +771,8 @@ pub struct Lowering<'a, 'd> {
     pub assets: &'a Assets,
     pub taffy: &'a TaffyTree<Measure>,
     pub viewport: (f32, f32),
+    pub text: &'a mut crate::text::Text,
+    pub decos: &'a [std::rc::Rc<Computed>],
 }
 
 impl Lowering<'_, '_> {
@@ -639,8 +780,12 @@ impl Lowering<'_, '_> {
         let item = &self.items[i];
         let l = *self.taffy.layout(item.node).map_err(|e| e.to_string())?;
         let (x, y, w, h) = (l.location.x as f64, l.location.y as f64, l.size.width as f64, l.size.height as f64);
-        if let Kind::Text(node) = &item.kind {
-            self.text_nodes(item, node, KRect::new(x, y, x + w, y + h), out, true);
+        if let Kind::Text(node, decos) = &item.kind {
+            let b = KRect::new(x, y, x + w, y + h);
+            if !decos.is_empty() && item.style.visible {
+                self.inline_boxes(item, node, decos, b, out)?;
+            }
+            self.text_nodes(item, node, b, out, true);
             return Ok(());
         }
         let s = item.style.clone();
@@ -713,7 +858,7 @@ impl Lowering<'_, '_> {
             }
             Kind::Svg(el) => {
                 if s.visible {
-                    content.extend(svg::lower(el, content_box, s.color)?);
+                    content.extend(svg::lower(el, content_box, s.color, &s.decls)?);
                 }
             }
             _ => {}
@@ -747,7 +892,7 @@ impl Lowering<'_, '_> {
         let item = &self.items[i];
         let l = *self.taffy.layout(item.node).map_err(|e| e.to_string())?;
         let (x, y, w, h) = (l.location.x as f64, l.location.y as f64, l.size.width as f64, l.size.height as f64);
-        if let Kind::Text(node) = &item.kind {
+        if let Kind::Text(node, _) = &item.kind {
             let mut solid = node.clone();
             for s in &mut solid.spans {
                 s.color = Some("#000000ff".into());
@@ -766,6 +911,117 @@ impl Lowering<'_, '_> {
             out.push(Node::Group(g));
         }
         Ok(())
+    }
+
+    /// The backgrounds and borders of inline elements in a run of text,
+    /// drawn around the lines of text each holds.
+    fn inline_boxes(&mut self, item: &Item, node: &TextNode, decos: &[(usize, Vec<usize>)], b: KRect, out: &mut Vec<Node>) -> Result<(), String> {
+        let placed = self.placed(item, node, b);
+        let fragments = self.text.fragments(&placed);
+        for (d, spans) in decos {
+            let s = self.decos[*d].clone();
+            let u = s.units(self.viewport);
+            let px = |k: &str| s.get(k).and_then(css::length).and_then(|l| l.px(&u, 0.0)).unwrap_or(0.0) as f64;
+            let bw = |side: &str| if matches!(s.get(&format!("border{side}Style")), None | Some("none" | "hidden")) { 0.0 } else { px(&format!("border{side}Width")) };
+            // One box per line, the element's fragments on it joined.
+            let mut lines: Vec<KRect> = Vec::new();
+            for (span, r) in fragments.iter().filter(|(sp, _)| spans.contains(sp)) {
+                let _ = span;
+                match lines.iter_mut().find(|l| (l.y0 - r.y0).abs() < 0.5 || (l.y1 - r.y1).abs() < 0.5) {
+                    Some(l) => *l = l.union(*r),
+                    None => lines.push(*r),
+                }
+            }
+            if lines.is_empty() {
+                continue;
+            }
+            let n = lines.len();
+            let boxes: Vec<KRect> = lines
+                .iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    // Margins are outside the box; padding and borders reach
+                    // above and below the text without moving the lines.
+                    let x0 = if i == 0 { l.x0 + px("marginLeft") } else { l.x0 };
+                    let x1 = if i == n - 1 { l.x1 - px("marginRight") } else { l.x1 };
+                    KRect::new(x0, l.y0 - px("paddingTop") - bw("Top"), x1, l.y1 + px("paddingBottom") + bw("Bottom"))
+                })
+                .collect();
+            let clip_text = s.get("backgroundClip") == Some("text");
+            let area = boxes.iter().skip(1).fold(boxes[0], |a, r| a.union(*r));
+            let mut back = Vec::new();
+            for bx in &boxes {
+                let local = KRect::new(0.0, 0.0, bx.width(), bx.height());
+                let r = radii(&s, &u, bx.width(), bx.height());
+                let widths = [bw("Top"), bw("Right"), bw("Bottom"), bw("Left")];
+                let pbox = KRect::new(widths[3], widths[0], local.x1 - widths[1], local.y1 - widths[2]);
+                let mut parts = Vec::new();
+                if let Some(c) = s.color_of("backgroundColor").filter(|c| c[3] > 0.0) {
+                    parts.push(shape(local, &r, Paint::Color(hex(c))));
+                }
+                if let Some(list) = s.get("backgroundImage").filter(|v| *v != "none") {
+                    // With the text clipped, one image runs across all lines.
+                    let origin = if clip_text { KRect::new(area.x0 - bx.x0, area.y0 - bx.y0, area.x1 - bx.x0, area.y1 - bx.y0) } else { local };
+                    let assets = self.assets;
+                    let mut picture = |src: &str| -> Result<(String, (u32, u32)), String> {
+                        let path = assets.path(src)?;
+                        let size = assets.size(&path)?;
+                        Ok((path, size))
+                    };
+                    for img in css::split(list, ',').iter().rev() {
+                        if let Some(image) = css::image(img) {
+                            let size = s.get("backgroundSize").unwrap_or("auto").to_string();
+                            let position = s.get("backgroundPosition").unwrap_or("0% 0%").to_string();
+                            let repeat = s.get("backgroundRepeat").unwrap_or("repeat").to_string();
+                            background_image(&image, origin, local, &r, &u, &mut parts, &mut picture, &size, &position, &repeat)?;
+                        }
+                    }
+                }
+                if !clip_text {
+                    self.border(&s, &u, local, &r, widths, pbox, &inner(&r, widths), &mut parts);
+                }
+                if !parts.is_empty() {
+                    let mut g = group(parts);
+                    g.matrix = Some(Affine::translate((bx.x0, bx.y0)).as_coeffs());
+                    back.push(Node::Group(g));
+                }
+            }
+            if back.is_empty() {
+                continue;
+            }
+            if clip_text {
+                // The background shows through this element's text only.
+                let mut solid = placed.clone();
+                for (i, span) in solid.spans.iter_mut().enumerate() {
+                    span.color = Some(if spans.contains(&i) { "#000000ff" } else { "#00000000" }.into());
+                }
+                let mut g = group(back);
+                g.mask = Some(vec![Node::Text(solid)]);
+                out.push(Node::Group(g));
+            } else {
+                let mut g = group(back);
+                g.opacity = s.opacity as f64;
+                out.push(Node::Group(g));
+            }
+        }
+        Ok(())
+    }
+
+    /// A run of text placed in its box `b`.
+    fn placed(&self, item: &Item, node: &TextNode, b: KRect) -> TextNode {
+        let mut n = node.clone();
+        let wraps = item.style.white_space.wraps();
+        n.max_width = if wraps { Some(b.width() as f32 + 0.02) } else { None };
+        n.x = match n.align.as_deref() {
+            Some("center") => b.x0 + b.width() / 2.0,
+            Some("right") => b.x1,
+            _ => b.x0,
+        };
+        n.y = b.y0;
+        if !wraps && n.align.as_deref() == Some("justify") {
+            n.align = Some("left".into());
+        }
+        n
     }
 
     fn text_nodes(&mut self, item: &Item, node: &TextNode, b: KRect, out: &mut Vec<Node>, shadows: bool) {
@@ -788,23 +1044,23 @@ impl Lowering<'_, '_> {
         if shadows {
             let u = s.units(self.viewport);
             for sh in s.text_shadows.iter().rev() {
-                let px = |l: Length| l.px(&u, 0.0).unwrap_or(0.0) as f64;
+                let px = |l: &Length| l.px(&u, 0.0).unwrap_or(0.0) as f64;
                 let color = sh.color.unwrap_or(s.color);
                 let mut copy = n.clone();
-                if px(sh.blur) <= 0.0 {
+                if px(&sh.blur) <= 0.0 {
                     for span in &mut copy.spans {
                         span.color = Some(hex(color));
                     }
                     let mut g = group(vec![Node::Text(copy)]);
-                    g.x = px(sh.x);
-                    g.y = px(sh.y);
+                    g.x = px(&sh.x);
+                    g.y = px(&sh.y);
                     out.push(Node::Group(g));
                 } else {
                     for span in &mut copy.spans {
                         span.color = Some("#000000ff".into());
                     }
                     let mut g = group(vec![Node::Text(copy)]);
-                    g.effects = vec![Effect::Shadow { x: px(sh.x), y: px(sh.y), blur: px(sh.blur), color: hex(color), only: true }];
+                    g.effects = vec![Effect::Shadow { x: px(&sh.x), y: px(&sh.y), blur: px(&sh.blur), color: hex(color), only: true }];
                     out.push(Node::Group(g));
                 }
             }
@@ -815,8 +1071,8 @@ impl Lowering<'_, '_> {
     fn outer_shadows(&self, s: &Computed, u: &Units, bx: KRect, r: &Radii, out: &mut Vec<Node>) {
         let Some(v) = s.get("boxShadow") else { return };
         for sh in css::shadows(v).iter().rev().filter(|sh| !sh.inset) {
-            let px = |l: Length| l.px(u, 0.0).unwrap_or(0.0) as f64;
-            let (dx, dy, blur, spread) = (px(sh.x), px(sh.y), px(sh.blur), px(sh.spread));
+            let px = |l: &Length| l.px(u, 0.0).unwrap_or(0.0) as f64;
+            let (dx, dy, blur, spread) = (px(&sh.x), px(&sh.y), px(&sh.blur), px(&sh.spread));
             let color = sh.color.unwrap_or(s.color);
             if color[3] <= 0.0 {
                 continue;
@@ -842,8 +1098,8 @@ impl Lowering<'_, '_> {
     fn inset_shadows(&self, s: &Computed, u: &Units, pbox: KRect, r: &Radii, out: &mut Vec<Node>) {
         let Some(v) = s.get("boxShadow") else { return };
         for sh in css::shadows(v).iter().rev().filter(|sh| sh.inset) {
-            let px = |l: Length| l.px(u, 0.0).unwrap_or(0.0) as f64;
-            let (dx, dy, blur, spread) = (px(sh.x), px(sh.y), px(sh.blur), px(sh.spread));
+            let px = |l: &Length| l.px(u, 0.0).unwrap_or(0.0) as f64;
+            let (dx, dy, blur, spread) = (px(&sh.x), px(&sh.y), px(&sh.blur), px(&sh.spread));
             let color = sh.color.unwrap_or(s.color);
             let hole = pbox.inset(-spread);
             let reach = blur * 2.0 + dx.abs().max(dy.abs()) + spread.abs() + 2.0;

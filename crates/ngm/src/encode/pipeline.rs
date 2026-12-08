@@ -22,6 +22,7 @@ use crate::display::Meta;
 use crate::gpu::{Gpu, wrap_plane};
 use crate::render::Painter;
 use crate::render::output::Output;
+use crate::dom::sheet::Styles;
 use crate::dom::{self, Assets};
 use crate::script::{Frame, Instance, Script};
 
@@ -98,6 +99,7 @@ fn interactive() {
 struct Drawer {
     instance: Instance,
     assets: Assets,
+    styles: Styles,
     size: (f32, f32),
     painter: Painter,
     output: Output,
@@ -111,13 +113,14 @@ impl Drawer {
         let painter = Painter::new(gpu, meta)?;
         let output = Output::new(&painter.gpu.device, &painter.frame_view, meta.width, meta.height, meta.finish);
         let assets = Assets::new(script.public.clone());
-        Ok(Drawer { instance, assets, size: (meta.width as f32, meta.height as f32), painter, output, planes: HashMap::new() })
+        let styles = script.styles(&instance.stylesheets, (meta.width as f32, meta.height as f32))?;
+        Ok(Drawer { instance, assets, styles, size: (meta.width as f32, meta.height as f32), painter, output, planes: HashMap::new() })
     }
 
     fn draw(&mut self, frame: u64, fps: u32) -> Result<(), String> {
         let nodes = match self.instance.frame(frame)? {
             Frame::Nodes(nodes) => nodes,
-            Frame::Dom(dom) => dom::lower(&dom, &mut self.painter.text, &self.assets, self.size.0, self.size.1).map_err(|e| format!("frame {frame}: {e}"))?,
+            Frame::Dom(dom) => dom::lower(&dom, &mut self.painter.text, &self.assets, &self.styles, self.size.0, self.size.1).map_err(|e| format!("frame {frame}: {e}"))?,
         };
         self.output.prepare(&self.painter.gpu.queue, frame, fps);
         self.painter.draw(&nodes)

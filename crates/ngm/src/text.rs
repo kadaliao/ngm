@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use parley::{Alignment, AlignmentOptions, FontContext, FontFamily, FontStyle, FontWeight, Layout, LayoutContext, LineHeight, PositionedLayoutItem, StyleProperty};
+use parley::{Alignment, AlignmentOptions, FontContext, FontFamily, FontStyle, FontVariations, FontWeight, InlineBox, VerticalAlign, Layout, LayoutContext, LineHeight, PositionedLayoutItem, StyleProperty};
 use vello::kurbo::{Affine, Rect};
 use vello::peniko::{Color, Fill};
 use vello::{Glyph, Scene};
@@ -24,6 +24,8 @@ struct RunKey {
     font: Option<String>,
     italic: bool,
     spacing: u32,
+    before: u32,
+    after: u32,
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -32,6 +34,8 @@ struct Key {
     max_width: Option<u32>,
     align: u8,
     line_height: Option<u32>,
+    /// The block's font: size, weight, family.
+    strut: (u32, u32, Option<String>),
 }
 
 /// A run with the node's defaults filled in.
@@ -42,7 +46,12 @@ struct Run {
     font: String,
     italic: bool,
     spacing: f32,
+    before: f32,
+    after: f32,
 }
+
+/// The character an inline box stands on in the text.
+const BOX: char = '\u{FFFC}';
 
 fn runs(node: &TextNode) -> Vec<Run> {
     node.runs()
@@ -54,6 +63,8 @@ fn runs(node: &TextNode) -> Vec<Run> {
             font: s.font.or_else(|| node.font.clone()).unwrap_or_else(|| DEFAULT_FONT.to_string()),
             italic: s.italic.unwrap_or(node.italic),
             spacing: s.letter_spacing.unwrap_or(node.letter_spacing),
+            before: s.before,
+            after: s.after,
         })
         .collect()
 }
@@ -87,11 +98,21 @@ impl Text {
         let key = Key {
             runs: runs
                 .iter()
-                .map(|r| RunKey { text: r.text.clone(), size: r.size.to_bits(), weight: r.weight.to_bits(), font: Some(r.font.clone()), italic: r.italic, spacing: r.spacing.to_bits() })
+                .map(|r| RunKey {
+                    text: r.text.clone(),
+                    size: r.size.to_bits(),
+                    weight: r.weight.to_bits(),
+                    font: Some(r.font.clone()),
+                    italic: r.italic,
+                    spacing: r.spacing.to_bits(),
+                    before: r.before.to_bits(),
+                    after: r.after.to_bits(),
+                })
                 .collect(),
             max_width: max_width.map(f32::to_bits),
             align: align_code(node.align.as_deref()),
             line_height: node.line_height.map(f32::to_bits),
+            strut: (node.size.to_bits(), node.weight.to_bits(), node.font.clone()),
         };
         if self.cache.len() >= CACHE_LIMIT && !self.cache.contains_key(&key) {
             self.cache.clear();
@@ -99,19 +120,44 @@ impl Text {
         let (fonts, layouts) = (&mut self.fonts, &mut self.layouts);
         let align = key.align;
         self.cache.entry(key).or_insert_with(|| {
-            let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+            // Room before and after a run is an inline box on a character of
+            // its own.
+            let mut text = String::new();
+            let mut ranges = Vec::with_capacity(runs.len());
+            let mut boxes = Vec::new();
+            for (i, r) in runs.iter().enumerate() {
+                let start = text.len();
+                if r.before > 0.0 {
+                    boxes.push(InlineBox { id: i as u64 * 2, index: text.len(), width: r.before, height: 0.0, baseline: None, vertical_align: VerticalAlign::BASELINE });
+                    text.push(BOX);
+                }
+                text.push_str(&r.text);
+                if r.after > 0.0 {
+                    boxes.push(InlineBox { id: i as u64 * 2 + 1, index: text.len(), width: r.after, height: 0.0, baseline: None, vertical_align: VerticalAlign::BASELINE });
+                    text.push(BOX);
+                }
+                ranges.push(start..text.len());
+            }
             let mut builder = layouts.ranged_builder(fonts, &text, 1.0, true);
             // None is CSS's `normal`: the font's own ascent, descent and gap.
             let line_height = node.line_height.map_or(LineHeight::MetricsRelative(1.0), LineHeight::FontSizeRelative);
             builder.push_default(StyleProperty::LineHeight(line_height));
-            let mut start = 0;
+            // Each line's strut, as CSS has it: the block's own font.
+            builder.push_default(StyleProperty::FontSize(node.size));
+            builder.push_default(StyleProperty::FontWeight(FontWeight::new(node.weight)));
+            builder.push_default(StyleProperty::FontFamily(FontFamily::Source(Cow::Owned(node.font.clone().unwrap_or_else(|| DEFAULT_FONT.to_string())))));
+            for b in boxes {
+                builder.push_inline_box(b);
+            }
             for (i, r) in runs.iter().enumerate() {
-                let range = start..start + r.text.len();
-                start = range.end;
+                let range = ranges[i].clone();
                 builder.push(StyleProperty::Brush(i as u32), range.clone());
                 builder.push(StyleProperty::FontSize(r.size), range.clone());
                 builder.push(StyleProperty::FontWeight(FontWeight::new(r.weight)), range.clone());
                 builder.push(StyleProperty::FontFamily(FontFamily::Source(Cow::Owned(r.font.clone()))), range.clone());
+                // font-optical-sizing: auto, as browsers do: fonts with an
+                // optical size axis (SF Pro, Inter…) get the size drawn.
+                builder.push(StyleProperty::FontVariations(FontVariations::Source(Cow::Owned(format!("\"opsz\" {}", r.size)))), range.clone());
                 if r.spacing != 0.0 {
                     builder.push(StyleProperty::LetterSpacing(r.spacing), range.clone());
                 }
@@ -159,6 +205,51 @@ impl Text {
             return (layout.calculate_content_widths().min, layout.height());
         }
         (layout.width(), layout.height())
+    }
+
+    /// Where each span's text (with the room before and after it) is: one
+    /// rectangle per line it is on, in its parent's units, from the top of
+    /// the font's ascent to the bottom of its descent.
+    pub fn fragments(&mut self, node: &TextNode) -> Vec<(usize, Rect)> {
+        let (x, y, _, _) = self.origin(node);
+        let layout = self.layout(node);
+        let mut out: Vec<(usize, Rect)> = Vec::new();
+        for line in layout.lines() {
+            let m = line.metrics();
+            let mut parts: Vec<(usize, f64, f64)> = Vec::new();
+            let (mut top, mut bottom) = (f64::MAX, f64::MIN);
+            for item in line.items() {
+                match item {
+                    PositionedLayoutItem::GlyphRun(run) => {
+                        let rm = run.run().font_metrics();
+                        let base = run.baseline() as f64;
+                        top = top.min(base - rm.ascent as f64);
+                        bottom = bottom.max(base + rm.descent.abs() as f64);
+                        let x0 = run.offset() as f64;
+                        parts.push((run.style().brush as usize, x0, x0 + run.advance() as f64));
+                    }
+                    PositionedLayoutItem::InlineBox(b) => {
+                        parts.push(((b.id / 2) as usize, b.x as f64, (b.x + b.width) as f64));
+                    }
+                }
+            }
+            if top > bottom {
+                top = m.block_min_coord as f64;
+                bottom = m.block_max_coord as f64;
+            }
+            // A span's pieces on a line make one fragment.
+            let start = out.len();
+            for (span, x0, x1) in parts {
+                match out[start..].iter_mut().find(|(s, _)| *s == span) {
+                    Some((_, r)) => {
+                        r.x0 = r.x0.min(x + x0);
+                        r.x1 = r.x1.max(x + x1);
+                    }
+                    None => out.push((span, Rect::new(x + x0, y + top, x + x1, y + bottom))),
+                }
+            }
+        }
+        out
     }
 
     /// The box the text covers, in its parent's units.

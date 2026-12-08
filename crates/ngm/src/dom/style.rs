@@ -2,12 +2,14 @@
 //! defaults for the tag, then the element's own declarations (shorthands
 //! expanded, `var()` substituted), then inheritance from the parent.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
 use super::css::{self, Length, Rgba, Shadow, Units};
+use super::sheet::Registered;
 
 /// Properties React writes as bare numbers, without "px".
 const UNITLESS: &[&str] = &[
@@ -40,12 +42,13 @@ pub fn declarations(style: &Map<String, Value>) -> Vec<(String, String)> {
         .collect()
 }
 
-/// `var(--name, fallback)` replaced from `vars`, at any depth.
-fn substitute(value: &str, vars: &HashMap<String, String>, depth: u32) -> Option<String> {
+/// `var(--name, fallback)` replaced by what `lookup` gives, at any depth;
+/// None if a variable is missing and has no fallback.
+fn substitute(value: &str, lookup: &dyn Fn(&str) -> Option<String>, depth: u32) -> Option<String> {
     if !value.contains("var(") {
         return Some(value.to_string());
     }
-    if depth > 16 {
+    if depth > 32 {
         return None;
     }
     let start = value.find("var(")?;
@@ -70,12 +73,47 @@ fn substitute(value: &str, vars: &HashMap<String, String>, depth: u32) -> Option
         Some(i) => (inner[..i].trim(), Some(inner[i + 1..].trim())),
         None => (inner.trim(), None),
     };
-    let replacement = match vars.get(name) {
-        Some(v) => v.clone(),
-        None => fallback?.to_string(),
+    let replacement = match lookup(name) {
+        Some(v) => v,
+        None => substitute(fallback?, lookup, depth + 1)?,
     };
     let replaced = format!("{}{}{}", &value[..start], replacement, &value[end + 1..]);
-    substitute(&replaced, vars, depth + 1)
+    substitute(&replaced, lookup, depth + 1)
+}
+
+/// Custom properties as an element ends up with them: its own (resolved
+/// against each other), what it inherits, and registered initial values.
+struct Vars<'a> {
+    own: HashMap<&'a str, &'a str>,
+    inherited: &'a HashMap<String, String>,
+    registry: &'a HashMap<String, Registered>,
+    resolved: std::cell::RefCell<HashMap<String, Option<String>>>,
+    busy: std::cell::RefCell<HashSet<String>>,
+}
+
+impl Vars<'_> {
+    fn get(&self, name: &str) -> Option<String> {
+        if let Some(raw) = self.own.get(name) {
+            if let Some(done) = self.resolved.borrow().get(name) {
+                return done.clone();
+            }
+            // A cycle makes every property in it invalid.
+            if !self.busy.borrow_mut().insert(name.to_string()) {
+                return None;
+            }
+            let v = substitute(raw, &|n| self.get(n), 0);
+            self.busy.borrow_mut().remove(name);
+            // An invalid value is the property's initial one.
+            let v = v.or_else(|| self.registry.get(name).and_then(|r| r.initial.clone()));
+            self.resolved.borrow_mut().insert(name.to_string(), v.clone());
+            return v;
+        }
+        match self.registry.get(name) {
+            Some(r) if !r.inherits => r.initial.clone(),
+            Some(r) => self.inherited.get(name).cloned().or_else(|| r.initial.clone()),
+            None => self.inherited.get(name).cloned(),
+        }
+    }
 }
 
 /// Sides in CSS order: top, right, bottom, left.
@@ -330,6 +368,7 @@ fn defaults(tag: &str) -> &'static [(&'static str, &'static str)] {
         "mark" => &[("display", "inline"), ("backgroundColor", "yellow"), ("color", "black")],
         "sub" | "sup" => &[("display", "inline"), ("fontSize", "0.83em")],
         "a" => &[("display", "inline"), ("color", "#0000ee"), ("textDecorationLine", "underline")],
+        "style" | "script" | "head" | "title" | "meta" | "link" | "template" | "noscript" | "base" => &[("display", "none")],
         "img" | "svg" => &[("display", "inline-block")],
         "button" => &[("display", "inline-block")],
         _ => &[("display", "inline")],
@@ -367,8 +406,10 @@ impl WhiteSpace {
 pub struct Computed {
     /// Longhand declarations, `var()` substituted.
     pub decls: HashMap<String, String>,
-    /// Custom properties, inherited.
+    /// Custom properties children inherit.
     pub vars: Rc<HashMap<String, String>>,
+    pub registry: Arc<HashMap<String, Registered>>,
+    pub root_font_size: f32,
     pub display: Display,
     pub positioned: bool,
     pub z_index: Option<i32>,
@@ -399,9 +440,16 @@ pub const ROOT_FONT_SIZE: f32 = 16.0;
 impl Computed {
     /// The style of the root, before any element: the browser's.
     pub fn root() -> Computed {
+        Computed::root_with(Arc::default())
+    }
+
+    /// The same, for a page whose sheets register custom properties.
+    pub fn root_with(registry: Arc<HashMap<String, Registered>>) -> Computed {
         Computed {
             decls: HashMap::new(),
             vars: Rc::new(HashMap::new()),
+            registry,
+            root_font_size: ROOT_FONT_SIZE,
             display: Display::Block,
             positioned: false,
             z_index: None,
@@ -427,24 +475,51 @@ impl Computed {
     /// An element's style, from its parent's, its tag and its declarations.
     pub fn of(parent: &Computed, tag: &str, own: &[(String, String)], viewport: (f32, f32)) -> Computed {
         // Custom properties first: other values refer to them.
+        let registry = &parent.registry;
         let mut vars = parent.vars.clone();
+        let mut local_vars = Rc::new(HashMap::new());
         if own.iter().any(|(k, _)| k.starts_with("--")) {
-            let mut v = (*vars).clone();
-            for (k, value) in own.iter().filter(|(k, _)| k.starts_with("--")) {
-                let resolved = substitute(value, &v, 0).unwrap_or_default();
-                v.insert(k.clone(), resolved);
+            let mut own_vars: HashMap<&str, &str> = HashMap::new();
+            for (k, v) in own.iter().filter(|(k, _)| k.starts_with("--")) {
+                own_vars.insert(k, v);
             }
-            vars = Rc::new(v);
+            let resolver = Vars { own: own_vars, inherited: &parent.vars, registry, resolved: Default::default(), busy: Default::default() };
+            let mut inherit = (*vars).clone();
+            let mut local = HashMap::new();
+            for name in resolver.own.keys() {
+                let keep_local = registry.get(*name).is_some_and(|r| !r.inherits);
+                match (resolver.get(name), keep_local) {
+                    (Some(v), true) => {
+                        local.insert(name.to_string(), v);
+                    }
+                    (Some(v), false) => {
+                        inherit.insert(name.to_string(), v);
+                    }
+                    (None, _) => {
+                        inherit.remove(*name);
+                    }
+                }
+            }
+            vars = Rc::new(inherit);
+            local_vars = Rc::new(local);
         }
+        let lookup = |name: &str| -> Option<String> {
+            match registry.get(name) {
+                Some(r) if !r.inherits => local_vars.get(name).cloned().or_else(|| r.initial.clone()),
+                Some(r) => vars.get(name).cloned().or_else(|| r.initial.clone()),
+                None => vars.get(name).cloned(),
+            }
+        };
         let mut decls = HashMap::new();
         for (k, v) in defaults(tag) {
             expand(k, v, &mut decls);
         }
         for (k, v) in own.iter().filter(|(k, _)| !k.starts_with("--")) {
-            if let Some(v) = substitute(v, &vars, 0) {
+            if let Some(v) = substitute(v, &lookup, 0) {
                 expand(k, &v, &mut decls);
             }
         }
+
         let get = |k: &str| decls.get(k).map(String::as_str).filter(|v| *v != "inherit" && *v != "unset");
         // `initial` on an inherited property is the browser's own value.
         let initial = Computed::root();
@@ -475,10 +550,11 @@ impl Computed {
         };
         let get = |k: &str| get(k).filter(|v| *v != "initial");
         let font_size = match get("fontSize") {
-            Some(v) => font_size(v, parent.font_size, viewport).unwrap_or(parent.font_size),
+            Some(v) => font_size(v, parent.font_size, parent.root_font_size, viewport).unwrap_or(parent.font_size),
             None => parent.font_size,
         };
-        let units = Units { font_size, root_font_size: ROOT_FONT_SIZE, viewport };
+        let root_font_size = if tag == "html" { font_size } else { parent.root_font_size };
+        let units = Units { font_size, root_font_size, viewport };
         let color = match get("color") {
             Some("currentcolor") | None => parent.color,
             Some(v) => css::color(v).unwrap_or(parent.color),
@@ -495,9 +571,9 @@ impl Computed {
         let line_height = match get("lineHeight") {
             None => parent.line_height,
             Some("normal") => None,
-            Some(v) => match v.parse::<f32>() {
-                Ok(m) => Some(m),
-                Err(_) => css::length(v).and_then(|l| l.px(&units, font_size)).map(|px| px / font_size.max(1e-3)),
+            Some(v) => match css::number(v) {
+                Some(m) => Some(m),
+                None => css::length(v).and_then(|l| l.px(&units, font_size)).map(|px| px / font_size.max(1e-3)),
             },
         };
         let letter_spacing = match get("letterSpacing") {
@@ -511,7 +587,7 @@ impl Computed {
             Some("bold") => 700.0,
             Some("bolder") => if parent.font_weight < 600.0 { 700.0 } else { 900.0 },
             Some("lighter") => if parent.font_weight > 500.0 { 400.0 } else { 100.0 },
-            Some(v) => v.parse().unwrap_or(parent.font_weight),
+            Some(v) => css::number(v).unwrap_or(parent.font_weight),
         };
         let lines = get("textDecorationLine");
         let white_space = match get("whiteSpace").or_else(|| get("textWrap").filter(|v| *v == "nowrap")) {
@@ -525,7 +601,7 @@ impl Computed {
         Computed {
             display,
             positioned: matches!(get("position"), Some("absolute" | "relative" | "fixed" | "sticky")),
-            z_index: get("zIndex").and_then(|v| v.parse().ok()),
+            z_index: get("zIndex").and_then(css::number).map(|z| z as i32),
             visible: match get("visibility") {
                 Some("hidden" | "collapse") => false,
                 Some("visible") => true,
@@ -558,6 +634,8 @@ impl Computed {
                 None => parent.text_fill,
             },
             vars,
+            registry: parent.registry.clone(),
+            root_font_size,
             decls,
         }
     }
@@ -567,7 +645,7 @@ impl Computed {
     }
 
     pub fn units(&self, viewport: (f32, f32)) -> Units {
-        Units { font_size: self.font_size, root_font_size: ROOT_FONT_SIZE, viewport }
+        Units { font_size: self.font_size, root_font_size: self.root_font_size, viewport }
     }
 
     /// A color property, with currentcolor resolved.
@@ -591,12 +669,12 @@ impl Computed {
 /// A number, or a percentage as a fraction.
 pub fn amount(v: &str) -> Option<f32> {
     match v.trim().strip_suffix('%') {
-        Some(p) => p.trim().parse::<f32>().ok().map(|p| p / 100.0),
-        None => v.trim().parse().ok(),
+        Some(p) => css::number(p).map(|p| p / 100.0),
+        None => css::number(v),
     }
 }
 
-fn font_size(v: &str, parent: f32, viewport: (f32, f32)) -> Option<f32> {
+fn font_size(v: &str, parent: f32, root: f32, viewport: (f32, f32)) -> Option<f32> {
     let named = match v {
         "xx-small" => Some(9.0),
         "x-small" => Some(10.0),
@@ -614,7 +692,7 @@ fn font_size(v: &str, parent: f32, viewport: (f32, f32)) -> Option<f32> {
         return named;
     }
     // em and % are of the parent's size.
-    let units = Units { font_size: parent, root_font_size: ROOT_FONT_SIZE, viewport };
+    let units = Units { font_size: parent, root_font_size: root, viewport };
     css::length(v)?.px(&units, parent)
 }
 
@@ -623,13 +701,13 @@ fn font_size(v: &str, parent: f32, viewport: (f32, f32)) -> Option<f32> {
 fn font_family(v: &str) -> String {
     css::split(v, ',')
         .into_iter()
+        // Chromium doesn't know the ui- families (only Safari does), so
+        // it goes on to the next.
+        .filter(|f| !f.trim().starts_with("ui-"))
         .map(|f| {
             let f = f.trim().trim_matches(|c| c == '"' || c == '\'');
             match f {
                 "-apple-system" | "BlinkMacSystemFont" => "system-ui",
-                "ui-sans-serif" => "sans-serif",
-                "ui-serif" => "serif",
-                "ui-monospace" => "monospace",
                 other => other,
             }
             .to_string()
