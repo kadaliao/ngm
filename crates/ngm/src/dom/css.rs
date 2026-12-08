@@ -979,15 +979,88 @@ pub fn shadows(s: &str) -> Vec<Shadow> {
 
 #[derive(Clone, Debug)]
 pub enum Transform {
-    Translate(Length, Length),
-    Scale(f64, f64),
-    Rotate(f64),
+    /// x, y (percentages of the box) and z (a length).
+    Translate(Length, Length, Length),
+    Scale(f64, f64, f64),
+    /// About the axis (x, y, z), by the angle.
+    Rotate(f64, f64, f64, f64),
     Skew(f64, f64),
     Matrix([f64; 6]),
+    /// matrix3d()'s sixteen numbers, a column at a time.
+    Matrix3d([f64; 16]),
+    /// perspective(d); None for `none`.
+    Perspective(Option<Length>),
 }
 
-/// A transform list; 3D functions are flattened (rotateX/Y become a scale
-/// along the other axis), perspective is dropped.
+/// A 4×4 matrix acting on column vectors: `m[row][column]`.
+pub type M4 = [[f64; 4]; 4];
+
+pub const IDENTITY4: M4 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+
+pub fn mul4(a: &M4, b: &M4) -> M4 {
+    let mut m = [[0.0; 4]; 4];
+    for (r, row) in m.iter_mut().enumerate() {
+        for (c, v) in row.iter_mut().enumerate() {
+            *v = (0..4).map(|k| a[r][k] * b[k][c]).sum();
+        }
+    }
+    m
+}
+
+pub fn translate4(x: f64, y: f64, z: f64) -> M4 {
+    let mut m = IDENTITY4;
+    (m[0][3], m[1][3], m[2][3]) = (x, y, z);
+    m
+}
+
+/// A turn of `a` radians about the axis (x, y, z): clockwise on the page
+/// for the z axis, as CSS has it. No axis is no turn.
+pub fn rotate4(x: f64, y: f64, z: f64, a: f64) -> M4 {
+    let len = (x * x + y * y + z * z).sqrt();
+    if len < 1e-12 {
+        return IDENTITY4;
+    }
+    let (x, y, z) = (x / len, y / len, z / len);
+    let (s, c) = a.sin_cos();
+    let t = 1.0 - c;
+    [
+        [t * x * x + c, t * x * y - s * z, t * x * z + s * y, 0.0],
+        [t * x * y + s * z, t * y * y + c, t * y * z - s * x, 0.0],
+        [t * x * z - s * y, t * y * z + s * x, t * z * z + c, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+}
+
+/// The matrix as the page sees it, for a flat element: what lands on the
+/// z = 0 plane. None if it puts the page in perspective (points further
+/// away get smaller), which isn't an affine map.
+pub fn project(m: &M4) -> Option<Affine> {
+    let w = m[3][3];
+    if m[3][0].abs() > 1e-9 || m[3][1].abs() > 1e-9 || w.abs() < 1e-12 {
+        return None;
+    }
+    Some(Affine::new([m[0][0] / w, m[1][0] / w, m[0][1] / w, m[1][1] / w, m[0][3] / w, m[1][3] / w]))
+}
+
+/// Whether the element's back faces the viewer (rotateY(180deg) does,
+/// scaleX(-1) doesn't), as Chromium works it out: the sign of the z
+/// normal's cofactor against the determinant. A flat matrix faces front.
+pub fn faces_back(m: &M4) -> bool {
+    let det3 = |a: [[f64; 3]; 3]| a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    let minor = |r: usize, c: usize| {
+        let mut a = [[0.0; 3]; 3];
+        for (i, rr) in (0..4).filter(|x| *x != r).enumerate() {
+            for (j, cc) in (0..4).filter(|x| *x != c).enumerate() {
+                a[i][j] = m[rr][cc];
+            }
+        }
+        det3(a)
+    };
+    let det: f64 = (0..4).map(|c| if c % 2 == 0 { 1.0 } else { -1.0 } * m[0][c] * minor(0, c)).sum();
+    det.abs() > 1e-12 && minor(2, 2) * det < -1e-9
+}
+
+/// A transform list. None for what ngm can't read.
 pub fn transforms(s: &str) -> Option<Vec<Transform>> {
     if s.trim() == "none" {
         return Some(Vec::new());
@@ -997,31 +1070,56 @@ pub fn transforms(s: &str) -> Option<Vec<Transform>> {
         let (name, args) = function(f)?;
         let a: Vec<&str> = split(args, ',').into_iter().flat_map(|p| split(p, ' ')).collect();
         let n = |i: usize| a.get(i).and_then(|v| v.parse::<f64>().ok());
+        // Scales take percentages too.
+        let k = |i: usize| a.get(i).and_then(|v| v.strip_suffix('%').map_or_else(|| v.parse::<f64>().ok(), |p| p.parse::<f64>().ok().map(|p| p / 100.0)));
         let l = |i: usize| a.get(i).and_then(|v| length(v));
         let ang = |i: usize| a.get(i).and_then(|v| angle(v));
-        let zero = Length::Px(0.0);
+        let zero = || Length::Px(0.0);
+        let count = |want: usize| (a.len() == want).then_some(());
         out.push(match name {
-            "translate" => Transform::Translate(l(0)?, l(1).unwrap_or(zero)),
-            "translate3d" => Transform::Translate(l(0)?, l(1).unwrap_or(zero)),
-            "translateX" => Transform::Translate(l(0)?, zero),
-            "translateY" => Transform::Translate(zero, l(0)?),
-            "translateZ" => continue,
-            "scale" => {
-                let x = n(0)?;
-                Transform::Scale(x, n(1).unwrap_or(x))
+            "translate" => Transform::Translate(l(0)?, if a.len() > 1 { l(1)? } else { zero() }, zero()),
+            "translate3d" => {
+                count(3)?;
+                Transform::Translate(l(0)?, l(1)?, l(2)?)
             }
-            "scale3d" => Transform::Scale(n(0)?, n(1)?),
-            "scaleX" => Transform::Scale(n(0)?, 1.0),
-            "scaleY" => Transform::Scale(1.0, n(0)?),
-            "scaleZ" => continue,
-            "rotate" | "rotateZ" => Transform::Rotate(ang(0)?),
-            "rotateX" => Transform::Scale(1.0, ang(0)?.cos()),
-            "rotateY" => Transform::Scale(ang(0)?.cos(), 1.0),
-            "skew" => Transform::Skew(ang(0)?, ang(1).unwrap_or(0.0)),
+            "translateX" => Transform::Translate(l(0)?, zero(), zero()),
+            "translateY" => Transform::Translate(zero(), l(0)?, zero()),
+            "translateZ" => Transform::Translate(zero(), zero(), l(0)?),
+            "scale" => {
+                let x = k(0)?;
+                Transform::Scale(x, if a.len() > 1 { k(1)? } else { x }, 1.0)
+            }
+            "scale3d" => {
+                count(3)?;
+                Transform::Scale(k(0)?, k(1)?, k(2)?)
+            }
+            "scaleX" => Transform::Scale(k(0)?, 1.0, 1.0),
+            "scaleY" => Transform::Scale(1.0, k(0)?, 1.0),
+            "scaleZ" => Transform::Scale(1.0, 1.0, k(0)?),
+            "rotate" | "rotateZ" => Transform::Rotate(0.0, 0.0, 1.0, ang(0)?),
+            "rotateX" => Transform::Rotate(1.0, 0.0, 0.0, ang(0)?),
+            "rotateY" => Transform::Rotate(0.0, 1.0, 0.0, ang(0)?),
+            "rotate3d" => {
+                count(4)?;
+                Transform::Rotate(n(0)?, n(1)?, n(2)?, ang(3)?)
+            }
+            "skew" => Transform::Skew(ang(0)?, if a.len() > 1 { ang(1)? } else { 0.0 }),
             "skewX" => Transform::Skew(ang(0)?, 0.0),
             "skewY" => Transform::Skew(0.0, ang(0)?),
-            "matrix" => Transform::Matrix([n(0)?, n(1)?, n(2)?, n(3)?, n(4)?, n(5)?]),
-            "perspective" => continue,
+            "matrix" => {
+                count(6)?;
+                Transform::Matrix([n(0)?, n(1)?, n(2)?, n(3)?, n(4)?, n(5)?])
+            }
+            "matrix3d" => {
+                count(16)?;
+                let mut v = [0.0; 16];
+                for (i, x) in v.iter_mut().enumerate() {
+                    *x = n(i)?;
+                }
+                Transform::Matrix3d(v)
+            }
+            "perspective" if a.first() == Some(&"none") => Transform::Perspective(None),
+            "perspective" => Transform::Perspective(Some(l(0)?)),
             _ => return None,
         });
     }
@@ -1030,16 +1128,35 @@ pub fn transforms(s: &str) -> Option<Vec<Transform>> {
 
 /// The list as one matrix, for a box `w` by `h` (percent translations are
 /// of the box itself).
-pub fn matrix(list: &[Transform], u: &Units, w: f32, h: f32) -> Affine {
-    let mut m = Affine::IDENTITY;
+pub fn matrix4(list: &[Transform], u: &Units, w: f32, h: f32) -> M4 {
+    let mut m = IDENTITY4;
     for t in list {
-        m *= match t {
-            Transform::Translate(x, y) => Affine::translate((x.px(u, w).unwrap_or(0.0) as f64, y.px(u, h).unwrap_or(0.0) as f64)),
-            Transform::Scale(x, y) => Affine::scale_non_uniform(*x, *y),
-            Transform::Rotate(a) => Affine::rotate(*a),
-            Transform::Skew(x, y) => Affine::skew(x.tan(), y.tan()),
-            Transform::Matrix(v) => Affine::new(*v),
+        let next = match t {
+            Transform::Translate(x, y, z) => translate4(x.px(u, w).unwrap_or(0.0) as f64, y.px(u, h).unwrap_or(0.0) as f64, z.px(u, 0.0).unwrap_or(0.0) as f64),
+            Transform::Scale(x, y, z) => [[*x, 0.0, 0.0, 0.0], [0.0, *y, 0.0, 0.0], [0.0, 0.0, *z, 0.0], [0.0, 0.0, 0.0, 1.0]],
+            Transform::Rotate(x, y, z, a) => rotate4(*x, *y, *z, *a),
+            Transform::Skew(x, y) => [[1.0, x.tan(), 0.0, 0.0], [y.tan(), 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
+            Transform::Matrix([a, b, c, d, e, f]) => [[*a, *c, 0.0, *e], [*b, *d, 0.0, *f], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
+            Transform::Matrix3d(v) => {
+                let mut m = [[0.0; 4]; 4];
+                for (c, col) in v.chunks(4).enumerate() {
+                    for (r, x) in col.iter().enumerate() {
+                        m[r][c] = *x;
+                    }
+                }
+                m
+            }
+            Transform::Perspective(d) => match d.as_ref().and_then(|d| d.px(u, 0.0)) {
+                // Closer than a pixel is a pixel away.
+                Some(d) => {
+                    let mut m = IDENTITY4;
+                    m[3][2] = -1.0 / (d as f64).max(1.0);
+                    m
+                }
+                None => IDENTITY4,
+            },
         };
+        m = mul4(&m, &next);
     }
     m
 }
@@ -1127,8 +1244,40 @@ mod tests {
         assert_eq!((x, y, stops.len()), (1.0, 1.0, 2));
         let t = transforms("translate(-50%, 10px) scale(1.2) rotate(90deg)").unwrap();
         assert_eq!(t.len(), 3);
+        assert!(transforms("rotate(1turn) wobble(2)").is_none());
         let Some(Image::Radial { circle, size: RadialSize::ClosestSide, .. }) = image("radial-gradient(circle closest-side, #1d4ed855, transparent)") else { panic!() };
         assert!(circle);
+    }
+
+    #[test]
+    fn transforms_compose_in_three_dimensions() {
+        // Chromium's computed matrix3d() for each, column by column.
+        let u = Units { font_size: 16.0, root_font_size: 16.0, viewport: (100.0, 100.0) };
+        let cases: &[(&str, [f64; 16])] = &[
+            ("rotateY(60deg) rotateX(60deg)", [0.5, 0.0, -0.866025, 0.0, 0.75, 0.5, 0.433013, 0.0, 0.433013, -0.866025, 0.25, 0.0, 0.0, 0.0, 0.0, 1.0]),
+            ("rotate3d(1, 1, 0, 45deg)", [0.853553, 0.146447, -0.5, 0.0, 0.146447, 0.853553, 0.5, 0.0, 0.5, -0.5, 0.707107, 0.0, 0.0, 0.0, 0.0, 1.0]),
+            ("translate3d(10px, 20%, 30px) rotateX(30deg)", [1.0, 0.0, 0.0, 0.0, 0.0, 0.866025, 0.5, 0.0, 0.0, -0.5, 0.866025, 0.0, 10.0, 20.0, 30.0, 1.0]),
+            ("skew(10deg, 20deg) scale(150%, 0.5)", [1.5, 0.545955, 0.0, 0.0, 0.0881635, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
+            ("perspective(500px) rotateY(30deg)", [0.866025, 0.0, -0.5, 0.001, 0.0, 1.0, 0.0, 0.0, 0.5, 0.0, 0.866025, -0.00173205, 0.0, 0.0, 0.0, 1.0]),
+            ("rotate(30deg) translate(10px, 0)", [0.866025, 0.5, 0.0, 0.0, -0.5, 0.866025, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 8.66025, 5.0, 0.0, 1.0]),
+            ("rotateZ(90deg) rotateY(45deg) translateZ(40px)", [0.0, 0.707107, -0.707107, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.707107, 0.707107, 0.0, 0.0, 28.2843, 28.2843, 1.0]),
+        ];
+        for (list, want) in cases {
+            let m = matrix4(&transforms(list).unwrap(), &u, 100.0, 100.0);
+            for (i, w) in want.iter().enumerate() {
+                assert!((m[i % 4][i / 4] - w).abs() < 1e-4, "{list}: [{}][{}] is {}, Chromium {w}", i % 4, i / 4, m[i % 4][i / 4]);
+            }
+        }
+        // Flattened, the two rotations shear: not the product of two scales.
+        let flat = project(&matrix4(&transforms("rotateY(60deg) rotateX(60deg)").unwrap(), &u, 0.0, 0.0)).unwrap().as_coeffs();
+        assert!((flat[2] - 0.75).abs() < 1e-6, "{flat:?}");
+        assert!(project(&matrix4(&transforms("perspective(500px) rotateY(30deg)").unwrap(), &u, 0.0, 0.0)).is_none());
+        // A perspective with nothing turned toward it changes nothing.
+        assert!(project(&matrix4(&transforms("perspective(500px) rotate(30deg)").unwrap(), &u, 0.0, 0.0)).is_some());
+        // Its back shows when turned half round, not when mirrored.
+        let back = |l: &str| faces_back(&matrix4(&transforms(l).unwrap(), &u, 0.0, 0.0));
+        assert!(back("rotateY(180deg)") && back("rotateX(120deg)") && back("rotateY(170deg) scaleX(1)"));
+        assert!(!back("scaleX(-1)") && !back("rotateY(60deg)") && !back("rotateY(90deg)") && !back("none"));
     }
 
     #[test]

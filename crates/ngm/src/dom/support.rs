@@ -91,7 +91,6 @@ const INERT: &[&str] = &[
 const NOT_DONE: &[(&str, &[&str], &str)] = &[
     ("animationName", &["none"], "CSS animations run on a clock, not the frame; animate with useCurrentFrame() and interpolate()"),
     ("backgroundBlendMode", &["normal"], ""),
-    ("backfaceVisibility", &["visible"], ""),
     ("baselineSource", &["auto"], ""),
     ("borderImage", &["none"], ""),
     ("borderImageSource", &["none"], ""),

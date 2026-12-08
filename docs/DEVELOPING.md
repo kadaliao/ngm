@@ -138,6 +138,7 @@ until explained:
 | Positioning | bench/remotion | 30 | 1.39 |
 | Clipping | bench/remotion | 30 | 1.80 |
 | Typography | bench/remotion | 60 | stops: `text-decoration-color` |
+| Transforms | bench/remotion | 60 | 1.38 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -242,11 +243,19 @@ are noise: look at `uptime` first.
   the list. The bench projects double as the test that nothing is
   flagged that shouldn't be: render them all after changing the lists.
 
+- **A transform list is multiplied out in 3D, then flattened** (`css::matrix4`,
+  `css::project`). Flattening each function on its own is wrong:
+  `rotateY(60deg) rotateX(60deg)` shears. What is left after flattening
+  is affine unless something puts the page in perspective, which is an
+  error. Whether a back faces the viewer comes from the 4×4 matrix too
+  (`css::faces_back`, as Chromium does it): `rotateY(180deg)` does,
+  `scaleX(-1)` doesn't, though both flatten to the same mirror.
+
 ## Not done yet
 
 - `<canvas>` 2D (including `measureText`, which some layout code uses).
 - Chromium's 13px default size for `font-family: monospace` alone.
-- 3D transforms, floats (see README "Not yet").
+- Perspective, floats (see README "Not yet").
 - In a stacking context, the flow is painted box by box (background, then
   its text); Chromium paints all block backgrounds first, then all text.
   They differ only where a later block overlaps earlier text.

@@ -291,6 +291,7 @@ impl<'d> Builder<'d, '_> {
             for (k, v) in decls {
                 support::check(k, v).map_err(|e| format!("{e}, on {}", describe(el)))?;
             }
+            paint::check_transform(&style, parent, self.viewport).map_err(|e| format!("{e}, on {}", describe(el)))?;
         }
         Ok(style)
     }
@@ -1070,6 +1071,13 @@ mod tests {
         assert!(lower(r##"[{"t":"div","s":{"font":"menu"}}]"##).unwrap_err().contains("`font: menu`"));
         // Not shown, not drawn wrong.
         assert!(lower(r##"[{"t":"div","s":{"display":"none","float":"left"}}]"##).is_ok());
+        // 3D comes out flat, as Chromium has it, unless in perspective.
+        assert!(lower(r##"[{"t":"div","s":{"transform":"rotateY(60deg) rotateX(20deg)"}}]"##).is_ok());
+        assert!(lower(r##"[{"t":"div","s":{"transform":"perspective(500px) rotateY(30deg)"}}]"##).unwrap_err().starts_with("ngm can't draw a transform in perspective yet"));
+        let under = |t: &str| lower(&format!(r##"[{{"t":"div","s":{{"perspective":"800px"}},"c":[{{"t":"div","s":{{"transform":"{t}"}}}}]}}]"##));
+        assert!(under("rotate(30deg) scale(2)").is_ok());
+        assert!(under("rotateY(30deg)").unwrap_err().contains("under the parent's `perspective: 800px`"));
+        assert!(lower(r##"[{"t":"div","s":{"transform":"wobble(2)"}}]"##).unwrap_err().starts_with("ngm can't read `transform: wobble(2)`"));
         assert!(lower(r##"[{"t":"div","s":{"float":"none","cursor":"pointer","transition":"all 1s"}}]"##).is_ok());
     }
 

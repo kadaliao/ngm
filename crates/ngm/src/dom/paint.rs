@@ -1122,36 +1122,86 @@ fn filters(c: &Computed, u: &Units) -> Vec<Effect> {
 
 /// The element's transforms about its origin, for a `w` by `h` box.
 fn transform(c: &Computed, u: &Units, w: f64, h: f64) -> Affine {
-    let mut m = Affine::IDENTITY;
+    match transform4(c, u, w, h) {
+        Ok(Some(m)) => css::project(&m).unwrap_or(Affine::IDENTITY),
+        _ => Affine::IDENTITY,
+    }
+}
+
+/// The element's transform as a 4×4 matrix: the `translate`, `rotate`
+/// and `scale` properties, then `transform`, about `transform-origin`.
+/// None for none; an error for what ngm can't read.
+pub fn transform4(c: &Computed, u: &Units, w: f64, h: f64) -> Result<Option<css::M4>, String> {
+    let bad = |k: &str, v: &str| format!("ngm can't read `{}: {v}`", super::support::kebab(k));
+    let mut m = css::IDENTITY4;
     let mut any = false;
     if let Some(v) = c.get("translate").filter(|v| *v != "none") {
         let p = css::split(v, ' ');
-        let px = |s: Option<&&str>, basis: f64| s.and_then(|s| css::length(s)).and_then(|l| l.px(u, basis as f32)).unwrap_or(0.0) as f64;
-        m *= Affine::translate((px(p.first(), w), px(p.get(1), h)));
+        let len = |i: usize, basis: f64| match p.get(i) {
+            None => Some(0.0),
+            Some(s) => css::length(s).and_then(|l| l.px(u, basis as f32)).map(f64::from),
+        };
+        let (Some(x), Some(y), Some(z), true) = (len(0, w), len(1, h), len(2, 0.0), p.len() <= 3) else { return Err(bad("translate", v)) };
+        m = css::mul4(&m, &css::translate4(x, y, z));
         any = true;
     }
-    if let Some(a) = c.get("rotate").filter(|v| *v != "none").and_then(|v| css::angle(css::split(v, ' ').last().copied().unwrap_or("0"))) {
-        m *= Affine::rotate(a);
+    if let Some(v) = c.get("rotate").filter(|v| *v != "none") {
+        let p = css::split(v, ' ');
+        let n = |s: &str| s.parse::<f64>().ok();
+        let turn = match p.as_slice() {
+            [a] => Some((0.0, 0.0, 1.0, *a)),
+            ["x", a] | [a, "x"] => Some((1.0, 0.0, 0.0, *a)),
+            ["y", a] | [a, "y"] => Some((0.0, 1.0, 0.0, *a)),
+            ["z", a] | [a, "z"] => Some((0.0, 0.0, 1.0, *a)),
+            [x, y, z, a] => n(x).zip(n(y)).zip(n(z)).map(|((x, y), z)| (x, y, z, *a)),
+            _ => None,
+        };
+        let Some((x, y, z, Some(a))) = turn.map(|(x, y, z, a)| (x, y, z, css::angle(a))) else { return Err(bad("rotate", v)) };
+        m = css::mul4(&m, &css::rotate4(x, y, z, a));
         any = true;
     }
     if let Some(v) = c.get("scale").filter(|v| *v != "none") {
-        let p: Vec<f64> = css::split(v, ' ').iter().filter_map(|s| super::style::amount(s).map(|v| v as f64)).collect();
-        if let Some(&x) = p.first() {
-            m *= Affine::scale_non_uniform(x, p.get(1).copied().unwrap_or(x));
-            any = true;
-        }
+        let p: Option<Vec<f64>> = css::split(v, ' ').iter().map(|s| super::style::amount(s).map(f64::from)).collect();
+        let (x, y, z) = match p.as_deref() {
+            Some([x]) => (*x, *x, 1.0),
+            Some([x, y]) => (*x, *y, 1.0),
+            Some([x, y, z]) => (*x, *y, *z),
+            _ => return Err(bad("scale", v)),
+        };
+        m = css::mul4(&m, &[[x, 0.0, 0.0, 0.0], [0.0, y, 0.0, 0.0], [0.0, 0.0, z, 0.0], [0.0, 0.0, 0.0, 1.0]]);
+        any = true;
     }
-    if let Some(list) = c.get("transform").and_then(css::transforms) {
+    if let Some(v) = c.get("transform") {
+        let list = css::transforms(v).ok_or_else(|| bad("transform", v))?;
         if !list.is_empty() {
-            m *= css::matrix(&list, u, w as f32, h as f32);
+            m = css::mul4(&m, &css::matrix4(&list, u, w as f32, h as f32));
             any = true;
         }
     }
     if !any {
-        return Affine::IDENTITY;
+        return Ok(None);
     }
-    let (ox, oy) = position_of(c.get("transformOrigin").unwrap_or("50% 50%"), u, w, h);
-    Affine::translate((ox, oy)) * m * Affine::translate((-ox, -oy))
+    let origin = c.get("transformOrigin").unwrap_or("50% 50%");
+    let (ox, oy) = position_of(origin, u, w, h);
+    let oz = css::split(origin, ' ').get(2).and_then(|z| css::length(z)).and_then(|l| l.px(u, 0.0)).map_or(0.0, f64::from);
+    Ok(Some(css::mul4(&css::mul4(&css::translate4(ox, oy, oz), &m), &css::translate4(-ox, -oy, -oz))))
+}
+
+/// What ngm can't draw of an element's transform: one it can't read, one
+/// that puts the page in perspective, or depth under a parent's
+/// `perspective`. Anything else in 3D comes out as Chromium flattens it.
+pub fn check_transform(c: &Computed, parent: &Computed, viewport: (f32, f32)) -> Result<(), String> {
+    let u = c.units(viewport);
+    let Some(m) = transform4(c, &u, 100.0, 100.0)? else { return Ok(()) };
+    let says = || ["translate", "rotate", "scale", "transform"].iter().filter_map(|k| c.get(k).filter(|v| *v != "none").map(|v| format!("{}: {v}", k))).collect::<Vec<_>>().join("; ");
+    if css::project(&m).is_none() {
+        return Err(format!("ngm can't draw a transform in perspective yet (`{}`)", says()));
+    }
+    let deep = m[2][0].abs() > 1e-9 || m[2][1].abs() > 1e-9 || m[2][3].abs() > 1e-9;
+    if let Some(p) = parent.get("perspective").filter(|p| deep && *p != "none") {
+        return Err(format!("ngm can't draw 3D transforms in perspective yet (`{}` under the parent's `perspective: {p}`)", says()));
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- lowering
@@ -1251,6 +1301,10 @@ impl Lowering<'_, '_> {
         }
         let s = item.style.clone();
         let u = s.units(self.viewport);
+        // Turned away, with its back hidden: nothing of it is drawn.
+        if s.get("backfaceVisibility") == Some("hidden") && transform4(&s, &u, w, h).ok().flatten().is_some_and(|m| css::faces_back(&m)) {
+            return Ok(());
+        }
         let bx = KRect::new(0.0, 0.0, w, h);
         let border = [l.border.top as f64, l.border.right as f64, l.border.bottom as f64, l.border.left as f64];
         let pad = [l.padding.top as f64, l.padding.right as f64, l.padding.bottom as f64, l.padding.left as f64];
