@@ -39,8 +39,8 @@ yet. The drawing model and the API will change.
 Browser-based renderers draw every frame by laying out a page in headless
 Chromium, screenshotting it, and handing the pixels to an encoder. That
 works with everything the web can draw, and it is slow: a large part of
-each frame goes to layout, rasterizing on the CPU, and moving screenshots
-between processes.
+each frame goes to style and layout, capturing a screenshot, and moving
+it between processes on its way to the encoder.
 
 ngm keeps the authoring model (a frame is a pure function of time, written
 in TypeScript) and replaces the rest:
@@ -48,11 +48,14 @@ in TypeScript) and replaces the rest:
 - **One GPU pass per frame for drawing.** Vello renders paths, gradients
   and text on the GPU. Groups with effects (blur, drop shadow, glow) are
   drawn into one shared atlas, so a frame with ten shadowed cards still
-  costs one atlas render, one effects pass and one final render.
+  costs one atlas render, one compute pass for all the effects and one
+  final render.
 - **Effects at reduced resolution.** Large Gaussian blurs are computed on
   a downsampled copy and sampled back with the size correction folded into
   the kernel; for radii that make the difference invisible (max error
-  2/255) this is over 20 times cheaper than a full-resolution blur.
+  2/255) this is over 20 times cheaper than a full-resolution blur. A
+  layer that is only blurred is drawn up to four times smaller in the
+  first place, since the blur would remove the detail anyway.
 - **No copies to the encoder.** Frames are converted to NV12 on the GPU
   straight into the hardware encoder's IOSurfaces (VideoToolbox), or to
   I420 for libx264, running in the same process. The finish (contrast,
@@ -113,80 +116,101 @@ composition(t)  ──►  display list (JSON)  ──►  measure effect groups
 
 ## Benchmark
 
-The same 20-second scene in both: a title with an animated glow, three
-cards with drop shadows and live bar charts, a caption, and a finish
-(contrast, saturation, vignette). [`bench/cards.ts`](bench/cards.ts) is the
-ngm version; [`bench/remotion`](bench/remotion) is the
-[Remotion](https://www.remotion.dev) version, the same layout, motion and
-timing in React and CSS (`box-shadow`, `text-shadow`, CSS gradients and
-filters), rendered by Remotion in headless Chromium.
+Two scenes, each drawn the same way in ngm and in
+[Remotion](https://www.remotion.dev) (React and CSS in headless Chromium:
+`box-shadow`, `text-shadow`, `filter: blur()`, CSS gradients), with the
+same layout, motion and timing:
 
-Remotion is measured with its defaults and **tuned**: on this machine its
-fastest settings were 8 tabs and `--gl=angle` (Chromium draws on the GPU),
-which nearly halve its time. Tuned runs also capture PNG frames instead of
-JPEG, so neither renderer loses anything before encoding (it costs Remotion
-no time). ngm runs with its defaults (2 drawing threads, the fastest here).
+- **cards** ([`bench/cards.ts`](bench/cards.ts)): a title with an animated
+  glow, three cards with drop shadows and live bar charts, a caption.
+- **dense** ([`bench/dense.ts`](bench/dense.ts)): five large color fields
+  under one strong blur, 24 pulsing cards with drop shadows, live numbers
+  and progress bars, 150 particles, a glowing title.
 
-Apple M2 (8 cores, base model), macOS 27.3, Remotion 4.0.549, 600 frames of
-1920×1080 at 30 fps. Wall time of the whole command, median of five
-interleaved runs:
+Both have a finish (contrast, saturation, vignette) and are 20 seconds of
+1920×1080 at 30 fps. The Remotion versions are in
+[`bench/remotion`](bench/remotion).
 
-| | encoder | time | frames/s | size | PSNR |
-|---|---|---:|---:|---:|---:|
-| **ngm** | x264 veryfast, CRF 18 | **2.7 s** | **219** | 2.1 MB | 54.3 dB |
-| Remotion, tuned | x264 veryfast, CRF 18 | 7.1 s | 85 | 1.9 MB | 52.5 dB |
-| **ngm** | VideoToolbox, 8 Mbit/s | **3.1 s** | **191** | 7.1 MB | 57.3 dB |
-| Remotion, tuned | VideoToolbox, 8 Mbit/s | 6.7 s | 90 | 14.1 MB | 55.6 dB |
-| **ngm** | hybrid (both above at once) | 2.7 s | 223 | 4.7 MB | 55.5 dB |
-| Remotion, defaults | x264 medium, CRF 18 | 12.8 s | 47 | 2.4 MB | 49.7 dB |
+Remotion runs with its defaults and **tuned**: on this machine its fastest
+settings were 8 tabs and `--gl=angle` (Chromium draws on the GPU), which
+cut its time by half (cards) to two thirds (dense). Tuned runs also capture
+PNG frames instead of JPEG, so neither renderer loses anything before
+encoding (it costs Remotion no time). ngm runs with its defaults.
 
-With the same encoder and settings, ngm finished this scene **2.6 times as
-fast** as tuned Remotion with x264 and **2.2 times** with VideoToolbox, at
-similar sizes and the same or better quality.
+Apple M2 (8 cores, base model), macOS 27.3, Remotion 4.0.549. Wall time of
+the whole command, median of five interleaved runs:
 
-Part of that gap is a fixed cost: starting Remotion (opening the browser
-and its tabs) took 2.0 s, measured by rendering a single frame, against
-about 0.1 s for ngm. Leaving startup out, ngm drew and encoded 230 frames/s
-against Remotion's 118 (x264), so on long videos expect ngm to be **about
-twice as fast** on a scene like this one.
+| | encoder | cards | dense |
+|---|---|---:|---:|
+| **ngm** | x264 veryfast, CRF 18 | **2.4 s** | **3.6 s** |
+| Remotion, tuned | x264 veryfast, CRF 18 | 7.0 s | 10.5 s |
+| **ngm** | VideoToolbox, 8 Mbit/s | **3.1 s** | **3.1 s** |
+| Remotion, tuned | VideoToolbox, 8 Mbit/s | 6.6 s | 10.4 s |
+| **ngm** | hybrid (both above at once) | **2.3 s** | **3.2 s** |
+| Remotion, defaults | x264 medium, CRF 18 | 12.4 s | 30.9 s |
+
+With the same encoder and settings, ngm is **2.9 times as fast** as tuned
+Remotion with x264 on both scenes, and **2.1 (cards) to 3.4 times (dense)**
+with VideoToolbox. Against Remotion's defaults it is 5 to 10 times as fast.
+
+Part of the gap is a fixed cost: starting Remotion (opening the browser and
+its tabs) took 2.0 s, measured by rendering a single frame, against about
+0.1 s for ngm. Leaving startup out, ngm drew and encoded about 2.2 (cards)
+and 2.4 times (dense) as many frames per second as Remotion with x264, so
+on long videos expect a smaller gap than the table shows.
+
+Size and quality, same order (PSNR against a near-lossless render from the
+same renderer, see below):
+
+| | encoder | cards | dense |
+|---|---|---:|---:|
+| ngm | x264 veryfast, CRF 18 | 2.1 MB, 54.3 dB | 11.5 MB, 47.4 dB |
+| Remotion, tuned | x264 veryfast, CRF 18 | 1.9 MB, 52.5 dB | 11.5 MB, 46.8 dB |
+| ngm | VideoToolbox, 8 Mbit/s | 7.1 MB, 57.3 dB | 19.4 MB, 48.3 dB |
+| Remotion, tuned | VideoToolbox, 8 Mbit/s | 14.1 MB, 55.6 dB | 19.9 MB, 48.1 dB |
+| ngm | hybrid | 4.7 MB, 55.5 dB | 16.1 MB, 47.9 dB |
+| Remotion, defaults | x264 medium, CRF 18 | 2.4 MB, 49.7 dB | 11.1 MB, 47.2 dB |
 
 How it was measured:
 
 - PSNR compares each output with a near-lossless render (CRF 1; PNG frames
   for Remotion) from the same renderer: ngm and Chromium anti-alias text
-  differently, so their pixels can't be compared with each other. Remotion's
-  defaults score lower mainly because of its JPEG frames.
-- Both hardware rows ask VideoToolbox for 8 Mbit/s; it spent less on ngm's
-  frames, so compare those rows by size and PSNR together.
-- The scene has no film grain, which CSS can't do; grain makes video much
-  harder to encode, and leaving it out of one side would be unfair.
-- The machine was busy with other work during the runs (load average
-  6–16). That affects both renderers, but numbers on an idle machine will
-  differ. Runs of one configuration were within 8% of each other.
-- For a scene this light, x264 alone keeps up with drawing, so the hybrid
-  mode doesn't pay off; it helps when the encoder is the bottleneck (slower
-  presets, heavier scenes, faster GPUs).
+  differently, so their pixels can't be compared with each other.
+  Remotion's defaults score lower on cards mainly because of JPEG frames.
+- Both hardware rows ask VideoToolbox for 8 Mbit/s; compare them by size
+  and PSNR together.
+- ngm's VideoToolbox rows are the same 3.1 s (191 frames/s) on both scenes:
+  that is the hardware encoder's own limit on this chip, not drawing.
+- The scenes have no film grain, which CSS can't do; grain makes video
+  much harder to encode, and leaving it out of one side would be unfair.
+- The machine was busy with other work during the runs (load average 4 to
+  19). That affects both renderers, but numbers on an idle machine will
+  differ. Runs of one configuration were within 15% of each other.
 
 To run it: `cargo build --release`, `npm install` in `bench/remotion`, then
-`python3 bench/run.py` (`--runs`, `--only ngm|remotion`).
+`python3 bench/run.py --scene cards` (or `dense`; also `--runs`,
+`--only ngm|remotion`).
 
 ## Beyond speed
 
-Measured on the same machine and scene as the benchmark, with
-[`bench/resources.py`](bench/resources.py), which samples the whole process
-tree (Remotion's includes Node, every Chromium process and ffmpeg):
+Measured with [`bench/resources.py`](bench/resources.py), which samples the
+whole process tree (Remotion's includes Node, every Chromium process and
+ffmpeg), on the dense scene:
 
 | | ngm | Remotion, tuned |
 |---|---:|---:|
-| CPU time, x264 | 12.2 s | 30.3 s |
-| CPU time, VideoToolbox | **2.0 s** | 23.0 s |
-| Peak memory, x264 | 1.0 GB | 2.4 GB |
-| Peak memory, VideoToolbox | 0.7 GB | 2.0 GB |
+| CPU time, x264 | 20.0 s | 46.3 s |
+| CPU time, VideoToolbox | **2.2 s** | 28.1 s |
+| Peak memory, x264 | 1.0 GB | 3.5 GB |
+| Peak memory, VideoToolbox | 0.7 GB | 3.1 GB |
 | What it installs | one 14 MB executable | 977 MB of `node_modules`, 459 MB of it Chrome Headless Shell |
 | Startup | 0.1 s | 2.0 s |
 
-- **CPU.** With the hardware encoder, ngm leaves the CPU almost idle (2 s
-  of CPU time for 20 s of video), because drawing, effects and color
+(On cards: CPU time 10.4 s and 1.5 s against 31.0 s and 21.0 s; peak memory
+1.0 GB and 0.7 GB against 2.4 GB and 2.0 GB.)
+
+- **CPU.** With the hardware encoder, ngm leaves the CPU almost idle (about
+  2 s of CPU time for 20 s of video), because drawing, effects and color
   conversion all run on the GPU and frames go to the encoder without
   copies. You can render while doing other work, or render several videos
   at once.
