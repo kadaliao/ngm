@@ -167,7 +167,13 @@ some other way.
 
 Pictures (PNG, JPEG, WebP, GIF, AVIF) come from `staticFile()`, from
 URLs (downloaded once and kept, as fonts are), from `data:` URLs, or
-imported as files: `import logo from "./logo.png"` gives its path.
+imported as files: `import logo from "./logo.png"` gives its path. An
+SVG file in an `<img>` is drawn as vectors, sharp at any size: a
+document of its own, styled only by its own `<style>` sheets, sized by
+its `width` and `height`, fitted by `object-fit` and its viewBox, as
+Chromium does. Text in one, and one with only a viewBox in an `<img>`
+given no size, stop the render; so does an SVG file as a CSS
+background.
 TypeScript and JSX are compiled when a file is loaded
 ([oxc](https://oxc.rs)).
 

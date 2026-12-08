@@ -15,6 +15,108 @@ use super::{DomNode, Element};
 use crate::display::{Clip, Effect, Group, Node, Paint, Span, Style, TextNode, TextStroke};
 use crate::text::Text;
 
+/// An SVG file, as its `<svg>` would be in the page: attributes as React
+/// names them (`strokeWidth`, `className`, `xlinkHref`), `style`
+/// attributes as declarations; with the text of its `<style>` elements,
+/// its own style sheets.
+#[derive(Debug)]
+pub struct File {
+    pub root: Element,
+    pub sheets: Vec<String>,
+}
+
+const SVG_NS: &str = "http://www.w3.org/2000/svg";
+
+/// An SVG file's text as a `File`; an error if it isn't SVG.
+pub fn parse(text: &str) -> Result<File, String> {
+    let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+    let doc = roxmltree::Document::parse_with_options(text, options).map_err(|e| format!("can't read it as SVG: {e}"))?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "svg" || root.tag_name().namespace().is_some_and(|ns| ns != SVG_NS) {
+        return Err(format!("can't read it as SVG: its root is <{}>", root.tag_name().name()));
+    }
+    let mut sheets = Vec::new();
+    let root = file_element(root, &mut sheets);
+    Ok(File { root, sheets })
+}
+
+/// `stroke-width` as React names it: `strokeWidth`.
+fn camel(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut up = false;
+    for (i, c) in name.chars().enumerate() {
+        if c == '-' {
+            up = i > 0;
+        } else if up {
+            out.push(c.to_ascii_uppercase());
+            up = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn file_element(n: roxmltree::Node, sheets: &mut Vec<String>) -> Element {
+    let name = n.tag_name();
+    // What isn't in SVG's namespace (an editor's metadata) is no SVG element.
+    let t = if name.namespace().is_none_or(|ns| ns == SVG_NS) { name.name().to_string() } else { format!("ns:{}", name.name()) };
+    let mut a = serde_json::Map::new();
+    let mut s = serde_json::Map::new();
+    for at in n.attributes() {
+        let key = match (at.namespace(), at.name()) {
+            (Some("http://www.w3.org/1999/xlink"), "href") => "xlinkHref".to_string(),
+            (Some("http://www.w3.org/XML/1998/namespace"), "space") => "xmlSpace".to_string(),
+            (Some(_), _) => continue,
+            (None, "class") => "className".to_string(),
+            (None, "style") => {
+                for d in css::split(at.value(), ';') {
+                    if let Some((k, v)) = d.split_once(':') {
+                        let k = k.trim();
+                        let key = if k.starts_with("--") { k.to_string() } else { camel(&k.to_ascii_lowercase()) };
+                        s.insert(key, Value::String(v.trim().to_string()));
+                    }
+                }
+                continue;
+            }
+            (None, n) if n.starts_with("data-") || n.starts_with("aria-") => n.to_string(),
+            (None, n) => camel(n),
+        };
+        a.insert(key, Value::String(at.value().to_string()));
+    }
+    let mut c = Vec::new();
+    for child in n.children() {
+        if child.is_element() {
+            match child.tag_name().name() {
+                // A picture runs no scripts.
+                "script" => continue,
+                "style" => sheets.push(child.descendants().filter(|d| d.is_text()).filter_map(|d| d.text()).collect()),
+                _ => {}
+            }
+            c.push(DomNode::Element(file_element(child, sheets)));
+        } else if let Some(text) = child.text().filter(|_| child.is_text()) {
+            c.push(DomNode::Text(text.to_string()));
+        }
+    }
+    Element { t, s, a, c, v: None, pseudo: None }
+}
+
+impl File {
+    /// Its natural width and height (absolute lengths in its `width` and
+    /// `height`), and its proportions (its viewBox's, or else those), as
+    /// Chromium has them for a picture.
+    pub fn natural(&self) -> (Option<f64>, Option<f64>, Option<f64>) {
+        let size = |k: &str| self.root.attr(k).and_then(|v| number(&v)).filter(|v| *v >= 0.0);
+        let (w, h) = (size("width"), size("height"));
+        let ratio = match (view_box(&self.root), w, h) {
+            (Some(v), _, _) if v.2 > 0.0 && v.3 > 0.0 => Some(v.2 / v.3),
+            (_, Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some(w / h),
+            _ => None,
+        };
+        (w, h, ratio)
+    }
+}
+
 /// The size an `<svg>` has when CSS doesn't give it one.
 pub fn natural_size(el: &Element) -> (f32, f32) {
     let num = |k: &str| el.attr(k).and_then(|v| v.trim_end_matches("px").parse::<f32>().ok());
@@ -413,19 +515,35 @@ impl Lower<'_, '_> {
             if stops.len() == 1 {
                 return Ok(Some((Paint::Color(stops[0].1.clone()), None)));
             }
+            // A circle is round in the gradient's own space: where the
+            // transform to the shape's space doesn't keep angles (a box that
+            // isn't square, in bounding-box units), it is drawn in that space.
+            let k = to_user.as_coeffs();
+            let conformal = (k[0] - k[3]).abs() < 1e-9 && (k[1] + k[2]).abs() < 1e-9 || (k[0] + k[3]).abs() < 1e-9 && (k[1] - k[2]).abs() < 1e-9;
+            let (space, to) = if conformal { (None, to_user) } else { (Some(to_user), Affine::IDENTITY) };
             return Ok(Some(if g.linear {
-                let p0 = to_user * Point::new(g.coords[0], g.coords[1]);
-                let p1 = to_user * Point::new(g.coords[2], g.coords[3]);
+                // Its lines of one color are straight across its vector in
+                // its own space, so not across it in the shape's when the
+                // transform doesn't keep angles. It is still a linear
+                // gradient there: from where its start goes, along how its
+                // position grows in the shape's space.
+                let (a, b) = (Point::new(g.coords[0], g.coords[1]), Point::new(g.coords[2], g.coords[3]));
+                let d = b - a;
+                let det = k[0] * k[3] - k[1] * k[2];
+                if det.abs() < 1e-12 || d.hypot2() < 1e-18 {
+                    // Nowhere for it to go: its last color (SVG has that for a vector of no length).
+                    let last = stops.last().map(|s| s.1.clone()).unwrap();
+                    return Ok(Some((Paint::Color(last), None)));
+                }
+                let n = vello::kurbo::Vec2::new(k[3] * d.x - k[1] * d.y, -k[2] * d.x + k[0] * d.y) / (det * d.hypot2());
+                let p0 = to_user * a;
+                let p1 = p0 + n / n.hypot2();
                 (Paint::Linear { linear: [p0.x, p0.y, p1.x, p1.y], stops, repeat: false, straight: false }, None)
             } else {
                 let (c, f) = (Point::new(g.coords[0], g.coords[1]), Point::new(g.coords[3], g.coords[4]));
-                let k = to_user.as_coeffs();
-                // A circle stays one when the transform to the shape's space
-                // scales evenly; otherwise it is drawn in its own space.
-                let round = k[1].abs() < 1e-9 && k[2].abs() < 1e-9 && (k[0].abs() - k[3].abs()).abs() < 1e-9;
-                let (space, to) = if round { (None, to_user) } else { (Some(to_user), Affine::IDENTITY) };
+                let round = space.is_none();
                 let (c, f) = (to * c, to * f);
-                let r = g.coords[2] * if round { k[0].abs() } else { 1.0 };
+                let r = g.coords[2] * if round { k[0].hypot(k[1]) } else { 1.0 };
                 let paint = if (c - f).hypot() > 1e-9 {
                     // A focal point: from it (radius 0) out to the circle.
                     Paint::Conical { conical: [f.x, f.y, 0.0, c.x, c.y, r], stops, straight: false }
@@ -450,6 +568,7 @@ impl Lower<'_, '_> {
         let stroke = match p.stroke.as_deref() {
             Some(s) => match self.paint(s, p.stroke_opacity, p.color, bbox)? {
                 Some((_, Some(_))) => return Err("ngm can't stroke with a radial gradient stretched over the shape (in bounding-box units, on a shape that isn't square) yet".into()),
+
                 other => other.map(|(paint, _)| paint),
             },
             None => None,
@@ -1863,6 +1982,21 @@ mod tests {
         }
         // Definitions and what SVG doesn't know draw nothing, and aren't errors.
         assert!(draw(r##"{"t":"svg","c":[{"t":"title","c":["x"]},{"t":"defs"},{"t":"div"}]}"##).is_ok());
+    }
+
+    #[test]
+    fn stretched_linear_gradients_keep_their_lines() {
+        // Corner to corner of a box twice as wide as tall: its lines of one
+        // color run along the other diagonal, so the top right corner is
+        // halfway.
+        let nodes = draw(r##"{"t":"svg","c":[{"t":"linearGradient","a":{"id":"g","x1":0,"y1":0,"x2":1,"y2":1},"c":[{"t":"stop","a":{"offset":0,"stopColor":"#000"}},{"t":"stop","a":{"offset":1,"stopColor":"#fff"}}]},{"t":"rect","a":{"x":10,"y":10,"width":40,"height":20,"fill":"url(#g)","stroke":"url(#g)"}}]}"##).unwrap();
+        let Node::Group(g) = &nodes[0] else { panic!() };
+        let Node::Path { style, .. } = &g.children[0] else { panic!("{:?}", g.children) };
+        let Some(Paint::Linear { linear: [x0, y0, x1, y1], .. }) = style.fill else { panic!("{style:?}") };
+        let along = |x: f64, y: f64| ((x - x0) * (x1 - x0) + (y - y0) * (y1 - y0)) / ((x1 - x0).powi(2) + (y1 - y0).powi(2));
+        assert!(along(10.0, 10.0).abs() < 1e-9 && (along(50.0, 30.0) - 1.0).abs() < 1e-9);
+        assert!((along(50.0, 10.0) - 0.5).abs() < 1e-9 && (along(10.0, 30.0) - 0.5).abs() < 1e-9);
+        assert!(matches!(style.stroke, Some(Paint::Linear { .. })));
     }
 
     #[test]

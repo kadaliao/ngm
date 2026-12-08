@@ -35,6 +35,7 @@ taffy = { version = "0.16", default-features = false, features = ["std", "taffy_
 vello = "0.12.1"
 wuff = "0.2.10"
 base64 = "0.23"
+roxmltree = "0.21"
 
 [build-dependencies]
 cc = "1"

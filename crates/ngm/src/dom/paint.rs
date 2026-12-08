@@ -1784,6 +1784,18 @@ impl Lowering<'_, '_> {
                     content.extend(svg::lower(el, content_p, s.color, &s.decls, u, self.text).map_err(|e| format!("{e} in {}", super::describe(el)))?);
                 }
             }
+            Kind::Picture(p) => {
+                if s.visible {
+                    // Laid out as big as object-fit makes it, its own
+                    // viewport, which clips; then cut to the box.
+                    if let Some(at) = fitted(&s, &u, p.natural, content_p).map(|at| snapped(o, at)) {
+                        let nodes = svg::lower(&p.svg, at, p.root.color, &p.root.decls, p.units, self.text).map_err(|e| format!("{e} in an SVG picture"))?;
+                        let mut g = group(nodes);
+                        g.clip = Some(clip(at, &[(0.0, 0.0); 4], false));
+                        content.push(clipped_to(Node::Group(g), at, content_p, &r_content));
+                    }
+                }
+            }
             Kind::Canvas(el, (bw, bh)) => {
                 if s.visible {
                     self.canvas(&s, &u, el, (*bw as f64, *bh as f64), content_p, o, &r_content, &mut content)?;

@@ -176,11 +176,33 @@ pub struct Assets {
     sizes: Mutex<HashMap<String, (u32, u32)>>,
     /// The sheets of `<style>` elements, by their text.
     sheets: Mutex<HashMap<String, Arc<Sheet>>>,
+    /// Pictures that are SVG files, read; None for those that aren't.
+    svgs: Mutex<HashMap<String, Option<Arc<svg::File>>>>,
 }
 
 impl Assets {
     pub fn new(public: PathBuf) -> Assets {
-        Assets { public, sizes: Mutex::new(HashMap::new()), sheets: Mutex::new(HashMap::new()) }
+        Assets { public, sizes: Mutex::new(HashMap::new()), sheets: Mutex::new(HashMap::new()), svgs: Mutex::new(HashMap::new()) }
+    }
+
+    /// The picture at `path` as SVG, if it is an SVG file (by what is in
+    /// it: a download or a data: URL has no extension).
+    pub fn svg(&self, path: &str) -> Result<Option<Arc<svg::File>>, String> {
+        if let Some(f) = self.svgs.lock().unwrap().get(path) {
+            return Ok(f.clone());
+        }
+        let mut head = [0u8; 1024];
+        let n = std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).map_err(|e| format!("{path}: {e}"))?;
+        let start = String::from_utf8_lossy(&head[..n]);
+        let start = start.trim_start_matches('\u{feff}').trim_start();
+        let file = if ["<?xml", "<svg", "<!--", "<!DOCTYPE"].iter().any(|p| start.starts_with(p)) && (start.contains("<svg") || n == head.len()) {
+            let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+            Some(Arc::new(svg::parse(&text).map_err(|e| format!("{path}: {e}"))?))
+        } else {
+            None
+        };
+        self.svgs.lock().unwrap().insert(path.to_string(), file.clone());
+        Ok(file)
     }
 
     fn sheet(&self, text: &str, env: Env) -> Arc<Sheet> {
@@ -249,12 +271,25 @@ enum Kind<'d> {
     /// An `<svg>`, its elements' style sheet declarations in their `s`
     /// (`Builder::svg_styled`).
     Svg(Box<Element>),
+    /// A picture that is an SVG file.
+    Picture(Box<SvgPicture>),
     /// A canvas: its bitmap's size.
     Canvas(&'d Element, (u32, u32)),
     /// A run of text and inline elements, as one block; and the inline
     /// elements in it drawn with backgrounds or borders (as indexes into
     /// `Builder::decos`), each with the spans it holds.
     Text(TextNode, Vec<(usize, Vec<usize>)>),
+}
+
+/// An SVG file as a picture: a document of its own, styled by its own
+/// sheets only (`Builder::svg_picture`).
+struct SvgPicture {
+    svg: Element,
+    /// Its `<svg>`'s computed style, and what lengths there are relative to.
+    root: Computed,
+    units: css::Units,
+    /// The size it is fitted by (`object-fit`), or just its proportions.
+    natural: (f64, f64),
 }
 
 struct Item<'d> {
@@ -434,27 +469,37 @@ impl<'d> Builder<'d, '_> {
     /// as SVG has it. `parent` is `el`'s computed style.
     /// CSS animations on them stop the render, as on other elements.
     fn svg_styled(&self, el: &Element, parent: &Computed) -> Result<Element, String> {
+        self.svg_cascade(el, parent, &self.tree, &self.styles, false)
+    }
+
+    /// `svg_styled` in a document: the page's (`tree`, `styles`), or a
+    /// picture's own (`picture`), where text isn't drawn yet and only
+    /// pictures in data: URLs are (Chromium loads nothing else for one).
+    fn svg_cascade(&self, el: &Element, parent: &Computed, tree: &Tree, styles: &Styles, picture: bool) -> Result<Element, String> {
         let mut out = Element { t: el.t.clone(), s: el.s.clone(), a: el.a.clone(), c: Vec::with_capacity(el.c.len()), v: None, pseudo: None };
         for c in &el.c {
             out.c.push(match c {
                 DomNode::Element(child) => {
                     let inline = style::declarations(&child.s);
                     let mut own = presentation(child);
-                    match self.tree.of(child) {
-                        Some(node) if !self.styles.is_empty() => own.extend(self.styles.cascade(&self.tree, node, inline)),
+                    match tree.of(child) {
+                        Some(node) if !styles.is_empty() => own.extend(styles.cascade(tree, node, inline)),
                         _ => own.extend(inline),
                     }
                     // No HTML defaults: an <a> in an SVG isn't a link's color.
                     let computed = Computed::of(parent, &format!("svg:{}", child.t), &own, self.viewport);
                     if computed.display != Show::None {
-                        let cx = support::Context { keyframes: &|n| self.styles.has_keyframes(n), page: false, fixed: (false, false) };
+                        if picture && matches!(child.t.as_str(), "text" | "tspan" | "textPath") {
+                            return Err(format!("ngm can't draw text in an SVG picture yet (Chromium draws it without the page's fonts); outline it, or put the SVG in the page"));
+                        }
+                        let cx = support::Context { keyframes: &|n| styles.has_keyframes(n), page: false, fixed: (false, false) };
                         for key in ["animation", "webkitAnimation", "animationName", "webkitAnimationName"] {
                             if let Some(v) = computed.decls.get(key) {
                                 support::check(key, v, &cx).map_err(|e| format!("{e}, on {}", describe(child)))?;
                             }
                         }
                     }
-                    let mut styled = self.svg_styled(child, &computed)?;
+                    let mut styled = self.svg_cascade(child, &computed, tree, styles, picture)?;
                     styled.s = computed.decls.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
                     // Text is laid out in its font, as inherited.
                     if matches!(child.t.as_str(), "text" | "tspan" | "a" | "textPath") {
@@ -472,7 +517,7 @@ impl<'d> Builder<'d, '_> {
                     // A picture is found and measured now, as an <img>'s is.
                     if child.t == "image" && computed.display != Show::None {
                         let href = child.attr("href").or_else(|| child.attr("xlinkHref")).or_else(|| child.attr("xlink:href"));
-                        if let Some(src) = href.filter(|h| !h.trim().is_empty()) {
+                        if let Some(src) = href.filter(|h| !h.trim().is_empty() && (!picture || h.trim().starts_with("data:"))) {
                             let path = self.assets.path(&src).map_err(|e| format!("{e}, on {}", describe(child)))?;
                             let (w, h) = self.assets.size(&src, &path).map_err(|e| format!("{e}, on {}", describe(child)))?;
                             styled.s.insert("ngm:src".into(), Value::String(path));
@@ -485,6 +530,59 @@ impl<'d> Builder<'d, '_> {
             });
         }
         Ok(out)
+    }
+
+    /// An SVG file as an `<img>`'s picture (`style` the `<img>`'s): a
+    /// document of its own, which nothing of the page's style reaches,
+    /// styled by its own sheets.
+    fn svg_picture(&self, style: &Computed, file: &svg::File) -> Result<SvgPicture, String> {
+        let env = Env { viewport: self.viewport };
+        let styles = Styles::new(file.sheets.iter().map(|css| self.assets.sheet(css, env)).collect());
+        let nodes = [DomNode::Element(file.root.clone())];
+        let tree = Tree::new(&nodes);
+        let DomNode::Element(root) = &nodes[0] else { unreachable!() };
+        let base = Computed::root_with(styles.registered.clone());
+        let inline = style::declarations(&root.s);
+        let mut own = presentation(root);
+        match tree.of(root) {
+            Some(node) => own.extend(styles.cascade(&tree, node, inline)),
+            None => own.extend(inline),
+        }
+        let root_style = Computed::of(&base, "svg:svg", &own, self.viewport);
+        let cx = support::Context { keyframes: &|n| styles.has_keyframes(n), page: false, fixed: (false, false) };
+        for key in ["animation", "webkitAnimation", "animationName", "webkitAnimationName"] {
+            if let Some(v) = root_style.decls.get(key) {
+                support::check(key, v, &cx)?;
+            }
+        }
+        let mut svg = self.svg_cascade(root, &root_style, &tree, &styles, true)?;
+        let (w, h, ratio) = file.natural();
+        // With no viewBox but a width and height, Chromium makes one of
+        // them, and fits it without keeping proportions.
+        if let (None, Some(w), Some(h)) = (svg.attr("viewBox"), w, h) {
+            svg.a.insert("viewBox".into(), Value::String(format!("0 0 {w} {h}")));
+            svg.a.insert("preserveAspectRatio".into(), Value::String("none".into()));
+        }
+        let auto = |k: &str| style.get(k).is_none_or(|v| v == "auto");
+        let natural = match (w, h, ratio) {
+            (Some(w), Some(h), _) => (w, h),
+            (Some(w), None, Some(r)) => (w, w / r),
+            (None, Some(h), Some(r)) => (h * r, h),
+            (Some(w), None, None) => (w, 150.0),
+            (None, Some(h), None) => (300.0, h),
+            (None, None, Some(r)) => {
+                if auto("width") && auto("height") {
+                    return Err("ngm can't size an SVG picture that has only proportions (a viewBox, but no width and height of its own) yet; give the <img> a width or height".into());
+                }
+                if matches!(style.get("objectFit"), Some("none" | "scale-down")) {
+                    return Err("ngm can't fit an SVG picture that has only proportions by object-fit: none or scale-down yet".into());
+                }
+                (100.0 * r, 100.0)
+            }
+            (None, None, None) => (300.0, 150.0),
+        };
+        let units = root_style.units(self.viewport);
+        Ok(SvgPicture { svg, root: root_style, units, natural })
     }
 
     /// `style`, if ngm can draw it (or it isn't shown); an error naming
@@ -746,8 +844,18 @@ impl<'d> Builder<'d, '_> {
             "img" => {
                 let src = el.attr("src").ok_or("<img> without src")?;
                 let path = self.assets.path(&src)?;
-                let (w, h) = self.assets.size(&src, &path)?;
-                (Kind::Image(el, path, (w, h)), Some(Measure::Natural(w as f32, h as f32)))
+                match self.assets.svg(&path)? {
+                    Some(file) => {
+                        let name = if src.len() > 60 { format!("{}…", &src[..src.floor_char_boundary(60)]) } else { src.clone() };
+                        let picture = self.svg_picture(&style, &file).map_err(|e| format!("{e}, in the SVG picture {name}, on {}", describe(el)))?;
+                        let (w, h) = picture.natural;
+                        (Kind::Picture(Box::new(picture)), Some(Measure::Natural(w as f32, h as f32)))
+                    }
+                    None => {
+                        let (w, h) = self.assets.size(&src, &path)?;
+                        (Kind::Image(el, path, (w, h)), Some(Measure::Natural(w as f32, h as f32)))
+                    }
+                }
             }
             "video" => {
                 // A frame of the file at the time the element says, drawn
@@ -1240,6 +1348,7 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
                 Kind::Box => "box".to_string(),
                 Kind::Image(..) => "img".to_string(),
                 Kind::Svg(_) => "svg".to_string(),
+                Kind::Picture(_) => "img (svg)".to_string(),
                 Kind::Canvas(..) => "canvas".to_string(),
                 Kind::Text(n, _) => format!("text {:?}", n.spans.iter().map(|s| s.text.as_str()).collect::<String>().chars().take(30).collect::<String>()),
             };
@@ -2000,6 +2109,53 @@ mod tests {
             let err = clip_of(bad).unwrap_err();
             assert!(err.contains("clip-path"), "{bad}: {err}");
         }
+    }
+
+    #[test]
+    fn svg_pictures_are_documents_of_their_own() {
+        use base64::Engine;
+        let picture = |svg: &str, img: &str| -> Result<String, String> {
+            let src = format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(svg));
+            let json = format!(r##"[{{"t":"style","c":["rect {{ fill: #ff0000 }} body {{ color: #ff00ff }}"]}},{{"t":"img","a":{{"src":"{src}"}},"s":{{{img}}}}}]"##);
+            let mut text = Text::default();
+            let assets = Assets::new(PathBuf::from("/nonexistent"));
+            lower(&dom(&json), &mut text, &assets, &Styles::default(), 400.0, 200.0).map(|nodes| format!("{nodes:?}"))
+        };
+        // Its own sheet and style attributes; the page's rules and color don't reach it.
+        let svg = r##"<?xml version="1.0"?>
+            <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="40" height="20">
+              <style>.a { fill: #00ff00 }</style>
+              <defs><rect id="r" width="5" height="5"/></defs>
+              <rect class="a" width="10" height="10"/>
+              <rect style="fill: #0000ff; stroke-width: 2" x="10" width="10" height="10"/>
+              <use xlink:href="#r" x="30" fill="currentColor"/>
+            </svg>"##;
+        let out = picture(svg, "").unwrap();
+        assert!(out.contains("#00ff00ff") && out.contains("#0000ffff") && out.contains("#000000ff"), "{out}");
+        assert!(!out.contains("#ff0000") && !out.contains("#ff00ff"), "{out}");
+        // Laid out at its natural size: 40 by 20, or by its proportions.
+        let size = |img: &str| {
+            let mut text = Text::default();
+            let assets = Assets::new(PathBuf::from("/nonexistent"));
+            let src = format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(svg));
+            let json = format!(r##"[{{"t":"img","a":{{"src":"{src}"}},"s":{{"position":"absolute",{img}}}}}]"##);
+            let nodes = lower(&dom(&json), &mut text, &assets, &Styles::default(), 400.0, 200.0).unwrap();
+            fn clip(nodes: &[Node]) -> Option<[f64; 2]> {
+                nodes.iter().find_map(|n| match n {
+                    Node::Group(g) => g.clip.as_ref().map(|c| [c.width, c.height]).or_else(|| clip(&g.children)),
+                    _ => None,
+                })
+            }
+            clip(&nodes).unwrap()
+        };
+        assert_eq!(size(r#""top":0"#), [40.0, 20.0]);
+        assert_eq!(size(r#""width":80"#), [80.0, 40.0]);
+        // What it can't draw stops the render, naming the picture.
+        let text = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><text y="10">Hi</text></svg>"#;
+        assert!(picture(text, "").unwrap_err().contains("text in an SVG picture"));
+        let proportions = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><rect width="5" height="5"/></svg>"#;
+        assert!(picture(proportions, "").unwrap_err().contains("only proportions"));
+        assert!(picture(proportions, r#""width":80"#).is_ok());
     }
 
     #[test]

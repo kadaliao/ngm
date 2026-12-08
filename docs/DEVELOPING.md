@@ -171,7 +171,7 @@ until explained:
 | Leading | bench/remotion | 0 | 0.75 |
 | Stage | bench/remotion | 0 | 1.01 |
 | Canvas | bench/remotion | 0 | 0.46 |
-| Pictures | bench/remotion | 0 | 0.23 |
+| Pictures | bench/remotion | 0 | 0.33 |
 | Vectors | bench/remotion | 30 | 0.48 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
@@ -522,7 +522,13 @@ are noise: look at `uptime` first.
   `translate`, `rotate` and `scale` properties go before `transform`.
   A radial gradient in bounding-box units on a shape that isn't square
   is a circle in its own space, an ellipse on the shape: the fill is
-  drawn in a group with that transform, the path taken into it.
+  drawn in a group with that transform, the path taken into it. A
+  linear one's lines of one color are straight across its vector in its
+  own space, not on the shape (corner to corner of a wide box, they run
+  along the other diagonal); it is still a linear gradient on the shape,
+  from where its start goes, along how its position grows there
+  (`Lower::paint`). Drawn from the ends mapped, Pictures' logo was up to
+  25/255 off toward its corners.
   What svg.rs doesn't draw (`<textPath>`, `<foreignObject>`, markers,
   patterns, `<animate>`, clipping with text) stops the render;
   what Chromium doesn't draw either (`<defs>`, `<title>`, unknown
@@ -542,6 +548,22 @@ are noise: look at `uptime` first.
   `<svg>`, so one naming something elsewhere stops the render. `<image>`
   is found and measured in the cascade (`ngm:src`, `ngm:size`), as an
   `<img>` is, and fitted by preserveAspectRatio.
+- **An SVG file as a picture is a document of its own** (`svg::parse`,
+  `Builder::svg_picture`, `Kind::Picture`): read with roxmltree into the
+  elements React would make (`strokeWidth`, `className`, `xlinkHref`,
+  `style` as declarations), cascaded with its own `<style>` sheets only
+  (the page's rules, color and fonts don't reach it), drawn by svg.rs.
+  Measured in Chromium: its natural size is its `width` and `height`
+  when absolute, its proportions its viewBox's; `object-fit` gives the
+  box it is laid out in (its own viewport, which clips), and its viewBox
+  fits in that by preserveAspectRatio, so `fill` letterboxes; with no
+  viewBox but a width and height, one of those is made, fitted with
+  `none` (it stretches); with neither, it is 300 by 150 and drawn
+  unscaled. Chromium loads nothing for a picture: `<image>` other than
+  data: URLs draws nothing. Text stops the render (Chromium draws it
+  without the page's web fonts), as does a picture with only a viewBox
+  and no CSS size (it would fill its containing block). Read once per
+  file (`Assets::svg`, by what the file holds).
 - **An SVG filter is read as what its primitives make** (`svg.rs`, `Fx`),
   then matched to the effects the renderer has (`effects_of`,
   `under_of`): a blur, a color matrix (rows that don't read alpha, alpha

@@ -1,6 +1,9 @@
 // Pictures scaled as Chromium scales them: up, bilinearly; shrunk to half
 // or less, from copies halved as often as fits (none blended); with
-// image-rendering: pixelated or crisp-edges, the nearest pixel.
+// image-rendering: pixelated or crisp-edges, the nearest pixel. SVG files
+// as pictures: their own documents, drawn at the size they are shown,
+// fitted by object-fit and their own viewBox (one made of their width and
+// height, not keeping proportions, when they have none).
 
 import { AbsoluteFill, Img, interpolate, staticFile, useCurrentFrame } from "remotion";
 
@@ -20,6 +23,19 @@ export const Pictures: React.FC = () => {
   const checker = staticFile("checker.png");
   return (
     <AbsoluteFill style={{ background: "#0f172a", padding: 48, flexDirection: "row", flexWrap: "wrap", gap: 40, alignContent: "flex-start" }}>
+      <Pad title="SVG file: natural size, 2x">
+        <div style={{ display: "flex", gap: 16, alignItems: "flex-start" }}>
+          <Img src={staticFile("logo.svg")} />
+          <Img src={staticFile("logo.svg")} style={{ width: 320 }} />
+        </div>
+      </Pad>
+      <Pad title="SVG file: object-fit, no viewBox">
+        <div style={{ display: "flex", gap: 16, alignItems: "flex-start" }}>
+          <Img src={staticFile("logo.svg")} style={{ width: 160, height: 60, background: "#334155" }} />
+          <Img src={staticFile("logo.svg")} style={{ width: 120, height: 60, objectFit: "cover", borderRadius: 16 }} />
+          <Img src={staticFile("badge.svg")} style={{ width: 120, height: 60 }} />
+        </div>
+      </Pad>
       <Pad title="photo at 1/2.5">
         <Img src={photo} style={{ width: 320, height: 200 }} />
       </Pad>

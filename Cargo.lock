@@ -995,6 +995,7 @@ dependencies = [
  "parley",
  "png",
  "pollster",
+ "roxmltree",
  "rquickjs",
  "serde",
  "serde_json",
