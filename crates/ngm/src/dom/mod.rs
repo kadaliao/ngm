@@ -16,7 +16,7 @@ pub mod select;
 pub mod sheet;
 mod style;
 mod support;
-mod svg;
+pub mod svg;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -232,7 +232,9 @@ enum Kind<'d> {
     Box,
     /// A picture: its file and natural size.
     Image(&'d Element, String, (u32, u32)),
-    Svg(&'d Element),
+    /// An `<svg>`, its elements' style sheet declarations in their `s`
+    /// (`Builder::svg_styled`).
+    Svg(Box<Element>),
     /// A canvas: its bitmap's size.
     Canvas(&'d Element, (u32, u32)),
     /// A run of text and inline elements, as one block; and the inline
@@ -407,6 +409,41 @@ impl<'d> Builder<'d, '_> {
         let tag = if el.t == "a" && el.attr("href").is_none() { "span" } else { el.t.as_str() };
         let style = Computed::of(parent, tag, &own, self.viewport);
         self.checked(el, style, &own, parent)
+    }
+
+    /// A copy of `el`, an `<svg>` or an element in one, whose elements
+    /// have their declarations from style sheets and inline styles in
+    /// their `s`, `var()` filled in: svg.rs reads them before attributes,
+    /// as SVG has it. `parent` is `el`'s computed style.
+    /// CSS animations on them stop the render, as on other elements.
+    fn svg_styled(&self, el: &Element, parent: &Computed) -> Result<Element, String> {
+        let mut out = Element { t: el.t.clone(), s: el.s.clone(), a: el.a.clone(), c: Vec::with_capacity(el.c.len()), v: None, pseudo: None };
+        for c in &el.c {
+            out.c.push(match c {
+                DomNode::Element(child) => {
+                    let inline = style::declarations(&child.s);
+                    let own = match self.tree.of(child) {
+                        Some(node) if !self.styles.is_empty() => self.styles.cascade(&self.tree, node, inline),
+                        _ => inline,
+                    };
+                    // No HTML defaults: an <a> in an SVG isn't a link's color.
+                    let computed = Computed::of(parent, &format!("svg:{}", child.t), &own, self.viewport);
+                    if computed.display != Show::None {
+                        let cx = support::Context { keyframes: &|n| self.styles.has_keyframes(n), page: false, fixed: (false, false) };
+                        for key in ["animation", "webkitAnimation", "animationName", "webkitAnimationName"] {
+                            if let Some(v) = computed.decls.get(key) {
+                                support::check(key, v, &cx).map_err(|e| format!("{e}, on {}", describe(child)))?;
+                            }
+                        }
+                    }
+                    let mut styled = self.svg_styled(child, &computed)?;
+                    styled.s = computed.decls.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
+                    DomNode::Element(styled)
+                }
+                text => text.clone(),
+            });
+        }
+        Ok(out)
     }
 
     /// `style`, if ngm can draw it (or it isn't shown); an error naming
@@ -683,7 +720,8 @@ impl<'d> Builder<'d, '_> {
             }
             "svg" => {
                 let (w, h) = svg::natural_size(el);
-                (Kind::Svg(el), Some(Measure::Natural(w, h)))
+                let styled = self.svg_styled(el, &style).map_err(|e| format!("{e} in {}", describe(el)))?;
+                (Kind::Svg(Box::new(styled)), Some(Measure::Natural(w, h)))
             }
             "canvas" => {
                 // As big as its bitmap: the width and height it was given

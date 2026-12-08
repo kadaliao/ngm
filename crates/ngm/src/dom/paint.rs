@@ -1769,7 +1769,7 @@ impl Lowering<'_, '_> {
             }
             Kind::Svg(el) => {
                 if s.visible {
-                    content.extend(svg::lower(el, content_p, s.color, &s.decls)?);
+                    content.extend(svg::lower(el, content_p, s.color, &s.decls, u).map_err(|e| format!("{e} in {}", super::describe(el)))?);
                 }
             }
             Kind::Canvas(el, (bw, bh)) => {

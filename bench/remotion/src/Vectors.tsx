@@ -1,0 +1,128 @@
+// Inline SVG as Chromium draws it: style sheet rules on the elements in
+// it (with var()), CSS transforms about transform-origin and the
+// individual transform properties, paint-order, elliptical corners,
+// gradients that inherit from others and have a focal point, dashes in
+// percentages, lengths in em, a radial gradient stretched over an
+// ellipse.
+
+import { AbsoluteFill, interpolate, useCurrentFrame } from "remotion";
+
+const sheet = `
+.vec { --accent: #f97316; }
+.vec .accent { fill: var(--accent); }
+.vec .outline { stroke: #38bdf8; stroke-width: 6; fill: none; }
+.vec g.dim { opacity: 0.5; }
+.vec .spun { transform: rotate(30deg); transform-origin: center; transform-box: fill-box; }
+.vec .tilted { rotate: 20deg; transform-origin: 100px 60px; }
+.vec .grown { scale: 1.4 0.8; transform-origin: 50% 50%; transform-box: fill-box; }
+`;
+
+const label: React.CSSProperties = { color: "#cbd5e1", font: "16px Arial", marginBottom: 8 };
+
+const Pad: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => (
+  <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
+    <div style={label}>{title}</div>
+    {children}
+  </div>
+);
+
+export const Vectors: React.FC = () => {
+  const frame = useCurrentFrame();
+  const turn = interpolate(frame, [0, 59], [0, 90]);
+  return (
+    <AbsoluteFill className="vec" style={{ background: "#0f172a", padding: 48, flexDirection: "row", flexWrap: "wrap", gap: 40, alignContent: "flex-start" }}>
+      <style>{sheet}</style>
+      <Pad title="classes, var()">
+        <svg width={200} height={120} viewBox="0 0 200 120">
+          <rect className="accent" x={10} y={10} width={80} height={100} />
+          <circle className="outline" cx={145} cy={60} r={40} />
+        </svg>
+      </Pad>
+      <Pad title="group opacity">
+        <svg width={200} height={120}>
+          <g className="dim">
+            <rect x={10} y={10} width={120} height={80} fill="#22c55e" />
+            <rect x={70} y={40} width={120} height={70} fill="#22c55e" />
+          </g>
+        </svg>
+      </Pad>
+      <Pad title="transform-box: fill-box">
+        <svg width={200} height={120}>
+          <rect className="spun" x={60} y={30} width={80} height={60} fill="#a855f7" />
+          <rect x={60} y={30} width={80} height={60} fill="none" stroke="#475569" />
+        </svg>
+      </Pad>
+      <Pad title="rotate, scale">
+        <svg width={200} height={120}>
+          <rect className="tilted" x={40} y={40} width={120} height={40} fill="#eab308" />
+          <circle className="grown" cx={100} cy={60} r={20} fill="#ef4444" fillOpacity={0.8} />
+        </svg>
+      </Pad>
+      <Pad title="transform attribute, turning">
+        <svg width={200} height={120}>
+          <g transform={`translate(100 60) rotate(${turn}) scale(1.2, 0.8)`}>
+            <rect x={-40} y={-25} width={80} height={50} rx={10} fill="#14b8a6" />
+          </g>
+        </svg>
+      </Pad>
+      <Pad title="paint-order, miter">
+        <svg width={200} height={120}>
+          <path d="M20 100 L60 20 L100 100 Z" fill="#f43f5e" stroke="#fde68a" strokeWidth={12} paintOrder="stroke" strokeLinejoin="miter" />
+          <path d="M110 100 L150 20 L190 100 Z" fill="#f43f5e" stroke="#fde68a" strokeWidth={12} strokeMiterlimit={1.5} />
+        </svg>
+      </Pad>
+      <Pad title="elliptical corners">
+        <svg width={200} height={120}>
+          <rect x={10} y={10} width={180} height={100} rx={40} ry={20} fill="#3b82f6" />
+          <rect x={50} y={35} width={100} height={50} ry={25} fill="#1e3a8a" />
+        </svg>
+      </Pad>
+      <Pad title="gradients: href, focal point">
+        <svg width={200} height={120}>
+          <defs>
+            <linearGradient id="vec-base">
+              <stop offset="0" stopColor="#f59e0b" />
+              <stop offset="1" stopColor="#7c3aed" />
+            </linearGradient>
+            <linearGradient id="vec-down" href="#vec-base" x2="0" y2="1" />
+            <radialGradient id="vec-focal" fx="0.3" fy="0.3">
+              <stop offset="0" stopColor="#ffffff" />
+              <stop offset="1" stopColor="#0ea5e9" />
+            </radialGradient>
+          </defs>
+          <rect x={10} y={10} width={80} height={100} fill="url(#vec-down)" />
+          <ellipse cx={150} cy={60} rx={45} ry={55} fill="url(#vec-focal)" />
+        </svg>
+      </Pad>
+      <Pad title="dashes in %, em">
+        <svg width={200} height={120} style={{ fontSize: 10 }}>
+          <line x1={10} y1={30} x2={190} y2={30} stroke="#e2e8f0" strokeWidth={4} strokeDasharray="5% 2%" />
+          <line x1={10} y1={60} x2={190} y2={60} stroke="#e2e8f0" strokeWidth="0.6em" strokeDasharray="2em 1em" strokeLinecap="round" />
+          <circle cx="10em" cy="9.5em" r="1.5em" fill="#84cc16" />
+        </svg>
+      </Pad>
+      <Pad title="visibility, switch">
+        <svg width={200} height={120}>
+          <g visibility="hidden">
+            <rect x={10} y={10} width={80} height={100} fill="#ef4444" />
+            <rect x={30} y={30} width={40} height={60} fill="#22c55e" visibility="visible" />
+          </g>
+          <switch>
+            <circle cx={150} cy={60} r={40} fill="#06b6d4" />
+            <circle cx={150} cy={60} r={20} fill="#ef4444" />
+          </switch>
+        </svg>
+      </Pad>
+      <Pad title="nested svg, viewBox">
+        <svg width={200} height={120} viewBox="0 0 100 60">
+          <svg x={10} y={10} width={40} height={40} viewBox="0 0 10 10">
+            <circle cx={5} cy={5} r={5} fill="#f472b6" />
+          </svg>
+          <svg x={55} y={5} width={40} height={50} viewBox="0 0 10 10" preserveAspectRatio="xMidYMax meet">
+            <rect width={10} height={10} fill="#818cf8" />
+          </svg>
+        </svg>
+      </Pad>
+    </AbsoluteFill>
+  );
+};

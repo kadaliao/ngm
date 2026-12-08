@@ -458,14 +458,8 @@ fn canvas_color(s: String) -> Option<String> {
 /// made cubics and lines, in M, L, Q, C and Z. Up to the first command
 /// that doesn't read, as a browser draws it.
 fn svg_path(d: String) -> String {
-    use vello::kurbo::{BezPath, PathEl};
-    let parse = |s: &str| BezPath::from_svg(s).ok();
-    let path = parse(&d)
-        .or_else(|| {
-            let starts = d.char_indices().filter(|(_, c)| c.is_ascii_alphabetic() && !matches!(c, 'e' | 'E')).map(|(i, _)| i);
-            starts.collect::<Vec<_>>().into_iter().rev().find_map(|i| parse(&d[..i]))
-        })
-        .unwrap_or_default();
+    use vello::kurbo::PathEl;
+    let path = crate::dom::svg::path_data(&d);
     let mut out = String::new();
     for el in path.elements() {
         let s = match *el {

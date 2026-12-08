@@ -1,11 +1,12 @@
 //! Inline SVG as drawing nodes: shapes, groups, transforms, the painting
 //! attributes (inherited as SVG inherits them), and gradients defined in
-//! the same SVG.
+//! the same SVG. What Chromium would draw and this doesn't (text, `<use>`,
+//! clip paths, masks, filters, markers, patterns) stops the render.
 
 use std::collections::HashMap;
 
 use serde_json::Value;
-use vello::kurbo::{Affine, BezPath, Circle, Ellipse, Line, Rect, RoundedRect, Shape};
+use vello::kurbo::{Affine, BezPath, Circle, Ellipse, Line, Point, Rect, RoundedRect, Shape};
 
 use super::css::{self, Rgba};
 use super::{DomNode, Element};
@@ -42,82 +43,208 @@ struct Paints {
     dash: Option<Vec<f64>>,
     dash_offset: f64,
     even_odd: bool,
+    miter: f64,
+    /// `paint-order` puts the stroke under the fill.
+    stroke_first: bool,
+    /// `visibility` (inherited; a child can show itself again).
+    visible: bool,
     color: Rgba,
 }
 
 struct Gradient {
     linear: bool,
-    /// x1 y1 x2 y2, or cx cy r (and fx fy, ignored).
+    /// x1 y1 x2 y2, or cx cy r fx fy.
     coords: Vec<f64>,
     user_space: bool,
     transform: Affine,
     stops: Vec<(f64, String)>,
 }
 
-/// An attribute, or the same property in the element's style.
+/// Path data as a browser reads it: up to the first command that doesn't
+/// read.
+pub fn path_data(d: &str) -> BezPath {
+    let parse = |s: &str| BezPath::from_svg(s).ok();
+    parse(d)
+        .or_else(|| {
+            let starts = d.char_indices().filter(|(_, c)| c.is_ascii_alphabetic() && !matches!(c, 'e' | 'E')).map(|(i, _)| i);
+            starts.collect::<Vec<_>>().into_iter().rev().find_map(|i| parse(&d[..i]))
+        })
+        .unwrap_or_default()
+}
+
+/// `fillRule` as SVG writes it: `fill-rule`.
+fn kebab(name: &str) -> String {
+    name.chars().flat_map(|c| if c.is_ascii_uppercase() { vec!['-', c.to_ascii_lowercase()] } else { vec![c] }).collect()
+}
+
+/// SVG's properties that inherit.
+const INHERITED: &[&str] = &[
+    "fill", "stroke", "strokeWidth", "fillOpacity", "strokeOpacity", "strokeLinecap", "strokeLinejoin", "strokeDasharray",
+    "strokeDashoffset", "strokeMiterlimit", "fillRule", "paintOrder", "color", "visibility", "clipRule",
+];
+
+/// The element's property: from its style (style sheets and inline, as
+/// cascaded), or else its attribute. On a property that inherits,
+/// `inherit` and `unset` are the parent's: None.
 fn prop(el: &Element, name: &str) -> Option<String> {
     let from_style = el.s.get(name).and_then(|v| match v {
         Value::String(s) => Some(s.clone()),
         Value::Number(n) => Some(n.to_string()),
         _ => None,
     });
-    from_style.or_else(|| el.attr(name))
+    from_style
+        .or_else(|| el.attr(name))
+        .filter(|v| !(INHERITED.contains(&name) && matches!(v.trim(), "inherit" | "unset" | "revert" | "revert-layer")))
 }
 
+/// A number in user units: plain, px, or an absolute unit (pt, pc, in,
+/// cm, mm, Q). None for what isn't one (a percentage, em…).
 fn number(v: &str) -> Option<f64> {
-    v.trim().trim_end_matches("px").parse().ok()
+    let v = v.trim();
+    let split = v.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(v.len());
+    let (n, unit) = v.split_at(split);
+    let n: f64 = n.trim().parse().ok()?;
+    let k = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "px" => 1.0,
+        "pt" => 96.0 / 72.0,
+        "pc" => 16.0,
+        "in" => 96.0,
+        "cm" => 96.0 / 2.54,
+        "mm" => 96.0 / 25.4,
+        "q" => 96.0 / 101.6,
+        _ => return None,
+    };
+    Some(n * k)
 }
 
-/// A length that may be a percentage of `basis`.
-fn len(el: &Element, name: &str, basis: f64) -> f64 {
-    match prop(el, name) {
-        Some(v) if v.trim().ends_with('%') => v.trim().trim_end_matches('%').parse::<f64>().unwrap_or(0.0) / 100.0 * basis,
-        Some(v) => number(&v).unwrap_or(0.0),
-        None => 0.0,
+/// A length in user units, a percentage of `basis`: px and the absolute
+/// units, em, rem, the viewport's units, calc(). None for what isn't one.
+fn length(v: &str, basis: f64, u: &css::Units) -> Option<f64> {
+    let v = v.trim();
+    if let Some(n) = number(v) {
+        return Some(n);
     }
+    if let Some(p) = v.strip_suffix('%') {
+        return p.trim().parse::<f64>().ok().map(|p| p / 100.0 * basis);
+    }
+    css::length(v).filter(|l| !matches!(l, css::Length::Auto)).and_then(|l| l.px(u, basis as f32)).map(f64::from)
 }
 
-/// SVG's transform attribute (unitless degrees, rotation about a point).
-fn transform(v: &str) -> Affine {
+/// Whether `v` reads as a length to Chromium but not to `length`: one
+/// that must stop the render rather than count as 0.
+fn unread_length(v: &str) -> bool {
+    let v = v.trim();
+    v.trim_start_matches(['-', '+', '.']).starts_with(|c: char| c.is_ascii_digit()) && v.ends_with(|c: char| c.is_ascii_alphabetic())
+}
+
+/// An angle in degrees: plain (the attribute's), or with a CSS unit.
+fn degrees(v: &str) -> Option<f64> {
+    let v = v.trim();
+    for (unit, k) in [("deg", 1.0), ("grad", 0.9), ("rad", 180.0 / std::f64::consts::PI), ("turn", 360.0)] {
+        if let Some(n) = v.strip_suffix(unit) {
+            return n.trim().parse::<f64>().ok().map(|n| n * k);
+        }
+    }
+    v.parse().ok()
+}
+
+/// A transform: the attribute's (unitless degrees, rotation about a point)
+/// or CSS's on an SVG element (with units). One ngm can't read is an error.
+fn transform(v: &str) -> Result<Affine, String> {
     let mut m = Affine::IDENTITY;
     let mut rest = v.trim();
+    let bad = || format!("ngm can't do transform=\"{v}\" on an SVG element yet");
+    if rest == "none" {
+        return Ok(m);
+    }
     while let Some(open) = rest.find('(') {
         let name = rest[..open].trim().trim_start_matches(',').trim();
-        let Some(close) = rest[open..].find(')') else { break };
-        let args: Vec<f64> = rest[open + 1..open + close].split(|c: char| c == ',' || c.is_whitespace()).filter_map(|p| p.parse().ok()).collect();
+        let Some(close) = rest[open..].find(')') else { return Err(bad()) };
+        let raw: Vec<&str> = rest[open + 1..open + close].split(|c: char| c == ',' || c.is_whitespace()).filter(|p| !p.is_empty()).collect();
+        let angle = matches!(name, "rotate" | "rotateZ" | "skewX" | "skewY" | "skew");
+        let args: Vec<f64> = raw
+            .iter()
+            .enumerate()
+            .map(|(i, p)| if angle && (i == 0 || name == "skew") { degrees(p) } else { number(p) })
+            .collect::<Option<_>>()
+            .ok_or_else(bad)?;
         let a = |i: usize| args.get(i).copied().unwrap_or(0.0);
-        m *= match name {
-            "translate" => Affine::translate((a(0), a(1))),
-            "scale" => Affine::scale_non_uniform(a(0), args.get(1).copied().unwrap_or(a(0))),
-            "rotate" if args.len() >= 3 => Affine::rotate_about(a(0).to_radians(), vello::kurbo::Point::new(a(1), a(2))),
-            "rotate" => Affine::rotate(a(0).to_radians()),
-            "skewX" => Affine::skew(a(0).to_radians().tan(), 0.0),
-            "skewY" => Affine::skew(0.0, a(0).to_radians().tan()),
-            "matrix" if args.len() == 6 => Affine::new([a(0), a(1), a(2), a(3), a(4), a(5)]),
-            _ => Affine::IDENTITY,
+        m *= match (name, args.len()) {
+            ("translate", 1 | 2) => Affine::translate((a(0), a(1))),
+            ("translateX", 1) => Affine::translate((a(0), 0.0)),
+            ("translateY", 1) => Affine::translate((0.0, a(0))),
+            ("scale", 1 | 2) => Affine::scale_non_uniform(a(0), args.get(1).copied().unwrap_or(a(0))),
+            ("scaleX", 1) => Affine::scale_non_uniform(a(0), 1.0),
+            ("scaleY", 1) => Affine::scale_non_uniform(1.0, a(0)),
+            ("rotate", 3) => Affine::rotate_about(a(0).to_radians(), Point::new(a(1), a(2))),
+            ("rotate" | "rotateZ", 1) => Affine::rotate(a(0).to_radians()),
+            ("skewX", 1) => Affine::skew(a(0).to_radians().tan(), 0.0),
+            ("skewY", 1) => Affine::skew(0.0, a(0).to_radians().tan()),
+            ("skew", 1 | 2) => Affine::skew(a(0).to_radians().tan(), a(1).to_radians().tan()),
+            ("matrix", 6) => Affine::new([a(0), a(1), a(2), a(3), a(4), a(5)]),
+            _ => return Err(bad()),
         };
         rest = &rest[open + close + 1..];
     }
-    m
+    if !rest.trim().trim_matches(',').trim().is_empty() {
+        return Err(bad());
+    }
+    Ok(m)
 }
 
-fn collect_gradients(nodes: &[DomNode], out: &mut HashMap<String, Gradient>) {
+/// Every element with an id, by id: what `url(#…)` and `href` name.
+fn collect_ids<'e>(nodes: &'e [DomNode], out: &mut HashMap<String, &'e Element>) {
     for n in nodes {
         let DomNode::Element(el) = n else { continue };
+        if let Some(id) = el.attr("id") {
+            out.entry(id).or_insert(el);
+        }
+        collect_ids(&el.c, out);
+    }
+}
+
+/// What `href` (or `xlink:href`) names, without its `#`.
+fn href(el: &Element) -> Option<String> {
+    el.attr("href").or_else(|| el.attr("xlinkHref")).or_else(|| el.attr("xlink:href")).and_then(|h| h.trim().strip_prefix('#').map(str::to_string))
+}
+
+fn collect_gradients(ids: &HashMap<String, &Element>, out: &mut HashMap<String, Gradient>) -> Result<(), String> {
+    for (id, el) in ids {
         let linear = el.t == "linearGradient";
         if linear || el.t == "radialGradient" {
-            let Some(id) = el.attr("id") else { continue };
-            let user_space = el.attr("gradientUnits").as_deref() == Some("userSpaceOnUse");
+            // Attributes and stops it doesn't give come from the gradient its
+            // href names (and that one's), as SVG has it.
+            let mut chain = vec![*el];
+            while let Some(next) = href(chain[chain.len() - 1]).and_then(|h| ids.get(&h)).filter(|n| matches!(n.t.as_str(), "linearGradient" | "radialGradient")) {
+                if chain.iter().any(|c| std::ptr::eq(*c, *next)) || chain.len() > 16 {
+                    break;
+                }
+                chain.push(next);
+            }
+            let attr = |k: &str| chain.iter().find_map(|e| prop(e, k));
+            let user_space = attr("gradientUnits").as_deref() == Some("userSpaceOnUse");
+            if let Some(s) = attr("spreadMethod").filter(|s| s != "pad") {
+                return Err(format!("ngm can't do spreadMethod=\"{s}\" on a gradient in an <svg> yet"));
+            }
             let coord = |k: &str, d: f64| -> f64 {
-                match prop(el, k) {
+                match attr(k) {
                     Some(v) if v.trim().ends_with('%') => v.trim().trim_end_matches('%').parse::<f64>().unwrap_or(0.0) / 100.0,
                     Some(v) => number(&v).unwrap_or(d),
                     None => d,
                 }
             };
-            let coords = if linear { vec![coord("x1", 0.0), coord("y1", 0.0), coord("x2", 1.0), coord("y2", 0.0)] } else { vec![coord("cx", 0.5), coord("cy", 0.5), coord("r", 0.5)] };
+            let coords = if linear {
+                vec![coord("x1", 0.0), coord("y1", 0.0), coord("x2", 1.0), coord("y2", 0.0)]
+            } else {
+                let (cx, cy) = (coord("cx", 0.5), coord("cy", 0.5));
+                if attr("fr").is_some_and(|v| number(&v).is_none_or(|n| n != 0.0)) {
+                    return Err("ngm can't do fr on a radial gradient in an <svg> yet".into());
+                }
+                vec![cx, cy, coord("r", 0.5), coord("fx", cx), coord("fy", cy)]
+            };
+            let owner = chain.iter().find(|e| e.c.iter().any(|c| matches!(c, DomNode::Element(s) if s.t == "stop"))).copied().unwrap_or(el);
             let mut stops = Vec::new();
-            for s in &el.c {
+            for s in &owner.c {
                 let DomNode::Element(stop) = s else { continue };
                 if stop.t != "stop" {
                     continue;
@@ -128,79 +255,195 @@ fn collect_gradients(nodes: &[DomNode], out: &mut HashMap<String, Gradient>) {
                 });
                 let mut c = prop(stop, "stopColor").and_then(|v| css::color(&v)).unwrap_or([0.0, 0.0, 0.0, 1.0]);
                 c[3] *= prop(stop, "stopOpacity").and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
+                // Offsets never go back.
+                let offset = stops.last().map_or(offset, |l: &(f64, String)| offset.max(l.0));
                 stops.push((offset.clamp(0.0, 1.0), css::hex(c)));
             }
-            let transform = el.attr("gradientTransform").map_or(Affine::IDENTITY, |v| transform(&v));
-            out.insert(id, Gradient { linear, coords, user_space, transform, stops });
+            let transform = match attr("gradientTransform") {
+                Some(v) => transform(&v)?,
+                None => Affine::IDENTITY,
+            };
+            out.insert(id.clone(), Gradient { linear, coords, user_space, transform, stops });
         }
-        collect_gradients(&el.c, out);
     }
+    Ok(())
 }
 
-struct Lower {
+struct Lower<'e> {
     gradients: HashMap<String, Gradient>,
+    ids: HashMap<String, &'e Element>,
+    /// What em, rem and the viewport's units are: the `<svg>`'s.
+    units: css::Units,
 }
 
-impl Lower {
-    /// A fill or stroke value as a paint for a shape with bounding box `bbox`.
-    fn paint(&self, value: &str, opacity: f64, color: Rgba, bbox: Rect) -> Option<Paint> {
+impl Lower<'_> {
+    /// Property `name` of `el` as a length, a percentage of `basis`; 0 if
+    /// not given or not a length (as Chromium reads a bad attribute).
+    fn len(&self, el: &Element, name: &str, basis: f64) -> Result<f64, String> {
+        let Some(v) = prop(el, name) else { return Ok(0.0) };
+        match length(&v, basis, &self.units) {
+            Some(n) => Ok(n),
+            None if unread_length(&v) => Err(format!("ngm can't do {}=\"{v}\" on <{}> yet", kebab(name), el.t)),
+            None => Ok(0.0),
+        }
+    }
+
+    /// A fill or stroke value as a paint for a shape with bounding box
+    /// `bbox`, and the space it is in when that isn't the shape's: a
+    /// radial gradient's circle that is an ellipse on the shape.
+    fn paint(&self, value: &str, opacity: f64, color: Rgba, bbox: Rect) -> Result<Option<(Paint, Option<Affine>)>, String> {
         let value = value.trim();
         if value == "none" || value.is_empty() {
-            return None;
+            return Ok(None);
         }
-        if let Some(id) = value.strip_prefix("url(").and_then(|v| v.strip_suffix(')')) {
+        if let Some(rest) = value.strip_prefix("url(") {
+            let Some((id, fallback)) = rest.split_once(')') else { return Ok(None) };
             let id = id.trim().trim_matches(|c| c == '"' || c == '\'').trim_start_matches('#');
-            let g = self.gradients.get(id)?;
+            let Some(g) = self.gradients.get(id) else {
+                if let Some(el) = self.ids.get(id) {
+                    return Err(format!("ngm can't fill or stroke with a <{}> in an <svg> yet", el.t));
+                }
+                // Nothing of that name: the fallback, or nothing.
+                return if fallback.trim().is_empty() { Ok(None) } else { self.paint(fallback, opacity, color, bbox) };
+            };
+            // A gradient on a shape with no width or height paints nothing
+            // (bounding-box units).
+            if !g.user_space && (bbox.width() <= 0.0 || bbox.height() <= 0.0) {
+                return Ok(None);
+            }
             // Bounding-box units map 0..1 onto the shape's box.
             let to_user = if g.user_space { g.transform } else { Affine::new([bbox.width(), 0.0, 0.0, bbox.height(), bbox.x0, bbox.y0]) * g.transform };
-            let stops = g.stops.iter().map(|(o, c)| (*o, fade(c, opacity))).collect();
-            return Some(if g.linear {
-                let p0 = to_user * vello::kurbo::Point::new(g.coords[0], g.coords[1]);
-                let p1 = to_user * vello::kurbo::Point::new(g.coords[2], g.coords[3]);
-                Paint::Linear { linear: [p0.x, p0.y, p1.x, p1.y], stops, repeat: false, straight: false }
+            let stops: Vec<(f64, String)> = g.stops.iter().map(|(o, c)| (*o, fade(c, opacity))).collect();
+            if stops.is_empty() {
+                return Ok(None);
+            }
+            if stops.len() == 1 {
+                return Ok(Some((Paint::Color(stops[0].1.clone()), None)));
+            }
+            return Ok(Some(if g.linear {
+                let p0 = to_user * Point::new(g.coords[0], g.coords[1]);
+                let p1 = to_user * Point::new(g.coords[2], g.coords[3]);
+                (Paint::Linear { linear: [p0.x, p0.y, p1.x, p1.y], stops, repeat: false, straight: false }, None)
             } else {
-                let c = to_user * vello::kurbo::Point::new(g.coords[0], g.coords[1]);
-                let scale = to_user.as_coeffs();
-                let r = g.coords[2] * ((scale[0].abs() + scale[3].abs()) / 2.0);
-                Paint::Radial { radial: [c.x, c.y, r], stops, inner: 0.0, repeat: false, straight: false }
-            });
+                let (c, f) = (Point::new(g.coords[0], g.coords[1]), Point::new(g.coords[3], g.coords[4]));
+                let k = to_user.as_coeffs();
+                // A circle stays one when the transform to the shape's space
+                // scales evenly; otherwise it is drawn in its own space.
+                let round = k[1].abs() < 1e-9 && k[2].abs() < 1e-9 && (k[0].abs() - k[3].abs()).abs() < 1e-9;
+                let (space, to) = if round { (None, to_user) } else { (Some(to_user), Affine::IDENTITY) };
+                let (c, f) = (to * c, to * f);
+                let r = g.coords[2] * if round { k[0].abs() } else { 1.0 };
+                let paint = if (c - f).hypot() > 1e-9 {
+                    // A focal point: from it (radius 0) out to the circle.
+                    Paint::Conical { conical: [f.x, f.y, 0.0, c.x, c.y, r], stops, straight: false }
+                } else {
+                    Paint::Radial { radial: [c.x, c.y, r], stops, inner: 0.0, repeat: false, straight: false }
+                };
+                (paint, space)
+            }));
         }
-        let mut c = if value.eq_ignore_ascii_case("currentcolor") { color } else { css::color(value)? };
+        let Some(mut c) = (if value.eq_ignore_ascii_case("currentcolor") { Some(color) } else { css::color(value) }) else { return Ok(None) };
         c[3] *= opacity as f32;
-        Some(Paint::Color(css::hex(c)))
+        Ok(Some((Paint::Color(css::hex(c)), None)))
     }
 
-    fn style(&self, p: &Paints, bbox: Rect) -> Style {
-        Style {
-            fill: p.fill.as_deref().and_then(|f| self.paint(f, p.fill_opacity, p.color, bbox)),
-            stroke: p.stroke.as_deref().and_then(|s| self.paint(s, p.stroke_opacity, p.color, bbox)),
+    /// The shape's style, and the space its fill is in when that isn't the
+    /// shape's (`paint`).
+    fn style(&self, p: &Paints, bbox: Rect) -> Result<(Style, Option<Affine>), String> {
+        let (fill, space) = match p.fill.as_deref() {
+            Some(f) => self.paint(f, p.fill_opacity, p.color, bbox)?.map_or((None, None), |(paint, space)| (Some(paint), space)),
+            None => (None, None),
+        };
+        let stroke = match p.stroke.as_deref() {
+            Some(s) => match self.paint(s, p.stroke_opacity, p.color, bbox)? {
+                Some((_, Some(_))) => return Err("ngm can't stroke with a radial gradient stretched over the shape (in bounding-box units, on a shape that isn't square) yet".into()),
+                other => other.map(|(paint, _)| paint),
+            },
+            None => None,
+        };
+        Ok((Style {
+            fill,
+            stroke,
             stroke_width: p.stroke_width,
             opacity: 1.0,
             cap: p.cap.clone(),
             join: p.join.clone(),
-            miter: None,
+            miter: Some(p.miter),
             dash: p.dash.clone(),
             dash_offset: p.dash_offset,
             even_odd: p.even_odd,
-        }
+        }, space))
     }
 
-    fn element(&self, el: &Element, inherited: &Paints, viewport: (f64, f64), out: &mut Vec<Node>) {
+    /// `el` drawn into `out`; an error names the element.
+    fn element(&self, el: &Element, inherited: &Paints, viewport: (f64, f64), out: &mut Vec<Node>) -> Result<(), String> {
+        self.draw(el, inherited, viewport, out).map_err(|e| if e.contains(", on <") { e } else { format!("{e}, on {}", super::describe(el)) })
+    }
+
+    fn draw(&self, el: &Element, inherited: &Paints, viewport: (f64, f64), out: &mut Vec<Node>) -> Result<(), String> {
         let mut p = inherited.clone();
-        if prop(el, "display").as_deref() == Some("none") || prop(el, "visibility").as_deref() == Some("hidden") {
-            return;
+        if prop(el, "display").as_deref() == Some("none") {
+            return Ok(());
+        }
+        // Not drawn: definitions (drawn where they are used, if at all),
+        // and elements SVG doesn't know.
+        const DRAWN: &[&str] = &["path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "g", "svg", "a", "switch"];
+        match el.t.as_str() {
+            t if DRAWN.contains(&t) => {}
+            "text" | "tspan" | "textPath" | "use" | "image" | "foreignObject" => {
+                return Err(format!("ngm can't draw <{}> yet", el.t));
+            }
+            "animate" | "animateTransform" | "animateMotion" | "set" => {
+                return Err(format!("<{}>: SVG animations run on a clock, not the frame; animate with useCurrentFrame() and interpolate()", el.t));
+            }
+            _ => return Ok(()),
+        }
+        // An animation element animates its parent, a shape too.
+        if let Some(a) = el.c.iter().find_map(|c| match c {
+            DomNode::Element(a) if matches!(a.t.as_str(), "animate" | "animateTransform" | "animateMotion" | "set") => Some(a),
+            _ => None,
+        }) {
+            return Err(format!("<{}>: SVG animations run on a clock, not the frame; animate with useCurrentFrame() and interpolate()", a.t));
+        }
+        // What changes the picture and isn't done: an error, not a picture
+        // without it.
+        for key in ["clipPath", "mask", "filter", "markerStart", "markerMid", "markerEnd", "marker"] {
+            if let Some(v) = prop(el, key).filter(|v| v.trim() != "none") {
+                return Err(format!("ngm can't do {}=\"{v}\" yet", kebab(key)));
+            }
+        }
+        if let Some(v) = prop(el, "shapeRendering").filter(|v| matches!(v.trim(), "crispEdges" | "optimizeSpeed")) {
+            return Err(format!("ngm can't do shape-rendering=\"{v}\" (drawing without anti-aliasing) yet"));
+        }
+        if let Some(v) = prop(el, "vectorEffect").filter(|v| v.trim() != "none") {
+            return Err(format!("ngm can't do vector-effect=\"{v}\" yet"));
+        }
+        // CSS on an element in an SVG that changes the picture.
+        for (key, fine) in [("mixBlendMode", "normal"), ("maskImage", "none"), ("offsetPath", "none"), ("outlineStyle", "none"), ("backdropFilter", "none")] {
+            if let Some(v) = el.s.get(key).and_then(Value::as_str).filter(|v| v.trim() != fine) {
+                return Err(format!("ngm can't do {}: {v} on an element in an SVG yet", kebab(key)));
+            }
+        }
+        if let Some(v) = prop(el, "visibility") {
+            p.visible = !matches!(v.trim(), "hidden" | "collapse");
         }
         if let Some(v) = prop(el, "color").and_then(|v| css::color(&v)) {
             p.color = v;
         }
         if let Some(v) = prop(el, "fill") {
-            p.fill = Some(v);
+            p.fill = Some(if v.trim() == "initial" { "black".into() } else { v });
         }
         if let Some(v) = prop(el, "stroke") {
-            p.stroke = Some(v);
+            p.stroke = Some(if v.trim() == "initial" { "none".into() } else { v });
         }
-        if let Some(v) = prop(el, "strokeWidth").and_then(|v| number(&v)) {
-            p.stroke_width = v;
+        // Percentages of the viewport's diagonal over √2.
+        let diagonal = viewport.0.hypot(viewport.1) / 2f64.sqrt();
+        if let Some(v) = prop(el, "strokeWidth") {
+            match length(&v, diagonal, &self.units) {
+                Some(w) if w >= 0.0 => p.stroke_width = w,
+                None if unread_length(&v) => return Err(format!("ngm can't do stroke-width=\"{v}\" on <{}> yet", el.t)),
+                _ => {}
+            }
         }
         if let Some(v) = prop(el, "fillOpacity").and_then(|v| v.parse().ok()) {
             p.fill_opacity = v;
@@ -215,34 +458,80 @@ impl Lower {
             p.join = Some(v);
         }
         if let Some(v) = prop(el, "strokeDasharray") {
-            let d: Vec<f64> = v.split(|c: char| c == ',' || c.is_whitespace()).filter_map(number).collect();
-            p.dash = if d.is_empty() { None } else if d.len() % 2 == 1 { Some([d.clone(), d].concat()) } else { Some(d) };
+            let parts: Vec<&str> = v.split(|c: char| c == ',' || c.is_whitespace()).filter(|p| !p.is_empty()).collect();
+            let d: Option<Vec<f64>> = parts.iter().map(|p| length(p, diagonal, &self.units)).collect();
+            p.dash = match d {
+                _ if v.trim() == "none" => None,
+                // One it can't read, or with a negative length: none.
+                Some(d) if !d.is_empty() && d.iter().all(|x| *x >= 0.0) && d.iter().any(|x| *x > 0.0) => {
+                    Some(if d.len() % 2 == 1 { [d.clone(), d].concat() } else { d })
+                }
+                None if parts.iter().any(|p| unread_length(p) && length(p, diagonal, &self.units).is_none()) => {
+                    return Err(format!("ngm can't do stroke-dasharray=\"{v}\" on <{}> yet", el.t));
+                }
+                _ => None,
+            };
         }
-        if let Some(v) = prop(el, "strokeDashoffset").and_then(|v| number(&v)) {
-            p.dash_offset = v;
+        if let Some(v) = prop(el, "strokeDashoffset") {
+            match length(&v, diagonal, &self.units) {
+                Some(o) => p.dash_offset = o,
+                None if unread_length(&v) => return Err(format!("ngm can't do stroke-dashoffset=\"{v}\" on <{}> yet", el.t)),
+                None => {}
+            }
         }
         if let Some(v) = prop(el, "fillRule") {
             p.even_odd = v == "evenodd";
         }
+        if let Some(v) = prop(el, "strokeMiterlimit").and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| *v >= 1.0) {
+            p.miter = v;
+        }
+        if let Some(v) = prop(el, "paintOrder") {
+            let order: Vec<&str> = v.split_whitespace().filter(|w| *w != "markers").collect();
+            p.stroke_first = order.first() == Some(&"stroke");
+        }
         let (vw, vh) = viewport;
         let shape: Option<BezPath> = match el.t.as_str() {
-            "path" => prop(el, "d").and_then(|d| BezPath::from_svg(&d).ok()),
+            "path" => prop(el, "d")
+                .map(|d| {
+                    // CSS's `d: path("…")`.
+                    let inner = d.trim().strip_prefix("path(").and_then(|r| r.strip_suffix(')')).map(|r| r.trim().trim_matches(|c| c == '"' || c == '\'').to_string());
+                    path_data(inner.as_deref().unwrap_or(&d))
+                })
+                .filter(|p| !p.elements().is_empty()),
             "rect" => {
-                let (x, y, w, h) = (len(el, "x", vw), len(el, "y", vh), len(el, "width", vw), len(el, "height", vh));
-                let rx = prop(el, "rx").map(|_| len(el, "rx", vw));
-                let ry = prop(el, "ry").map(|_| len(el, "ry", vh));
-                let r = rx.or(ry).unwrap_or(0.0).min(w / 2.0).min(h / 2.0);
-                (w > 0.0 && h > 0.0).then(|| if r > 0.0 { RoundedRect::new(x, y, x + w, y + h, r).to_path(0.1) } else { Rect::new(x, y, x + w, y + h).to_path(0.1) })
+                let (x, y, w, h) = (self.len(el, "x", vw)?, self.len(el, "y", vh)?, self.len(el, "width", vw)?, self.len(el, "height", vh)?);
+                // rx and ry: each the other when one is missing ("auto").
+                let given = |k: &str, basis: f64| -> Result<Option<f64>, String> {
+                    Ok(match prop(el, k) {
+                        Some(v) if v.trim() != "auto" => Some(self.len(el, k, basis)?).filter(|r| *r >= 0.0),
+                        _ => None,
+                    })
+                };
+                let (rx, ry) = (given("rx", vw)?, given("ry", vh)?);
+                let (rx, ry) = (rx.or(ry).unwrap_or(0.0).min(w / 2.0), ry.or(rx).unwrap_or(0.0).min(h / 2.0));
+                (w > 0.0 && h > 0.0).then(|| {
+                    if rx <= 0.0 || ry <= 0.0 {
+                        Rect::new(x, y, x + w, y + h).to_path(0.1)
+                    } else if (rx - ry).abs() < 1e-9 {
+                        RoundedRect::new(x, y, x + w, y + h, rx).to_path(0.1)
+                    } else {
+                        // Elliptical corners: a round rect scaled.
+                        let k = rx / ry;
+                        let mut path = RoundedRect::new(0.0, 0.0, w / k, h, ry).to_path(0.1);
+                        path.apply_affine(Affine::translate((x, y)) * Affine::scale_non_uniform(k, 1.0));
+                        path
+                    }
+                })
             }
             "circle" => {
-                let r = len(el, "r", (vw.hypot(vh)) / 2f64.sqrt());
-                (r > 0.0).then(|| Circle::new((len(el, "cx", vw), len(el, "cy", vh)), r).to_path(0.1))
+                let r = self.len(el, "r", (vw.hypot(vh)) / 2f64.sqrt())?;
+                (r > 0.0).then(|| Ok::<_, String>(Circle::new((self.len(el, "cx", vw)?, self.len(el, "cy", vh)?), r).to_path(0.1))).transpose()?
             }
             "ellipse" => {
-                let (rx, ry) = (len(el, "rx", vw), len(el, "ry", vh));
-                (rx > 0.0 && ry > 0.0).then(|| Ellipse::new((len(el, "cx", vw), len(el, "cy", vh)), (rx, ry), 0.0).to_path(0.1))
+                let (rx, ry) = (self.len(el, "rx", vw)?, self.len(el, "ry", vh)?);
+                (rx > 0.0 && ry > 0.0).then(|| Ok::<_, String>(Ellipse::new((self.len(el, "cx", vw)?, self.len(el, "cy", vh)?), (rx, ry), 0.0).to_path(0.1))).transpose()?
             }
-            "line" => Some(Line::new((len(el, "x1", vw), len(el, "y1", vh)), (len(el, "x2", vw), len(el, "y2", vh))).to_path(0.1)),
+            "line" => Some(Line::new((self.len(el, "x1", vw)?, self.len(el, "y1", vh)?), (self.len(el, "x2", vw)?, self.len(el, "y2", vh)?)).to_path(0.1)),
             "polyline" | "polygon" => prop(el, "points").map(|pts| {
                 let v: Vec<f64> = pts.split(|c: char| c == ',' || c.is_whitespace()).filter_map(|s| s.parse().ok()).collect();
                 let mut path = BezPath::new();
@@ -261,48 +550,172 @@ impl Lower {
             _ => None,
         };
         let mut children = Vec::new();
+        let mut bounds = None;
         if let Some(path) = shape {
             // Lines have no inside to fill.
             if el.t == "line" {
                 p.fill = None;
             }
-            let style = self.style(&p, path.bounding_box());
-            if style.fill.is_some() || style.stroke.is_some() {
-                children.push(Node::Path { d: path.to_svg(), style });
+            bounds = Some(path.bounding_box());
+            let (style, space) = self.style(&p, path.bounding_box())?;
+            if p.visible && (style.fill.is_some() || style.stroke.is_some()) {
+                if (p.stroke_first || space.is_some()) && style.fill.is_some() && style.stroke.is_some() {
+                    let stroke = Node::Path { d: path.to_svg(), style: Style { fill: None, ..style.clone() } };
+                    let fill = fill_in(&path, Style { stroke: None, ..style }, space);
+                    // paint-order: the stroke, then the fill over it.
+                    if p.stroke_first {
+                        children.push(stroke);
+                        children.extend(fill);
+                    } else {
+                        children.extend(fill);
+                        children.push(stroke);
+                    }
+                } else {
+                    children.extend(fill_in(&path, style, space));
+                }
             }
         } else if matches!(el.t.as_str(), "g" | "svg" | "a" | "switch") {
             let mut inner_viewport = viewport;
             let mut place = Affine::IDENTITY;
             if el.t == "svg" {
                 // A nested viewport.
-                let (x, y) = (len(el, "x", vw), len(el, "y", vh));
-                let (w, h) = (prop(el, "width").map_or(vw, |_| len(el, "width", vw)), prop(el, "height").map_or(vh, |_| len(el, "height", vh)));
+                let (x, y) = (self.len(el, "x", vw)?, self.len(el, "y", vh)?);
+                let w = if prop(el, "width").is_some() { self.len(el, "width", vw)? } else { vw };
+                let h = if prop(el, "height").is_some() { self.len(el, "height", vh)? } else { vh };
                 place = Affine::translate((x, y)) * fit(el, w, h);
                 inner_viewport = view_box(el).map_or((w, h), |v| (v.2, v.3));
             }
-            for c in &el.c {
-                if let DomNode::Element(child) = c {
-                    self.element(child, &p, inner_viewport, &mut children);
-                }
+            let kids = el.c.iter().filter_map(|c| match c {
+                DomNode::Element(child) => Some(child),
+                _ => None,
+            });
+            // A switch draws its first child (none of them asks for a
+            // feature or language).
+            let kids: Vec<&Element> = if el.t == "switch" { kids.take(1).collect() } else { kids.collect() };
+            for child in kids {
+                self.element(child, &p, inner_viewport, &mut children)?;
             }
             if place != Affine::IDENTITY && !children.is_empty() {
                 children = vec![Node::Group(Group { matrix: Some(place.as_coeffs()), ..plain(children) })];
             }
         }
         if children.is_empty() {
-            return;
+            return Ok(());
         }
         let mut g = plain(children);
-        if let Some(t) = prop(el, "transform") {
-            g.matrix = Some(transform(&t).as_coeffs());
+        let given = |k: &str| prop(el, k).filter(|v| !matches!(v.trim(), "none" | "initial" | "unset" | "revert" | "revert-layer"));
+        let (t, tr, ro, sc) = (given("transform"), given("translate"), given("rotate"), given("scale"));
+        if t.is_some() || tr.is_some() || ro.is_some() || sc.is_some() {
+            // The box transforms are about: the view box, or with
+            // transform-box: fill-box, the element's own.
+            let reference = match el.s.get("transformBox").and_then(Value::as_str).map(str::trim) {
+                None | Some("view-box") => Rect::new(0.0, 0.0, vw, vh),
+                Some("fill-box" | "content-box") => bounds.or_else(|| node_bounds(&g.children)).unwrap_or(Rect::ZERO),
+                Some(other) => return Err(format!("ngm can't do transform-box: {other} on an element in an SVG yet")),
+            };
+            let bad = |k: &str, v: &str| format!("ngm can't do {k}: {v} on an element in an SVG yet");
+            // translate, rotate, scale, then transform, as CSS has them.
+            let mut m = Affine::IDENTITY;
+            if let Some(v) = tr {
+                let w: Vec<&str> = v.split_whitespace().collect();
+                let at = |i: usize, basis: f64| w.get(i).map_or(Some(0.0), |x| length(x, basis, &self.units));
+                match (w.len(), at(0, reference.width()), at(1, reference.height()), w.get(2).map(|z| length(z, 0.0, &self.units))) {
+                    (1..=3, Some(x), Some(y), None | Some(Some(0.0))) => m *= Affine::translate((x, y)),
+                    _ => return Err(bad("translate", &v)),
+                }
+            }
+            if let Some(v) = ro {
+                let w: Vec<&str> = v.split_whitespace().collect();
+                let angle = match w.as_slice() {
+                    [a] | ["z", a] | [a, "z"] | ["0", "0", "1", a] => degrees(a).filter(|_| a.ends_with(|c: char| c.is_ascii_alphabetic()) || a.trim() == "0"),
+                    _ => None,
+                };
+                m *= Affine::rotate(angle.ok_or_else(|| bad("rotate", &v))?.to_radians());
+            }
+            if let Some(v) = sc {
+                let w: Vec<Option<f64>> = v
+                    .split_whitespace()
+                    .map(|x| match x.strip_suffix('%') {
+                        Some(p) => p.parse::<f64>().ok().map(|p| p / 100.0),
+                        None => x.parse().ok(),
+                    })
+                    .collect();
+                match w.as_slice() {
+                    [Some(s)] => m *= Affine::scale(*s),
+                    [Some(x), Some(y)] | [Some(x), Some(y), Some(1.0)] => m *= Affine::scale_non_uniform(*x, *y),
+                    _ => return Err(bad("scale", &v)),
+                }
+            }
+            if let Some(t) = t {
+                m *= transform(&t)?;
+            }
+            // About transform-origin (0 0 unless given: Chromium's sheet
+            // has it so for elements in an SVG).
+            if let Some(o) = el.s.get("transformOrigin").and_then(Value::as_str) {
+                let origin = origin_of(o, reference, &self.units).ok_or_else(|| bad("transform-origin", o))?;
+                m = Affine::translate(origin.to_vec2()) * m * Affine::translate(-origin.to_vec2());
+            } else if reference.origin() != Point::ZERO {
+                m = Affine::translate(reference.origin().to_vec2()) * m * Affine::translate(-reference.origin().to_vec2());
+            }
+            g.matrix = Some(m.as_coeffs());
         }
-        g.opacity = prop(el, "opacity").and_then(|v| v.parse().ok()).unwrap_or(1.0);
+        g.opacity = prop(el, "opacity").and_then(|v| match v.trim().strip_suffix('%') {
+            Some(pc) => pc.trim().parse::<f64>().ok().map(|n| n / 100.0),
+            None => v.trim().parse().ok(),
+        }).unwrap_or(1.0).clamp(0.0, 1.0);
         if g.matrix.is_none() && g.opacity >= 1.0 {
             out.extend(g.children);
         } else {
             out.push(Node::Group(g));
         }
+        Ok(())
     }
+}
+
+/// Where `transform-origin` puts the origin in `reference`: keywords,
+/// percentages and lengths (px); None for what ngm can't read.
+fn origin_of(v: &str, reference: Rect, u: &css::Units) -> Option<Point> {
+    let words: Vec<&str> = v.split_whitespace().collect();
+    if words.is_empty() || words.len() > 3 || words.get(2).is_some_and(|z| length(z, 0.0, u) != Some(0.0)) {
+        return None;
+    }
+    // Keywords that name an axis go to it, whatever the order; lengths
+    // are x then y; what is left is the center.
+    let (w, h) = (reference.width(), reference.height());
+    let (mut x, mut y) = (None, None);
+    for (i, word) in words.iter().take(2).enumerate() {
+        match *word {
+            "top" => y = Some(0.0),
+            "bottom" => y = Some(h),
+            "left" => x = Some(0.0),
+            "right" => x = Some(w),
+            "center" => {}
+            _ if i == 0 => x = Some(length(word, w, u)?),
+            _ => y = Some(length(word, h, u)?),
+        }
+    }
+    Some(Point::new(reference.x0 + x.unwrap_or(w / 2.0), reference.y0 + y.unwrap_or(h / 2.0)))
+}
+
+/// What the nodes cover, in their own coordinates.
+fn node_bounds(nodes: &[Node]) -> Option<Rect> {
+    nodes.iter().filter_map(|n| match n {
+        Node::Path { d, .. } => BezPath::from_svg(d).ok().map(|p| p.bounding_box()),
+        Node::Group(g) => node_bounds(&g.children).map(|b| g.transform().transform_rect_bbox(b)),
+        _ => None,
+    }).reduce(|a, b| a.union(b))
+}
+
+/// `path` with `style`, its fill in `space` when there is one: the path
+/// taken into that space and drawn back out of it.
+fn fill_in(path: &BezPath, style: Style, space: Option<Affine>) -> Option<Node> {
+    let Some(space) = space else { return Some(Node::Path { d: path.to_svg(), style }) };
+    if space.determinant().abs() < 1e-12 {
+        return None;
+    }
+    let mut inner = path.clone();
+    inner.apply_affine(space.inverse());
+    Some(Node::Group(Group { matrix: Some(space.as_coeffs()), ..plain(vec![Node::Path { d: inner.to_svg(), style }]) }))
 }
 
 fn plain(children: Vec<Node>) -> Group {
@@ -335,10 +748,12 @@ fn fit(el: &Element, w: f64, h: f64) -> Affine {
 
 /// An `<svg>` element drawn into its content box `b`; `color` is what
 /// currentColor means.
-pub fn lower(el: &Element, b: Rect, color: Rgba, style: &HashMap<String, String>) -> Result<Vec<Node>, String> {
+pub fn lower(el: &Element, b: Rect, color: Rgba, style: &HashMap<String, String>, units: css::Units) -> Result<Vec<Node>, String> {
+    let mut ids = HashMap::new();
+    collect_ids(&el.c, &mut ids);
     let mut gradients = HashMap::new();
-    collect_gradients(&el.c, &mut gradients);
-    let l = Lower { gradients };
+    collect_gradients(&ids, &mut gradients)?;
+    let l = Lower { gradients, ids, units };
     let p = Paints {
         fill: Some("black".into()),
         stroke: None,
@@ -350,6 +765,9 @@ pub fn lower(el: &Element, b: Rect, color: Rgba, style: &HashMap<String, String>
         dash: None,
         dash_offset: 0.0,
         even_odd: false,
+        miter: 4.0,
+        stroke_first: false,
+        visible: true,
         color,
     };
     // The svg's own painting attributes apply to its children.
@@ -366,7 +784,7 @@ pub fn lower(el: &Element, b: Rect, color: Rgba, style: &HashMap<String, String>
     root.a.remove("opacity");
     let viewport = view_box(el).map_or((b.width(), b.height()), |v| (v.2, v.3));
     let mut out = Vec::new();
-    l.element(&root, &p, viewport, &mut out);
+    l.element(&root, &p, viewport, &mut out)?;
     let place = Affine::translate((b.x0, b.y0)) * fit(el, b.width(), b.height());
     Ok(vec![Node::Group(Group { matrix: Some(place.as_coeffs()), ..plain(out) })])
 }
@@ -383,7 +801,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(natural_size(&el), (24.0, 24.0));
-        let nodes = lower(&el, Rect::new(0.0, 0.0, 48.0, 48.0), [1.0, 0.0, 0.0, 1.0], &HashMap::new()).unwrap();
+        let nodes = lower(&el, Rect::new(0.0, 0.0, 48.0, 48.0), [1.0, 0.0, 0.0, 1.0], &HashMap::new(), css::Units { font_size: 16.0, root_font_size: 16.0, viewport: (100.0, 100.0) }).unwrap();
         let Node::Group(g) = &nodes[0] else { panic!() };
         assert_eq!(g.matrix.unwrap()[0], 2.0);
         assert_eq!(g.children.len(), 2);
@@ -391,5 +809,65 @@ mod tests {
         assert!(style.fill.is_none());
         assert!(matches!(&style.stroke, Some(Paint::Color(c)) if c == "#ff0000ff"));
         assert_eq!(style.cap.as_deref(), Some("round"));
+    }
+
+    const UNITS: css::Units = css::Units { font_size: 10.0, root_font_size: 16.0, viewport: (100.0, 100.0) };
+
+    fn draw(json: &str) -> Result<Vec<Node>, String> {
+        let el: Element = serde_json::from_str(json).unwrap();
+        lower(&el, Rect::new(0.0, 0.0, 100.0, 100.0), [0.0, 0.0, 0.0, 1.0], &HashMap::new(), UNITS)
+    }
+
+    #[test]
+    fn styles_beat_attributes() {
+        // A style sheet's fill (in `s`, as cascaded) over the attribute;
+        // an em length in the element's style; `inherit` is the parent's.
+        let nodes = draw(r##"{"t":"svg","c":[{"t":"g","a":{"fill":"blue"},"c":[
+            {"t":"rect","s":{"fill":"#ff0000","width":"2em"},"a":{"fill":"green","width":5,"height":5}},
+            {"t":"rect","s":{"fill":"inherit"},"a":{"width":5,"height":5}}]}]}"##).unwrap();
+        let Node::Group(root) = &nodes[0] else { panic!() };
+        let paths: Vec<_> = root.children.iter().filter_map(|n| if let Node::Path { d, style } = n { Some((d, style)) } else { None }).collect();
+        assert!(matches!(&paths[0].1.fill, Some(Paint::Color(c)) if c == "#ff0000ff"));
+        assert!(paths[0].0.contains("20"), "{}", paths[0].0);
+        assert!(matches!(&paths[1].1.fill, Some(Paint::Color(c)) if c == "#0000ffff"));
+    }
+
+    #[test]
+    fn what_isnt_drawn_stops() {
+        for (json, says) in [
+            (r##"{"t":"svg","c":[{"t":"text","c":["Hi"]}]}"##, "<text>"),
+            (r##"{"t":"svg","c":[{"t":"rect","a":{"width":5,"height":5,"clipPath":"url(#c)"}}]}"##, "clip-path"),
+            (r##"{"t":"svg","c":[{"t":"pattern","a":{"id":"p"}},{"t":"rect","a":{"width":5,"height":5,"fill":"url(#p)"}}]}"##, "<pattern>"),
+            (r##"{"t":"svg","c":[{"t":"rect","a":{"width":5,"height":5},"c":[{"t":"animate"}]}]}"##, "clock"),
+        ] {
+            let e = draw(json).unwrap_err();
+            assert!(e.contains(says), "{e}");
+        }
+        // Definitions and what SVG doesn't know draw nothing, and aren't errors.
+        assert!(draw(r##"{"t":"svg","c":[{"t":"title","c":["x"]},{"t":"defs"},{"t":"div"}]}"##).is_ok());
+    }
+
+    #[test]
+    fn stretched_radial_gradients_are_drawn_in_their_space() {
+        let nodes = draw(r##"{"t":"svg","c":[{"t":"radialGradient","a":{"id":"g"},"c":[
+            {"t":"stop","a":{"offset":0,"stopColor":"white"}},{"t":"stop","a":{"offset":1,"stopColor":"black"}}]},
+            {"t":"rect","a":{"x":10,"y":10,"width":80,"height":40,"fill":"url(#g)"}}]}"##).unwrap();
+        let Node::Group(root) = &nodes[0] else { panic!() };
+        let Node::Group(space) = &root.children[0] else { panic!("{:?}", root.children) };
+        assert_eq!(space.matrix, Some([80.0, 0.0, 0.0, 40.0, 10.0, 10.0]));
+        let Node::Path { style, .. } = &space.children[0] else { panic!() };
+        assert!(matches!(&style.fill, Some(Paint::Radial { radial: [0.5, 0.5, 0.5], .. })));
+    }
+
+    #[test]
+    fn css_transforms_turn_about_their_origin() {
+        // rotate: 90deg about the center of the element's own box.
+        let nodes = draw(r##"{"t":"svg","c":[{"t":"rect","s":{"rotate":"90deg","transformOrigin":"center","transformBox":"fill-box"},
+            "a":{"x":10,"y":10,"width":20,"height":20}}]}"##).unwrap();
+        let Node::Group(root) = &nodes[0] else { panic!() };
+        let Node::Group(g) = &root.children[0] else { panic!() };
+        let m = Affine::new(g.matrix.unwrap());
+        let p = m * Point::new(10.0, 10.0);
+        assert!((p.x - 30.0).abs() < 1e-9 && (p.y - 10.0).abs() < 1e-9, "{p:?}");
     }
 }

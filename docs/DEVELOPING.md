@@ -172,6 +172,7 @@ until explained:
 | Stage | bench/remotion | 0 | 1.01 |
 | Canvas | bench/remotion | 0 | 0.48 |
 | Pictures | bench/remotion | 0 | 0.23 |
+| Vectors | bench/remotion | 30 | 0.23 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -509,6 +510,23 @@ are noise: look at `uptime` first.
   picture, a photo at 1/2.5 shimmered (Pictures: 0.55 to 0.24). With
   `--gl=angle` Chromium leaves a faint ripple (±16) at 1/2.56 that ngm
   doesn't have. A `<video>`'s frames aren't halved (Chromium's aren't).
+- **The elements in an `<svg>` are cascaded too** (`Builder::svg_styled`):
+  each gets its style sheet and inline declarations, `var()` filled in,
+  in a copy of the SVG that svg.rs reads, the style before the attribute
+  (a presentation attribute is the weakest author style). Without it a
+  Tailwind `fill-sky-500` or `rotate-45` on a `<path>` did nothing, and
+  `animate-spin` on one wasn't caught. CSS animations there are checked
+  as anywhere else. A CSS transform on an element in an SVG is about
+  `transform-origin`, 0 0 unless given (Chromium's sheet), in the view box
+  or, with `transform-box: fill-box`, the element's bounding box; the
+  `translate`, `rotate` and `scale` properties go before `transform`.
+  A radial gradient in bounding-box units on a shape that isn't square
+  is a circle in its own space, an ellipse on the shape: the fill is
+  drawn in a group with that transform, the path taken into it.
+  What svg.rs doesn't draw (`<text>`, `<use>`, `<image>`, clip paths,
+  masks, filters, markers, patterns, `<animate>`) stops the render; what
+  Chromium doesn't draw either (`<defs>`, `<title>`, unknown elements)
+  is passed over.
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma
