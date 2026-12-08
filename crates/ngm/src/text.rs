@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use parley::{Alignment, AlignmentOptions, BreakReason, FontContext, FontFamily, FontFeatures, FontStyle, FontVariations, FontWeight, IndentOptions, InlineBox, Layout, LayoutContext, LineHeight, PositionedLayoutItem, StyleProperty, VerticalAlign, YieldData};
+use parley::{Alignment, AlignmentOptions, BreakReason, FontContext, FontFamily, FontFeatures, FontStyle, FontVariations, FontWeight, IndentOptions, InlineBox, Layout, LayoutContext, LineHeight, PositionedLayoutItem, TextStyle, VerticalAlign, YieldData};
 
 use crate::display::{Atomic, Breaks, Decoration, Leading, LineBreak, LineStyle, OverflowWrap, Thickness, VAlign, WordBreak, WrapStyle};
 use vello::kurbo::{Affine, BezPath, Circle, Join, PathEl, Point, Rect, Shape, Stroke};
@@ -34,6 +34,7 @@ struct RunKey {
     atomic: Option<[u32; 3]>,
     valign: (u8, u32),
     leading: Option<(u8, u32)>,
+    inline: Option<u32>,
     word_spacing: u32,
     breaks: Breaks,
 }
@@ -52,6 +53,9 @@ struct Key {
     /// text-indent: pixels, fraction, each-line, hanging.
     indent: Option<(u32, u32, bool, bool)>,
     wrap: WrapStyle,
+    /// The inline elements: size, weight, font, italic, vertical-align,
+    /// line height, parent.
+    inlines: Vec<(u32, u32, String, bool, (u8, u32), (u8, u32), Option<u32>)>,
 }
 
 /// A run with the node's defaults filled in.
@@ -69,25 +73,19 @@ struct Run {
     atomic: Option<Atomic>,
     valign: VAlign,
     leading: Option<Leading>,
+    inline: Option<usize>,
     word_spacing: f32,
     breaks: Breaks,
 }
 
-/// A run's own line height, if the text's isn't it (at the run's size).
-fn own_leading(r: &Run, node: &TextNode) -> Option<LineHeight> {
-    let l = r.leading?;
-    let same = match (l, node.line_height) {
-        (Leading::Normal, None) => true,
-        (Leading::Times(m), Some(n)) => m == n,
-        (Leading::Px(px), Some(n)) => (px - n * r.size).abs() < 1e-3,
-        _ => false,
-    };
-    (!same).then_some(match l {
-        Leading::Normal => LineHeight::MetricsRelative(1.0),
-        Leading::Times(m) => LineHeight::FontSizeRelative(m),
-        Leading::Px(px) => LineHeight::Absolute(px),
-    })
+fn leading_key(l: Leading) -> (u8, u32) {
+    match l {
+        Leading::Normal => (0, 0),
+        Leading::Times(m) => (1, m.to_bits()),
+        Leading::Px(px) => (2, px.to_bits()),
+    }
 }
+
 
 /// A span's piece of a line (`Text::fragments`).
 pub struct Fragment {
@@ -155,6 +153,7 @@ fn runs(node: &TextNode) -> Vec<Run> {
             atomic: s.atomic,
             valign: s.valign,
             leading: s.leading,
+            inline: s.inline,
             word_spacing: s.word_spacing,
             breaks: s.breaks,
         })
@@ -189,74 +188,99 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
         }
         ranges.push(start..text.len());
     }
-    let mut builder = layouts.ranged_builder(fonts, &text, 1.0, true);
+    let mut builder = layouts.style_run_builder(fonts, 1.0, true);
     // Where Chromium breaks between ASCII punctuation (not after the
     // `/` in a URL), and after any run of spaces.
     builder.set_line_break_override(Some(CHROMIUM_BREAKS));
-    // None is CSS's `normal`: the font's own ascent, descent and gap.
+    // The root: each line's strut, as CSS has it, the block's own font
+    // and line height (None is CSS's `normal`: the font's own ascent,
+    // descent and gap).
+    let family = |f: &str| FontFamily::Source(Cow::Owned(f.to_string()));
     let line_height = node.line_height.map_or(LineHeight::MetricsRelative(1.0), LineHeight::FontSizeRelative);
-    builder.push_default(StyleProperty::LineHeight(line_height));
-    // Each line's strut, as CSS has it: the block's own font.
-    builder.push_default(StyleProperty::FontSize(node.size));
-    builder.push_default(StyleProperty::FontWeight(FontWeight::new(node.weight)));
-    builder.push_default(StyleProperty::FontFamily(FontFamily::Source(Cow::Owned(node.font.clone().unwrap_or_else(|| DEFAULT_FONT.to_string())))));
+    let root = TextStyle {
+        font_family: family(node.font.as_deref().unwrap_or(DEFAULT_FONT)),
+        font_size: node.size,
+        font_weight: FontWeight::new(node.weight),
+        line_height,
+        brush: u32::MAX,
+        ..TextStyle::default()
+    };
+    builder.push_style(root, None);
+    let leading = |l: Leading| match l {
+        Leading::Normal => LineHeight::MetricsRelative(1.0),
+        Leading::Times(m) => LineHeight::FontSizeRelative(m),
+        Leading::Px(px) => LineHeight::Absolute(px),
+    };
+    // The inline elements' boxes, each in the one it is in: their own
+    // vertical-align is against that one's.
+    let mut inline_styles: Vec<Option<u16>> = vec![None; node.inlines.len()];
+    fn inline_style(k: usize, node: &TextNode, styles: &mut Vec<Option<u16>>, builder: &mut parley::StyleRunBuilder<'_, u32>, leading: &dyn Fn(Leading) -> LineHeight) -> u16 {
+        if let Some(i) = styles[k] {
+            return i;
+        }
+        let e = &node.inlines[k];
+        let parent = e.parent.map(|p| inline_style(p, node, styles, builder, leading));
+        let style = TextStyle {
+            font_family: FontFamily::Source(Cow::Owned(e.font.clone())),
+            font_size: e.size,
+            font_weight: FontWeight::new(e.weight),
+            font_style: if e.italic { FontStyle::Italic } else { FontStyle::Normal },
+            line_height: leading(e.leading),
+            vertical_align: vertical(e.valign),
+            brush: u32::MAX,
+            ..TextStyle::default()
+        };
+        let i = builder.push_style(style, parent);
+        styles[k] = Some(i);
+        i
+    }
     for b in boxes {
         builder.push_inline_box(b);
     }
     for (i, r) in runs.iter().enumerate() {
-        let range = ranges[i].clone();
-        builder.push(StyleProperty::Brush(i as u32), range.clone());
-        builder.push(StyleProperty::FontSize(r.size), range.clone());
-        builder.push(StyleProperty::FontWeight(FontWeight::new(r.weight)), range.clone());
-        builder.push(StyleProperty::FontFamily(FontFamily::Source(Cow::Owned(r.font.clone()))), range.clone());
-        // font-optical-sizing: auto, as browsers do: fonts with an optical
-        // size axis (SF Pro, Inter…) get the size drawn.
-        builder.push(StyleProperty::FontVariations(FontVariations::Source(Cow::Owned(format!("\"opsz\" {}", r.size)))), range.clone());
-        if r.spacing != 0.0 {
-            builder.push(StyleProperty::LetterSpacing(r.spacing), range.clone());
-        }
-        if r.italic {
-            builder.push(StyleProperty::FontStyle(FontStyle::Italic), range.clone());
-        }
-        if let Some(f) = &r.features {
-            builder.push(StyleProperty::FontFeatures(FontFeatures::Source(Cow::Owned(f.clone()))), range.clone());
-        }
-        if r.atomic.is_none() && r.valign != VAlign::Baseline {
-            builder.push(StyleProperty::VerticalAlign(vertical(r.valign)), range.clone());
-        }
-        if let Some(l) = own_leading(r, node) {
-            builder.push(StyleProperty::LineHeight(l), range.clone());
-        }
-        if r.word_spacing != 0.0 {
-            builder.push(StyleProperty::WordSpacing(r.word_spacing), range.clone());
-        }
-        builder.push(
-            StyleProperty::WordBreak(match r.breaks.word {
+        // A run is its element's text: placed as the element is (its
+        // vertical-align, in the element it is in); a box standing in the
+        // line is placed against it (`InlineBox::vertical_align`).
+        let (parent, valign) = match r.inline.filter(|k| *k < node.inlines.len()) {
+            Some(k) => (node.inlines[k].parent.map(|p| inline_style(p, node, &mut inline_styles, &mut builder, &leading)), node.inlines[k].valign),
+            None => (None, if r.atomic.is_some() { VAlign::Baseline } else { r.valign }),
+        };
+        let style = TextStyle {
+            font_family: family(&r.font),
+            font_size: r.size,
+            font_weight: FontWeight::new(r.weight),
+            font_style: if r.italic { FontStyle::Italic } else { FontStyle::Normal },
+            // font-optical-sizing: auto, as browsers do: fonts with an
+            // optical size axis (SF Pro, Inter…) get the size drawn.
+            font_variations: FontVariations::Source(Cow::Owned(format!("\"opsz\" {}", r.size))),
+            font_features: r.features.as_ref().map_or(FontFeatures::empty(), |f| FontFeatures::Source(Cow::Owned(f.clone()))),
+            letter_spacing: r.spacing,
+            word_spacing: r.word_spacing,
+            line_height: r.leading.map_or(line_height, leading),
+            vertical_align: vertical(valign),
+            word_break: match r.breaks.word {
                 WordBreak::Normal => parley::WordBreak::Normal,
                 WordBreak::BreakAll => parley::WordBreak::BreakAll,
                 WordBreak::KeepAll => parley::WordBreak::KeepAll,
-            }),
-            range.clone(),
-        );
-        builder.push(
-            StyleProperty::OverflowWrap(match r.breaks.overflow {
+            },
+            overflow_wrap: match r.breaks.overflow {
                 OverflowWrap::Normal => parley::OverflowWrap::Normal,
                 OverflowWrap::BreakWord => parley::OverflowWrap::BreakWord,
                 OverflowWrap::Anywhere => parley::OverflowWrap::Anywhere,
-            }),
-            range.clone(),
-        );
-        // Chromium's `auto` lets small kana and the like start a line, as
-        // `normal` does.
-        builder.push(
-            StyleProperty::LineBreak(match r.breaks.line {
+            },
+            // Chromium's `auto` lets small kana and the like start a
+            // line, as `normal` does.
+            line_break: match r.breaks.line {
                 LineBreak::Auto | LineBreak::Normal => parley::LineBreak::Normal,
                 LineBreak::Loose => parley::LineBreak::Loose,
                 LineBreak::Strict => parley::LineBreak::Strict,
                 LineBreak::Anywhere => parley::LineBreak::Anywhere,
-            }),
-            range.clone(),
-        );
+            },
+            brush: i as u32,
+            ..TextStyle::default()
+        };
+        let index = builder.push_style(style, parent);
+        builder.push_style_run(index, ranges[i].clone());
     }
     let mut layout = builder.build(&text);
     let alignment = match align {
@@ -855,11 +879,8 @@ impl Text {
                     after: r.after.to_bits(),
                     atomic: r.atomic.map(|a| [a.width.to_bits(), a.height.to_bits(), a.baseline.map_or(u32::MAX, f32::to_bits)]),
                     valign: valign_key(r.valign),
-                    leading: r.leading.map(|l| match l {
-                        Leading::Normal => (0, 0),
-                        Leading::Times(m) => (1, m.to_bits()),
-                        Leading::Px(px) => (2, px.to_bits()),
-                    }),
+                    leading: r.leading.map(leading_key),
+                    inline: r.inline.map(|k| k as u32),
                     word_spacing: r.word_spacing.to_bits(),
                     breaks: r.breaks,
                 })
@@ -872,6 +893,7 @@ impl Text {
             ellipsis: node.ellipsis.map(f32::to_bits),
             indent: node.indent.map(|i| (i.px.to_bits(), i.fraction.to_bits(), i.each_line, i.hanging)),
             wrap: node.wrap,
+            inlines: node.inlines.iter().map(|e| (e.size.to_bits(), e.weight.to_bits(), e.font.clone(), e.italic, valign_key(e.valign), leading_key(e.leading), e.parent.map(|p| p as u32))).collect(),
         };
         if self.cache.len() >= CACHE_LIMIT && !self.cache.contains_key(&key) {
             self.cache.clear();
@@ -884,7 +906,7 @@ impl Text {
                 return layout;
             }
             // The ellipsis, in the block's font.
-            let dots = [Run { text: ELLIPSIS.into(), size: node.size, weight: node.weight, font: node.font.clone().unwrap_or_else(|| DEFAULT_FONT.to_string()), italic: node.italic, spacing: 0.0, features: None, before: 0.0, after: 0.0, atomic: None, valign: VAlign::Baseline, leading: None, word_spacing: 0.0, breaks: Breaks::default() }];
+            let dots = [Run { text: ELLIPSIS.into(), size: node.size, weight: node.weight, font: node.font.clone().unwrap_or_else(|| DEFAULT_FONT.to_string()), italic: node.italic, spacing: 0.0, features: None, before: 0.0, after: 0.0, atomic: None, valign: VAlign::Baseline, leading: None, inline: None, word_spacing: 0.0, breaks: Breaks::default() }];
             let room = build(fonts, layouts, &dots, node, None, 0).0.width();
             match truncate(&layout, &runs, &ranges, node.clamp.map(|n| n as usize), node.ellipsis, max_width, room) {
                 Some(cut) => build(fonts, layouts, &cut, node, max_width, align).0,
@@ -1034,6 +1056,7 @@ impl Text {
             ellipsis: None,
             indent: None,
             wrap: WrapStyle::Auto,
+            inlines: Vec::new(),
         };
         let layout = self.layout(&node);
         let m = layout

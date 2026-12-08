@@ -280,12 +280,22 @@ struct Piece {
     /// The opacity of the inline elements it is in (the box's own is the
     /// box's group's).
     alpha: f32,
+    /// The inline element it is in (for a box, the one the box is in).
+    inline: Option<Rc<InlineEl>>,
 }
 
 impl Piece {
     fn new(text: String, style: Rc<Computed>, decos: &Rc<Vec<usize>>) -> Piece {
-        Piece { text, style, decos: decos.clone(), before: 0.0, after: 0.0, atomic: None, valign: display::VAlign::Baseline, alpha: 1.0 }
+        Piece { text, style, decos: decos.clone(), before: 0.0, after: 0.0, atomic: None, valign: display::VAlign::Baseline, alpha: 1.0, inline: None }
     }
+}
+
+/// An inline element in a line of text, for its box there: its style,
+/// its own vertical-align, and the inline element it is in.
+struct InlineEl {
+    style: Rc<Computed>,
+    valign: display::VAlign,
+    parent: Option<Rc<InlineEl>>,
 }
 
 /// An element's `vertical-align`.
@@ -467,7 +477,7 @@ impl<'d> Builder<'d, '_> {
     /// `vertical-align`, `alpha` the opacity of the inline elements
     /// around it, and `block` the item the line is in.
     #[allow(clippy::too_many_arguments)]
-    fn inline(&mut self, el: &'d Element, style: &Rc<Computed>, around: &Rc<Computed>, raised: display::VAlign, alpha: f32, block: usize, pieces: &mut Vec<Piece>, decos: &Rc<Vec<usize>>) -> Result<bool, String> {
+    fn inline(&mut self, el: &'d Element, style: &Rc<Computed>, around: &Rc<Computed>, raised: display::VAlign, alpha: f32, block: usize, pieces: &mut Vec<Piece>, decos: &Rc<Vec<usize>>, within: Option<&Rc<InlineEl>>) -> Result<bool, String> {
         if style.atomic || (style.display == Show::Inline && REPLACED.contains(&el.t.as_str())) {
             // A box of its own, standing in the line like a character.
             let a = self.element(el, style.clone(), Some(block))?;
@@ -475,6 +485,7 @@ impl<'d> Builder<'d, '_> {
             let mut p = Piece::new(String::new(), around.clone(), decos);
             p.atomic = Some(a);
             p.valign = valign(style, self.viewport);
+            p.inline = within.cloned();
             pieces.push(p);
             return Ok(true);
         }
@@ -488,10 +499,14 @@ impl<'d> Builder<'d, '_> {
         let start = pieces.len();
         let mark = (self.items.len(), self.atomics.len());
         if el.t == "br" {
-            pieces.push(Piece::new("\n".into(), Rc::new(Computed { white_space: WhiteSpace::Pre, ..(**style).clone() }), decos));
+            let mut p = Piece::new("\n".into(), Rc::new(Computed { white_space: WhiteSpace::Pre, ..(**style).clone() }), decos);
+            p.inline = within.cloned();
+            pieces.push(p);
             return Ok(true);
         }
-        let raised = match valign(style, self.viewport) {
+        let own = valign(style, self.viewport);
+        let me = Rc::new(InlineEl { style: style.clone(), valign: own, parent: within.cloned() });
+        let raised = match own {
             display::VAlign::Baseline => raised,
             own => own,
         };
@@ -518,10 +533,11 @@ impl<'d> Builder<'d, '_> {
                     let mut p = Piece::new(t.into_owned(), s, &decos);
                     p.valign = raised;
                     p.alpha = alpha;
+                    p.inline = Some(me.clone());
                     pieces.push(p);
                     true
                 }
-                Child::Element(e, s) => self.inline(e, &s, style, raised, alpha, block, pieces, &decos)?,
+                Child::Element(e, s) => self.inline(e, &s, style, raised, alpha, block, pieces, &decos, Some(&me))?,
             };
             if !ok {
                 // Laid out as a box after all: what was made for the line
@@ -547,7 +563,9 @@ impl<'d> Builder<'d, '_> {
                 px(format!("margin{side}")) + border + px(format!("padding{side}"))
             };
             if pieces.len() == start {
-                pieces.push(Piece::new(String::new(), style.clone(), &decos));
+                let mut p = Piece::new(String::new(), style.clone(), &decos);
+                p.inline = Some(me.clone());
+                pieces.push(p);
             }
             pieces[start].before += edge("Left");
             pieces.last_mut().unwrap().after += edge("Right");
@@ -558,7 +576,7 @@ impl<'d> Builder<'d, '_> {
     /// A run of text as one block; None if it is only white space.
     /// `first`: its first line is its block's (text-indent).
     fn run(&mut self, pieces: Vec<Piece>, block: &Rc<Computed>, first: bool) -> Result<Option<usize>, String> {
-        let (spans, span_decos, atomics) = spans(&pieces, &self.raised)?;
+        let (spans, span_decos, atomics, inlines) = spans(&pieces, &self.raised)?;
         if spans.iter().all(|s| s.text.trim().is_empty() && s.before == 0.0 && s.after == 0.0 && s.atomic.is_none()) {
             return Ok(None);
         }
@@ -602,6 +620,7 @@ impl<'d> Builder<'d, '_> {
             ellipsis: None,
             indent: block.indent.filter(|_| first),
             wrap: block.wrap_style,
+            inlines,
         };
         let i = self.items.len();
         let taffy_node = self.taffy.new_leaf_with_context(Style::default(), Measure::Text(i)).map_err(|e| e.to_string())?;
@@ -682,7 +701,7 @@ impl<'d> Builder<'d, '_> {
                 match k {
                     Child::Text(t, s) => pieces.push(Piece::new(t.into_owned(), s, &Rc::default())),
                     Child::Element(e, s) => {
-                        if flow && self.inline(e, &s, &style, display::VAlign::Baseline, 1.0, i, &mut pieces, &Rc::default())? {
+                        if flow && self.inline(e, &s, &style, display::VAlign::Baseline, 1.0, i, &mut pieces, &Rc::default(), None)? {
                             continue;
                         }
                         if flow && !pieces.is_empty() && matches!(s.get("position"), Some("absolute" | "fixed")) {
@@ -787,7 +806,20 @@ fn collect_style_elements(dom: &[DomNode], f: &mut dyn FnMut(&str)) {
 
 /// Spans, the boxed inline elements each is in, and the boxes standing in
 /// the line (span, item).
-type Spans = (Vec<display::Span>, Vec<Rc<Vec<usize>>>, Vec<(usize, usize)>);
+type Spans = (Vec<display::Span>, Vec<Rc<Vec<usize>>>, Vec<(usize, usize)>, Vec<display::Inline>);
+
+/// Where inline element `e` is in `table`, added (after the element it
+/// is in) if it isn't yet.
+fn inline_index(e: &Rc<InlineEl>, table: &mut Vec<display::Inline>, seen: &mut HashMap<*const InlineEl, usize>) -> usize {
+    if let Some(&i) = seen.get(&Rc::as_ptr(e)) {
+        return i;
+    }
+    let parent = e.parent.as_ref().map(|p| inline_index(p, table, seen));
+    let s = &e.style;
+    table.push(display::Inline { size: s.font_size, weight: s.font_weight, font: s.font_family.to_string(), italic: s.italic, valign: e.valign, leading: s.leading, parent });
+    seen.insert(Rc::as_ptr(e), table.len() - 1);
+    table.len() - 1
+}
 
 /// The pieces of a run as spans: white space collapsed as each piece's
 /// `white-space` says, text transformed, styles resolved; and with each
@@ -797,6 +829,8 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
     let mut out: Vec<display::Span> = Vec::new();
     let mut decos: Vec<Rc<Vec<usize>>> = Vec::new();
     let mut boxes: Vec<Option<usize>> = Vec::new();
+    let mut inlines = Vec::new();
+    let mut seen = HashMap::new();
     // Whether the text so far ends in collapsible space (or is empty).
     let mut after_space = true;
     for p in pieces {
@@ -811,6 +845,7 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
                 italic: Some(s.italic),
                 atomic: Some(display::Atomic { width: 0.0, height: 0.0, baseline: None, min_width: 0.0 }),
                 valign: p.valign,
+                inline: p.inline.as_ref().map(|e| inline_index(e, &mut inlines, &mut seen)),
                 ..Default::default()
             });
             decos.push(p.decos.clone());
@@ -894,6 +929,7 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
             before: p.before,
             after: p.after,
             valign: p.valign,
+            inline: p.inline.as_ref().map(|e| inline_index(e, &mut inlines, &mut seen)),
             ..Default::default()
         });
         decos.push(p.decos.clone());
@@ -913,7 +949,7 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
     let mut k = keep.iter();
     boxes.retain(|_| *k.next().unwrap());
     let atomics = boxes.iter().enumerate().filter_map(|(span, a)| a.map(|a| (span, a))).collect();
-    Ok((out, decos, atomics))
+    Ok((out, decos, atomics, inlines))
 }
 
 fn capitalize(s: &str) -> String {
@@ -1529,7 +1565,7 @@ mod tests {
     #[test]
     fn whitespace_collapses() {
         let s = |t: &str| Piece::new(t.into(), Rc::new(Computed::root()), &Rc::default());
-        let (out, _, _) = spans(&[s("  a \n b "), s(" c  ")], &HashMap::new()).unwrap();
+        let (out, _, _, _) = spans(&[s("  a \n b "), s(" c  ")], &HashMap::new()).unwrap();
         let texts: Vec<&str> = out.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(texts, ["a b ", "c"]);
     }

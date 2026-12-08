@@ -212,6 +212,23 @@ pub struct TextNode {
     /// text-wrap-style: where lines break when they wrap.
     #[serde(default)]
     pub wrap: WrapStyle,
+    /// The inline elements the spans are in (`Span::inline`).
+    #[serde(default)]
+    pub inlines: Vec<Inline>,
+}
+
+/// An inline element text is in, as far as its box in the line goes:
+/// its font and line height, its own `vertical-align` (against the
+/// element it is in), and that element.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+pub struct Inline {
+    pub size: f32,
+    pub weight: f32,
+    pub font: String,
+    pub italic: bool,
+    pub valign: VAlign,
+    pub leading: Leading,
+    pub parent: Option<usize>,
 }
 
 /// text-indent: pixels and a fraction of the width the text wraps in.
@@ -331,6 +348,11 @@ pub struct Span {
     /// Its own line height, where it may not be its text's.
     #[serde(default)]
     pub leading: Option<Leading>,
+    /// The inline element it is in (`TextNode::inlines`); for a box
+    /// standing in the line, the one the box is in. Its vertical-align
+    /// and its parents' then place it, rather than `valign`.
+    #[serde(default)]
+    pub inline: Option<usize>,
 }
 
 /// A line height, as CSS computes it: the font's (`normal`), a multiple

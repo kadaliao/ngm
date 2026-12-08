@@ -167,7 +167,7 @@ until explained:
 | Grids | bench/remotion | 0 | 0.24 |
 | Perspective | bench/remotion | 0 | 0.78 |
 | Generated | bench/remotion | 0 | 0.25 |
-| Leading | bench/remotion | 0 | 0.73 |
+| Leading | bench/remotion | 0 | 0.77 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -417,6 +417,15 @@ are noise: look at `uptime` first.
   text's at its size (`text.rs`, `own_leading`); parley makes each
   span's box from it (CSS's inline box, half-leading above and below
   its font) and the line holds them all, with the block's strut.
+- **Inline elements are nested in parley as in the page**
+  (`TextNode::inlines`, parley's `StyleRunBuilder` with parents): a
+  span's style is its element's, inside the style of the element that
+  one is in, so `vertical-align` is against that element (a `<sup>` in a
+  48px span rises by that span's measure, `text-top` meets its top, a
+  `<sup>` in a `<sup>` rises twice) and each element's box counts in the
+  line's height. A box standing in the line is aligned against the
+  element it is in. `Span::valign` (the raise as accumulated) is kept for
+  decorations.
 - **An inline element's background is as tall as its own text**: the
   ascent and descent of the fonts of the spans directly in it, of its
   size (`Text::fragments`, `inline_boxes`), whatever the line's height

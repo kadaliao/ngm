@@ -1,7 +1,8 @@
 // A compatibility check like Features: how tall lines are when the inline
 // elements in them have line heights and sizes of their own (a length
 // inherited as a length, a number as a number, the block's strut, a span
-// with no line height at all, raised and lowered text), each case in a box
+// with no line height at all, raised and lowered text, in raised text
+// too), each case in a box
 // drawn with an outline, to compare ngm's render with Chromium's
 // (`bench/compare.py Leading`).
 
@@ -36,5 +37,7 @@ export const Leading = () => (
     <Case label="nested spans, px then number" style={{ lineHeight: "18px" }}>a <span style={{ fontSize: 24 }}>b <span style={{ lineHeight: 2, fontSize: 12, ...mark }}>c</span> d</span> e text after</Case>
     <Case label="text-top and text-bottom"><span style={{ fontSize: 30 }}>Big <span style={{ fontSize: 12, verticalAlign: "text-top", ...mark }}>top</span> <span style={{ fontSize: 12, verticalAlign: "text-bottom", ...mark }}>bottom</span></span></Case>
     <Case label="middle"><span style={{ fontSize: 30 }}>Big <span style={{ fontSize: 12, verticalAlign: "middle", ...mark }}>middle</span></span> after</Case>
+    <Case label="super in a big span (a price)">Now <span style={{ fontSize: 48, fontWeight: 700 }}>$9<sup style={{ fontSize: "0.5em" }}>99</sup></span> only</Case>
+    <Case label="super in super">x<sup>2<sup>n</sup></sup> and e<sup>i<sub>k</sub></sup> in text</Case>
   </AbsoluteFill>
 );
