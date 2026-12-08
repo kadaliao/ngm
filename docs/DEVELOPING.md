@@ -148,7 +148,7 @@ until explained:
 |---|---|---|---|
 | Features | bench/remotion | 60 | 2.06 |
 | Cards | bench/remotion | 30 | 1.35 |
-| Dense | bench/remotion | 30 | 3.28 |
+| Dense | bench/remotion | 30 | 2.97 |
 | Showcase | bench/tailwind (v4) | 60 | 2.44 |
 | Showcase | bench/tailwind3 | 60 | 2.44 |
 | Type | bench/fonts | 60 | 3.62 |
@@ -160,6 +160,7 @@ until explained:
 | Clipping | bench/remotion | 30 | 1.80 |
 | Typography | bench/remotion | 60 | stops: `text-decoration-color` |
 | Transforms | bench/remotion | 60 | 1.38 |
+| Borders | bench/remotion | 0 | 0.83 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -282,6 +283,25 @@ are noise: look at `uptime` first.
   error. Whether a back faces the viewer comes from the 4×4 matrix too
   (`css::faces_back`, as Chromium does it): `rotateY(180deg)` does,
   `scaleX(-1)` doesn't, though both flatten to the same mirror.
+
+- **Border styles, measured from Chromium** (`paint::shades`, `bands`,
+  `rings`). inset, outset, groove and ridge shade the color: each
+  channel times (v - 0.33) / v to darken, min(1, v + 0.33) / v to
+  lighten (v the largest channel, ×256 and floored); a color no
+  brighter than rgb(32, 32, 32) (relative luminance) is lightened once
+  and twice instead. A side whose color is the text's (`currentcolor`,
+  or none given, as on `<hr>`) is shaded #9a9a9a / #eeeeee whatever the
+  text's color; outlines don't do that. double is thirds (round(w / 3)
+  each line, solid under 3px), groove's outer half is ceil(w / 2),
+  groove and ridge under 2px are solid. Each band is a ring drawn a
+  side at a time, cut to the ring (even-odd), the sides meeting on the
+  line from the outer corner through the inner one, carried on to take
+  in the inner corner's curve. Border and outline widths are whole
+  pixels: under 1 is 1, above it floored.
+- **`ngm still` goes through I420** (4:2:0, limited range) like a video
+  frame, so a 1px colored line next to another color comes out with
+  their chroma averaged; Remotion's still is the screenshot. Compare
+  numbers include that.
 
 ## Not done yet
 

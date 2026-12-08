@@ -101,11 +101,153 @@ fn border_width(c: &Computed, side: &str, u: &Units) -> f32 {
         None | Some("none" | "hidden") => return 0.0,
         _ => {}
     }
-    match c.get(&format!("border{side}Width")) {
+    line_width(c.get(&format!("border{side}Width")), u)
+}
+
+/// A border's or outline's width as Chromium has it: whole pixels, and
+/// at least one if not zero (`0.5px` is 1, `2.5px` is 2).
+fn line_width(v: Option<&str>, u: &Units) -> f32 {
+    let w = match v {
         Some("thin") => 1.0,
         Some("medium") | None => 3.0,
         Some("thick") => 5.0,
         Some(v) => css::length(v).and_then(|l| l.px(u, 0.0)).unwrap_or(3.0),
+    };
+    if w <= 0.0 {
+        0.0
+    } else if w < 1.0 {
+        1.0
+    } else {
+        (w + 1.0 / 128.0).floor()
+    }
+}
+
+/// The colors `inset`, `outset`, `groove` and `ridge` shade a border
+/// with: (dark, light). Measured from Chromium: each channel scaled by
+/// (v - 0.33) / v to darken and min(1, v + 0.33) / v to lighten, v the
+/// largest channel; a color no brighter than rgb(32, 32, 32) is
+/// lightened once and twice instead.
+fn shades(c: Rgba) -> (Rgba, Rgba) {
+    fn scale(c: Rgba, f: impl Fn(f32) -> f32) -> Rgba {
+        let v = c[0].max(c[1]).max(c[2]);
+        if v <= 0.0 {
+            // Black lightens to 0.33 of white.
+            let x = (f(0.0) * 255.99998).floor() / 255.0;
+            return [x, x, x, c[3]];
+        }
+        let m = f(v) / v;
+        let ch = |x: f32| ((x * m).clamp(0.0, 1.0) * 255.99998).floor() / 255.0;
+        [ch(c[0]), ch(c[1]), ch(c[2]), c[3]]
+    }
+    let dark = |c: Rgba| scale(c, |v| (v - 0.33).max(0.0));
+    let light = |c: Rgba| scale(c, |v| (v + 0.33).min(1.0));
+    let luminance = |c: Rgba| {
+        let lin = |x: f32| if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) };
+        0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+    };
+    let g = 32.0 / 255.0;
+    if luminance(c) <= luminance([g, g, g, 1.0]) {
+        (light(c), light(light(c)))
+    } else {
+        (dark(c), light(c))
+    }
+}
+
+/// A border drawn side by side: each side as bands of color from its
+/// outer edge in (two for double, groove and ridge), and the bands at the
+/// same place on every side as a ring: a polygon a side, meeting its
+/// neighbors on the line from the outer corner through the inner one,
+/// cut to the ring between the rounded outlines. `sides`: width, style,
+/// color and whether it is the text's, clockwise from the top.
+fn rings(bx: KRect, r: &Radii, sides: [(f64, &str, Option<Rgba>, bool); 4], out: &mut Vec<Node>) {
+    let bands: Vec<Vec<(f64, f64, Rgba)>> = sides
+        .iter()
+        .enumerate()
+        .map(|(i, (w, style, c, current))| match c.filter(|_| *w > 0.0) {
+            Some(c) => bands(style, *w, c, i, *current),
+            None => Vec::new(),
+        })
+        .collect();
+    for ring in 0..2 {
+        if bands.iter().all(|b| b.get(ring).is_none()) {
+            break;
+        }
+        // A side with one band carries it in the first ring.
+        let depth = |i: usize, outer: bool| match bands[i].get(ring) {
+            Some(b) => if outer { b.0 } else { b.1 },
+            None if ring == 0 => 0.0,
+            None => sides[i].0,
+        };
+        let at = |outer: bool| {
+            let d = [depth(0, outer), depth(1, outer), depth(2, outer), depth(3, outer)];
+            (KRect::new(bx.x0 + d[3], bx.y0 + d[0], bx.x1 - d[1], bx.y1 - d[2]), inner(r, d))
+        };
+        let ((o, _), (n, nr)) = (at(true), at(false));
+        let (cx, cy) = ((n.x0 + n.x1) / 2.0, (n.y0 + n.y1) / 2.0);
+        // Corners clockwise from the top left: outer, inner, and the inner
+        // one carried on along the same line far enough to take in the
+        // inner corner's curve (no further than the middle).
+        let outer = [(o.x0, o.y0), (o.x1, o.y0), (o.x1, o.y1), (o.x0, o.y1)];
+        let inside = [(n.x0, n.y0), (n.x1, n.y0), (n.x1, n.y1), (n.x0, n.y1)];
+        let on: [(f64, f64); 4] = std::array::from_fn(|k| {
+            let ((ox, oy), (ix, iy), (rx, ry)) = (outer[k], inside[k], nr[k]);
+            let (dx, dy) = (ix - ox, iy - oy);
+            let t = [(rx, dx), (ry, dy)].iter().filter(|(_, d)| d.abs() > 1e-9).map(|(r, d)| r / d.abs()).fold(0.0, f64::max);
+            let (mut x, mut y) = (ix + dx * t, iy + dy * t);
+            if dx.abs() <= 1e-9 && dy.abs() > 1e-9 {
+                y = iy + dy.signum() * ry;
+            }
+            if dy.abs() <= 1e-9 && dx.abs() > 1e-9 {
+                x = ix + dx.signum() * rx;
+            }
+            let x = if k == 0 || k == 3 { x.min(cx) } else { x.max(cx) };
+            let y = if k < 2 { y.min(cy) } else { y.max(cy) };
+            (x, y)
+        });
+        let mut parts = Vec::new();
+        for (i, band) in bands.iter().enumerate() {
+            let Some((_, _, c)) = band.get(ring) else { continue };
+            let (a, b) = (i, (i + 1) % 4);
+            let mut p = BezPath::new();
+            p.move_to(outer[a]);
+            for pt in [outer[b], inside[b], on[b], on[a], inside[a]] {
+                p.line_to(pt);
+            }
+            p.close_path();
+            parts.push(Node::Path { d: p.to_svg(), style: look(Paint::Color(hex(*c))) });
+        }
+        let mut ring_path = BezPath::new();
+        let (o, or) = at(true);
+        round_path(&mut ring_path, o, &or);
+        round_path(&mut ring_path, n, &nr);
+        let mut g = group(parts);
+        g.clip = Some(Clip { path: Some(ring_path.to_svg()), even_odd: true, ..clip(bx, r, false) });
+        out.push(Node::Group(g));
+    }
+}
+
+/// A side's border as bands from its outer edge in: (from, to, color),
+/// in pixels. `side` counts clockwise from the top. `current`: the color
+/// is the text's (`currentcolor`, or none given), which Chromium shades
+/// with fixed greys instead.
+fn bands(style: &str, w: f64, c: Rgba, side: usize, current: bool) -> Vec<(f64, f64, Rgba)> {
+    let (dark, light) = if current { ([0.604, 0.604, 0.604, 1.0], [0.933, 0.933, 0.933, 1.0]) } else { shades(c) };
+    // Top and left are the dark ones of an inset border.
+    let top_left = side == 0 || side == 3;
+    let (near, far) = if top_left { (dark, light) } else { (light, dark) };
+    match style {
+        "double" if w >= 3.0 => {
+            let a = (w / 3.0).round();
+            vec![(0.0, a, c), (w - a, w, c)]
+        }
+        "inset" => vec![(0.0, w, near)],
+        "outset" => vec![(0.0, w, far)],
+        "groove" | "ridge" if w >= 2.0 => {
+            let half = (w / 2.0).ceil();
+            let (outer, inner) = if style == "groove" { (near, far) } else { (far, near) };
+            vec![(0.0, half, outer), (half, w, inner)]
+        }
+        _ => vec![(0.0, w, c)],
     }
 }
 
@@ -1767,7 +1909,8 @@ impl Lowering<'_, '_> {
             out.push(Node::Path { d: path.to_svg(), style: l });
             return;
         }
-        if same {
+        let plain = styles.iter().zip(&widths).all(|(st, w)| *w <= 0.0 || matches!(*st, "solid" | "dashed" | "dotted"));
+        if same && plain {
             let Some(c) = first else { return };
             let mut path = BezPath::new();
             round_path(&mut path, bx, r);
@@ -1777,29 +1920,9 @@ impl Lowering<'_, '_> {
             out.push(Node::Path { d: path.to_svg(), style: l });
             return;
         }
-        // Sides of different colors: a trapezoid each, inside the outline.
-        let (x0, y0, x1, y1) = (bx.x0, bx.y0, bx.x1, bx.y1);
-        let (ix0, iy0, ix1, iy1) = (pbox.x0, pbox.y0, pbox.x1, pbox.y1);
-        let quads = [
-            [(x0, y0), (x1, y0), (ix1, iy0), (ix0, iy0)],
-            [(x1, y0), (x1, y1), (ix1, iy1), (ix1, iy0)],
-            [(x1, y1), (x0, y1), (ix0, iy1), (ix1, iy1)],
-            [(x0, y1), (x0, y0), (ix0, iy0), (ix0, iy1)],
-        ];
-        let mut sides = Vec::new();
-        for (i, q) in quads.iter().enumerate() {
-            let Some(c) = colors[i].filter(|_| widths[i] > 0.0) else { continue };
-            let mut p = BezPath::new();
-            p.move_to(q[0]);
-            for pt in &q[1..] {
-                p.line_to(*pt);
-            }
-            p.close_path();
-            sides.push(Node::Path { d: p.to_svg(), style: look(Paint::Color(hex(c))) });
-        }
-        let mut g = group(sides);
-        g.clip = Some(clip(bx, r, false));
-        out.push(Node::Group(g));
+        let current = |i: usize| s.get(&format!("border{}Color", SIDES[i])).is_none_or(|v| v.eq_ignore_ascii_case("currentcolor"));
+        let sides: [(f64, &str, Option<Rgba>, bool); 4] = std::array::from_fn(|i| (widths[i], styles[i], colors[i], current(i)));
+        rings(bx, r, sides, out);
     }
 
     /// `outline`: a ring outside the border box, `outline-offset` away
@@ -1809,12 +1932,7 @@ impl Lowering<'_, '_> {
         if matches!(style, "none" | "hidden") {
             return;
         }
-        let w = match s.get("outlineWidth") {
-            None | Some("medium") => 3.0,
-            Some("thin") => 1.0,
-            Some("thick") => 5.0,
-            Some(v) => css::length(v).and_then(|l| l.px(u, 0.0)).unwrap_or(3.0),
-        } as f64;
+        let w = line_width(s.get("outlineWidth"), u) as f64;
         let Some(c) = s.color_of("outlineColor").or(Some(s.color)).filter(|c| c[3] > 0.0 && w > 0.0) else { return };
         let off = s.get("outlineOffset").and_then(css::length).and_then(|l| l.px(u, 0.0)).unwrap_or(0.0) as f64;
         if matches!(style, "dashed" | "dotted") {
@@ -1833,13 +1951,9 @@ impl Lowering<'_, '_> {
             out.push(Node::Path { d: path.to_svg(), style: l });
             return;
         }
-        let mut path = BezPath::new();
-        // kurbo's insets grow the rectangle.
-        round_path(&mut path, bx.inset(off + w), &grow(r, off + w));
-        round_path(&mut path, bx.inset(off), &grow(r, off));
-        let mut l = look(Paint::Color(hex(c)));
-        l.even_odd = true;
-        out.push(Node::Path { d: path.to_svg(), style: l });
+        // As a border of the box it rings (kurbo's insets grow it).
+        let ring = bx.inset(off + w);
+        rings(ring, &grow(r, off + w), [(w, style, Some(c), false); 4], out);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1880,6 +1994,40 @@ impl Lowering<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Inset borders' dark and light sides as Remotion's Chromium draws
+    /// them, read from its screenshots.
+    #[test]
+    fn border_shades_as_chromium_has_them() {
+        let rgb = |c: [u8; 3]| [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0];
+        let back = |c: Rgba| [(c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8];
+        for (color, dark, light) in [
+            ([255, 0, 0], [171, 0, 0], [255, 0, 0]),
+            ([100, 150, 200], [58, 87, 116], [127, 191, 255]),
+            ([128, 128, 128], [44, 44, 44], [212, 212, 212]),
+            ([255, 255, 255], [171, 171, 171], [255, 255, 255]),
+            ([14, 165, 233], [8, 105, 149], [15, 181, 255]),
+            ([86, 0, 0], [1, 0, 0], [170, 0, 0]),
+            ([74, 0, 0], [0, 0, 0], [158, 0, 0]),
+            // No brighter than rgb(32, 32, 32): lightened once and twice.
+            ([73, 0, 0], [157, 0, 0], [242, 0, 0]),
+            ([0, 0, 0], [84, 84, 84], [168, 168, 168]),
+            ([10, 20, 30], [38, 76, 114], [66, 132, 198]),
+            ([32, 32, 32], [116, 116, 116], [200, 200, 200]),
+            ([33, 33, 33], [0, 0, 0], [117, 117, 117]),
+            ([0, 38, 0], [0, 122, 0], [0, 206, 0]),
+            ([0, 0, 180], [0, 0, 96], [0, 0, 255]),
+        ] {
+            let (d, l) = shades(rgb(color));
+            assert_eq!((back(d), back(l)), (dark, light), "{color:?}");
+        }
+        // Double needs three pixels; groove's outer half takes the odd one.
+        assert_eq!(bands("double", 10.0, [0.0; 4], 0, false).iter().map(|b| (b.0, b.1)).collect::<Vec<_>>(), [(0.0, 3.0), (7.0, 10.0)]);
+        assert_eq!(bands("double", 2.0, [0.0; 4], 0, false).len(), 1);
+        assert_eq!(bands("groove", 7.0, [0.0; 4], 0, false).iter().map(|b| (b.0, b.1)).collect::<Vec<_>>(), [(0.0, 4.0), (4.0, 7.0)]);
+        let u = Units { font_size: 16.0, root_font_size: 16.0, viewport: (0.0, 0.0) };
+        assert_eq!([line_width(Some("0.5px"), &u), line_width(Some("2.5px"), &u), line_width(Some("0.1875em"), &u)], [1.0, 2.0, 3.0]);
+    }
 
     #[test]
     fn gradient_offsets() {

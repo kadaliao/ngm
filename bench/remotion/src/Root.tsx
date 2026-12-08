@@ -2,6 +2,7 @@ import { Composition } from "remotion";
 import { Cards } from "./Cards";
 import { Clipping } from "./Clipping";
 import { Transforms } from "./Transforms";
+import { Borders } from "./Borders";
 import { Compositing } from "./Compositing";
 import { Dense } from "./Dense";
 import { Features } from "./Features";
@@ -17,6 +18,7 @@ export const Root = () => (
     <Composition id="Positioning" component={Positioning} durationInFrames={90} fps={30} width={1920} height={1080} />
     <Composition id="Clipping" component={Clipping} durationInFrames={90} fps={30} width={1920} height={1080} />
     <Composition id="Transforms" component={Transforms} durationInFrames={90} fps={30} width={1920} height={1080} />
+    <Composition id="Borders" component={Borders} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Typography" component={Typography} durationInFrames={90} fps={30} width={1920} height={1080} />
   </>
 );
