@@ -28,7 +28,26 @@ fn conditions(kind: Kind) -> &'static [&'static str] {
 pub const EXTENSIONS: &[&str] = &["tsx", "ts", "jsx", "js", "mts", "mjs", "cjs", "json"];
 
 /// A file as written, with an extension added, or as a folder's index.
+/// `a/./b/../c` as `a/c`, without asking the file system: one file, one
+/// name, so a module imported two ways is still one module.
+pub fn clean(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir if matches!(out.components().next_back(), Some(Component::Normal(_))) => {
+                out.pop();
+            }
+            Component::ParentDir if matches!(out.components().next_back(), Some(Component::RootDir)) => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 pub fn find_file(path: &Path) -> Option<PathBuf> {
+    let path = &clean(path);
     if path.is_file() {
         return Some(path.to_path_buf());
     }
@@ -260,6 +279,12 @@ fn has_module_syntax(source: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleans_paths() {
+        assert_eq!(clean(Path::new("/a/src/./b/../c.tsx")), PathBuf::from("/a/src/c.tsx"));
+        assert_eq!(clean(Path::new("/a/../../b")), PathBuf::from("/b"));
+    }
     use serde_json::json;
 
     #[test]

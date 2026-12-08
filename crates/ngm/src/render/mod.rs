@@ -72,7 +72,7 @@ pub struct Painter {
     width: u32,
     height: u32,
     background: Color,
-    _frame: wgpu::Texture,
+    pub frame: wgpu::Texture,
     pub frame_view: wgpu::TextureView,
     tiers: Vec<Option<Tier>>,
     /// The frame's scene, then the layers' by depth (see `emit`).
@@ -151,7 +151,7 @@ impl Painter {
             width,
             height,
             background: background.with_alpha(1.0),
-            _frame: frame,
+            frame,
             frame_view,
             tiers: TIERS.iter().map(|_| None).collect(),
             scenes: Vec::new(),

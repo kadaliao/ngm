@@ -203,7 +203,7 @@ impl Script {
     }
 
     /// The files of the composition (not packages') that have been loaded.
-    fn own_files(&self) -> Vec<PathBuf> {
+    pub fn own_files(&self) -> Vec<PathBuf> {
         let mut files: Vec<PathBuf> = self.compiled.lock().unwrap().keys().filter(|p| !in_node_modules(p)).cloned().collect();
         files.sort();
         files

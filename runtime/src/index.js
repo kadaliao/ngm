@@ -92,8 +92,17 @@ let root = null;
 // for the result.
 let metaResult = null;
 
-const describe = (spec, all) =>
+const asJson = (v) => {
+  try {
+    return JSON.parse(JSON.stringify(v ?? {}));
+  } catch {
+    return null;
+  }
+};
+
+const describe = (spec, all, props) =>
   JSON.stringify({
+    resolvedProps: asJson(props),
     id: spec.id,
     ids: all.map((c) => c.id),
     width: spec.width,
@@ -119,7 +128,7 @@ globalThis.__ngm_meta = (id, props) => {
     setInputProps(input);
     check(c);
     current = { ...c, props: finalProps };
-    metaResult = { json: describe(c, all) };
+    metaResult = { json: describe(c, all, finalProps) };
   };
   const work = [];
   work.push(

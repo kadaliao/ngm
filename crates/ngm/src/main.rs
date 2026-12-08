@@ -9,6 +9,7 @@ ngm: code-driven video, drawn on the GPU
 usage:
   ngm render <entry.tsx> [composition-id] [-o out.mp4] [options]
   ngm still <entry.tsx> [composition-id] [--frame N | --time SECONDS] [-o out.png]
+  ngm preview <entry.tsx> [composition-id] [--port N] [--open no]
 
 The entry is a file that registers compositions (registerRoot, as in
 Remotion) or exports one; without an id, the first is used.
@@ -108,6 +109,7 @@ fn run(args: &[String]) -> Result<(), String> {
     match command.as_str() {
         "render" => render(&parse(&args[1..])?),
         "still" => still(&parse(&args[1..])?),
+        "preview" => preview(&parse(&args[1..])?),
         "-h" | "--help" | "help" => {
             print!("{USAGE}");
             Ok(())
@@ -159,6 +161,24 @@ fn render(o: &Options) -> Result<(), String> {
         share(r.x264_frames),
     );
     Ok(())
+}
+
+/// A page in the browser that draws the frames asked for, and follows the
+/// code as it changes.
+fn preview(o: &Options) -> Result<(), String> {
+    o.check(&["port", "open", "props", "composition"])?;
+    let props = match o.get("props") {
+        None => None,
+        Some(v) if v.trim_start().starts_with('{') => Some(v.to_string()),
+        Some(path) => Some(std::fs::read_to_string(path).map_err(|e| format!("--props {path}: {e}"))?),
+    };
+    ngm::preview::serve(ngm::preview::Options {
+        entry: o.input.clone(),
+        composition: o.composition.clone().or(o.get("composition").map(str::to_string)),
+        props,
+        port: o.number("port", 3100)?,
+        open: !matches!(o.get("open"), Some("no" | "false" | "0")),
+    })
 }
 
 fn still(o: &Options) -> Result<(), String> {

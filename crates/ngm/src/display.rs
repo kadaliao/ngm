@@ -29,6 +29,10 @@ pub struct Meta {
     pub background: Option<String>,
     #[serde(default)]
     pub finish: Finish,
+    /// The props the component gets (defaults, input, calculateMetadata),
+    /// as far as JSON can say them.
+    #[serde(default, rename = "resolvedProps")]
+    pub resolved_props: Option<serde_json::Value>,
 }
 
 /// A grade applied to the whole picture as it is converted for the encoder,

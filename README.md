@@ -34,6 +34,7 @@ registerRoot(() => <Composition id="Hello" component={Hello} width={1920} height
 ngm render hello.tsx -o hello.mp4            # the whole video
 ngm still hello.tsx --time 1.5 -o a.png      # one frame, as the encoder sees it
 ngm render src/index.ts Cards -o cards.mp4   # an existing Remotion project's entry and composition
+ngm preview src/index.ts                     # a page to look at it while writing it
 ```
 
 "remotion" is an alias of "ngm", so components written for Remotion run
@@ -106,6 +107,16 @@ An entry file either registers compositions, as a Remotion project's does
 one. `ngm render <entry> [id]` renders the composition with that id (the
 first without one); `--props '{"title": "Hi"}'` (or a JSON file) overrides
 its `defaultProps`.
+
+`ngm preview <entry>` opens a page in the browser (on 127.0.0.1, port 3100
+or the next free one; `--open no` to only print the address) with the
+entry's compositions: pick one, scrub or step through its frames (arrow
+keys, Shift for ten), play it (Space), edit its props as JSON, and render
+it to `out/<id>.mp4` in the project. Frames are drawn by the same code as
+a render, one at a time on the GPU (about 10 ms for a 720p frame); when a
+file the code read, a style sheet, `public/` or the Tailwind settings
+change, the page shows the new code's frame. An error is shown on the page
+with the lines of code it came from.
 
 An entry imports its own files by relative path, and these modules:
 

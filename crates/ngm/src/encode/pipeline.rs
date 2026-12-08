@@ -581,3 +581,54 @@ fn i420_to_rgba(data: &[u8], w: usize, h: usize) -> Vec<u8> {
     }
     out
 }
+
+/// Frames one at a time, in any order, for looking at: the drawing as it
+/// is (without the finish), read back as RGBA.
+pub struct Preview {
+    drawer: Drawer,
+    readback: wgpu::Buffer,
+    stride: u32,
+    pub meta: Meta,
+}
+
+impl Preview {
+    pub fn new(script: &Script, meta: &Meta) -> Result<Preview, String> {
+        let gpu = Gpu::new()?;
+        let drawer = Drawer::new(gpu.clone(), script, meta)?;
+        let stride = (meta.width * 4).div_ceil(256) * 256;
+        let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("preview"),
+            size: stride as u64 * meta.height as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        Ok(Preview { drawer, readback, stride, meta: meta.clone() })
+    }
+
+    /// Frame `index` as RGBA rows.
+    pub fn frame(&mut self, index: u64) -> Result<Vec<u8>, String> {
+        let (w, h) = (self.meta.width, self.meta.height);
+        self.drawer.draw(index, self.meta.fps)?;
+        let gpu = self.drawer.painter.gpu.clone();
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            self.drawer.painter.frame.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.readback,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(self.stride), rows_per_image: Some(h) },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        gpu.wait(gpu.queue.submit([enc.finish()]))?;
+        map(&gpu.device, &self.readback)?;
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        {
+            let data = self.readback.slice(..).get_mapped_range().map_err(|e| format!("mapped range: {e}"))?;
+            for row in data.chunks(self.stride as usize).take(h as usize) {
+                out.extend_from_slice(&row[..(w * 4) as usize]);
+            }
+        }
+        self.readback.unmap();
+        Ok(out)
+    }
+}
