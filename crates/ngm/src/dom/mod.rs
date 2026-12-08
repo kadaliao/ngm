@@ -14,6 +14,7 @@ mod paint;
 pub mod select;
 pub mod sheet;
 mod style;
+mod support;
 mod svg;
 
 use std::collections::HashMap;
@@ -49,6 +50,18 @@ pub struct Element {
     pub a: Map<String, Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub c: Vec<DomNode>,
+}
+
+/// An element as an error names it: `<div id="x" class="a b">`.
+fn describe(el: &Element) -> String {
+    let mut s = format!("<{}", el.t);
+    for (key, name) in [("id", "id"), ("className", "class"), ("class", "class")] {
+        if let Some(v) = el.attr(key).filter(|v| !v.is_empty()) {
+            s.push_str(&format!(" {name}=\"{v}\""));
+        }
+    }
+    s.push('>');
+    s
 }
 
 /// The sounds a frame plays: each `<audio>` and `<video>` element's
@@ -253,7 +266,8 @@ struct Builder<'d, 'a> {
 const REPLACED: &[&str] = &["img", "svg", "video", "canvas", "iframe"];
 
 impl<'d> Builder<'d, '_> {
-    fn style(&self, el: &Element, parent: &Computed) -> Computed {
+    /// `el`'s computed style; an error for what ngm can't draw of it.
+    fn style(&self, el: &Element, parent: &Computed) -> Result<Computed, String> {
         let mut own = Vec::new();
         // Width and height attributes are styles of the lowest rank.
         if matches!(el.t.as_str(), "svg" | "img" | "video" | "canvas") {
@@ -269,23 +283,33 @@ impl<'d> Builder<'d, '_> {
             Some(node) if !self.styles.is_empty() => own.extend(self.styles.cascade(&self.tree, node, inline)),
             _ => own.extend(inline),
         }
-        Computed::of(parent, &el.t, &own, self.viewport)
+        let style = Computed::of(parent, &el.t, &own, self.viewport);
+        // What isn't shown can't be drawn wrong.
+        if style.display != Show::None {
+            let mut decls: Vec<_> = style.decls.iter().collect();
+            decls.sort();
+            for (k, v) in decls {
+                support::check(k, v).map_err(|e| format!("{e}, on {}", describe(el)))?;
+            }
+        }
+        Ok(style)
     }
 
-    fn children(&self, nodes: &'d [DomNode], parent: &Rc<Computed>, out: &mut Vec<Child<'d>>) {
+    fn children(&self, nodes: &'d [DomNode], parent: &Rc<Computed>, out: &mut Vec<Child<'d>>) -> Result<(), String> {
         for n in nodes {
             match n {
                 DomNode::Text(t) => out.push(Child::Text(t, parent.clone())),
                 DomNode::Element(el) => {
-                    let s = Rc::new(self.style(el, parent));
+                    let s = Rc::new(self.style(el, parent)?);
                     match s.display {
                         Show::None => {}
-                        Show::Contents => self.children(&el.c, &s, out),
+                        Show::Contents => self.children(&el.c, &s, out)?,
                         _ => out.push(Child::Element(el, s)),
                     }
                 }
             }
         }
+        Ok(())
     }
 
     /// Adds `el`'s text and inline descendants to `pieces`; false (and
@@ -332,7 +356,7 @@ impl<'d> Builder<'d, '_> {
             decos.clone()
         };
         let mut kids = Vec::new();
-        self.children(&el.c, style, &mut kids);
+        self.children(&el.c, style, &mut kids)?;
         for k in kids {
             let ok = match k {
                 Child::Text(t, s) => {
@@ -490,7 +514,7 @@ impl<'d> Builder<'d, '_> {
                 self.cbs.push((Some(i), fixed_cb));
             }
             let mut kids = Vec::new();
-            self.children(&el.c, &style, &mut kids);
+            self.children(&el.c, &style, &mut kids)?;
             let flow = matches!(style.display, Show::Block | Show::Inline | Show::InlineBlock);
             let mut pieces: Vec<Piece> = Vec::new();
             // Boxes out of the flow don't end a line of text around them.
@@ -618,8 +642,8 @@ fn spans(pieces: &[Piece]) -> Result<Spans, String> {
             after_space = false;
             continue;
         }
-        let collapse_spaces = matches!(s.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap | WhiteSpace::PreLine);
-        let keep_newlines = matches!(s.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine);
+        let collapse_spaces = matches!(s.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap | WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap);
+        let keep_newlines = matches!(s.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap);
         let mut text = String::with_capacity(p.text.len());
         for c in p.text.chars() {
             if c == '\n' && keep_newlines {
@@ -771,14 +795,18 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
     b.taffy.disable_rounding();
     let root_style = Rc::new(Computed::root_with(b.styles.registered.clone()));
     // The page's html and body, for what they pass down.
-    let page = |b: &Builder, node: usize, tag: &str, parent: &Computed| {
+    let page = |b: &Builder, node: usize, tag: &str, parent: &Computed| -> Result<Computed, String> {
         let own = b.styles.cascade(&b.tree, node, Vec::new());
-        Computed::of(parent, tag, &own, (width, height))
+        let style = Computed::of(parent, tag, &own, (width, height));
+        for (k, v) in &style.decls {
+            support::check(k, v).map_err(|e| format!("{e}, on <{tag}>"))?;
+        }
+        Ok(style)
     };
-    let html = page(&b, select::HTML, "html", &root_style);
-    let body = Rc::new(page(&b, select::BODY, "body", &html));
+    let html = page(&b, select::HTML, "html", &root_style)?;
+    let body = Rc::new(page(&b, select::BODY, "body", &html)?);
     let mut kids = Vec::new();
-    b.children(dom, &body, &mut kids);
+    b.children(dom, &body, &mut kids)?;
     let mut top = Vec::new();
     for k in kids {
         if let Child::Element(e, s) = k {
@@ -1028,6 +1056,21 @@ mod tests {
     fn group(n: &Node) -> &display::Group {
         let Node::Group(g) = n else { panic!("not a group: {n:?}") };
         g
+    }
+
+    #[test]
+    fn what_ngm_cant_draw_stops_the_frame() {
+        let lower = |json: &str| {
+            let mut text = Text::default();
+            let assets = Assets::new(PathBuf::from("/nonexistent"));
+            lower(&dom(json), &mut text, &assets, &Styles::default(), 400.0, 200.0).map(|_| ())
+        };
+        let err = lower(r##"[{"t":"div","a":{"className":"card"},"s":{"float":"left"}}]"##).unwrap_err();
+        assert_eq!(err, "ngm can't do `float: left` yet (use flex or grid), on <div class=\"card\">");
+        assert!(lower(r##"[{"t":"div","s":{"font":"menu"}}]"##).unwrap_err().contains("`font: menu`"));
+        // Not shown, not drawn wrong.
+        assert!(lower(r##"[{"t":"div","s":{"display":"none","float":"left"}}]"##).is_ok());
+        assert!(lower(r##"[{"t":"div","s":{"float":"none","cursor":"pointer","transition":"all 1s"}}]"##).is_ok());
     }
 
     #[test]

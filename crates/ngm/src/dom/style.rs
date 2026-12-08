@@ -282,10 +282,168 @@ fn expand(name: &str, value: &str, out: &mut HashMap<String, String>) {
             set("overflowY", v.get(1).copied().unwrap_or(x));
         }
         "background" => background(value, out),
-        "textDecoration" => {
-            let lines: Vec<&str> = css::split(value, ' ').into_iter().filter(|p| matches!(*p, "underline" | "line-through" | "overline" | "none")).collect();
+        // Lines, style, color and thickness; what isn't given is reset.
+        "textDecoration" | "webkitTextDecoration" => {
+            if WIDE.contains(&value) {
+                for k in ["textDecorationLine", "textDecorationStyle", "textDecorationColor", "textDecorationThickness"] {
+                    set(k, value);
+                }
+                return;
+            }
+            let (mut lines, mut style, mut color, mut thickness) = (Vec::new(), "solid", "currentcolor", "auto");
+            for p in css::split(value, ' ') {
+                match p {
+                    "underline" | "line-through" | "overline" | "blink" | "none" | "spelling-error" | "grammar-error" => lines.push(p),
+                    "solid" | "double" | "dotted" | "dashed" | "wavy" => style = p,
+                    "from-font" => thickness = p,
+                    _ if css::length(p).is_some() => thickness = p,
+                    _ => color = p,
+                }
+            }
             set("textDecorationLine", &if lines.is_empty() { "none".to_string() } else { lines.join(" ") });
+            set("textDecorationStyle", style);
+            set("textDecorationColor", color);
+            set("textDecorationThickness", thickness);
         }
+        "font" => font(value, out),
+        "listStyle" => {
+            let (mut ty, mut position, mut image) = (None, "outside", "none");
+            for p in css::split(value, ' ') {
+                match p {
+                    "inside" | "outside" => position = p,
+                    _ if p.contains('(') => image = p,
+                    _ => ty = Some(p),
+                }
+            }
+            // `none` alone is the type's.
+            set("listStyleType", ty.unwrap_or("disc"));
+            set("listStylePosition", position);
+            set("listStyleImage", image);
+        }
+        // white-space is its two longhands; text-wrap is the mode and
+        // the style.
+        "whiteSpace" => {
+            let (collapse, mode) = match value {
+                "normal" => ("collapse", "wrap"),
+                "nowrap" => ("collapse", "nowrap"),
+                "pre" => ("preserve", "nowrap"),
+                "pre-wrap" => ("preserve", "wrap"),
+                "pre-line" => ("preserve-breaks", "wrap"),
+                "break-spaces" => ("break-spaces", "wrap"),
+                v => (v, v),
+            };
+            set("whiteSpaceCollapse", collapse);
+            set("textWrapMode", mode);
+        }
+        "textWrap" => {
+            let (mut mode, mut style) = ("wrap", "auto");
+            for p in css::split(value, ' ') {
+                match p {
+                    "wrap" | "nowrap" => mode = p,
+                    _ if WIDE.contains(&p) => (mode, style) = (p, p),
+                    _ => style = p,
+                }
+            }
+            set("textWrapMode", mode);
+            set("textWrapStyle", style);
+        }
+        "display" => set(
+            name,
+            match css::split(value, ' ').as_slice() {
+                ["block", "flow"] | ["flow"] => "block",
+                ["block", "flow-root"] => "flow-root",
+                ["inline", "flow"] => "inline",
+                ["inline", "flow-root"] => "inline-block",
+                ["block", "flex"] | ["-webkit-flex"] => "flex",
+                ["inline", "flex"] | ["-webkit-inline-flex"] | ["-webkit-inline-box"] => "inline-flex",
+                ["block", "grid"] => "grid",
+                ["inline", "grid"] => "inline-grid",
+                ["list-item"] | ["list-item", "block" | "flow"] | ["block" | "flow", "list-item"] | ["block", "flow", "list-item"] => "list-item",
+                _ => value,
+            },
+        ),
+        "gridArea" => {
+            let v: Vec<&str> = value.split('/').map(str::trim).collect();
+            // Names stand for the lines on both sides; what isn't given
+            // is the name of the first, or auto.
+            let named = |s: &str| s.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_' || c == '-') && s != "auto" && !s.starts_with("span");
+            let at = |i: usize, from: usize| v.get(i).copied().unwrap_or(if named(v[from]) { v[from] } else { "auto" });
+            set("gridRowStart", v[0]);
+            set("gridColumnStart", at(1, 0));
+            set("gridRowEnd", at(2, 0));
+            set("gridColumnEnd", at(3, if v.len() > 1 { 1 } else { 0 }));
+        }
+        "columnRule" | "rowRule" | "rule" => {
+            let (w, s, c) = border_parts(value);
+            let targets: &[&str] = match name {
+                "rule" => &["column", "row"],
+                "columnRule" => &["column"],
+                _ => &["row"],
+            };
+            for t in targets {
+                set(&format!("{t}RuleWidth"), w.as_deref().unwrap_or("medium"));
+                set(&format!("{t}RuleStyle"), s.as_deref().unwrap_or("none"));
+                set(&format!("{t}RuleColor"), c.as_deref().unwrap_or("currentcolor"));
+            }
+        }
+        // The flow-relative names, for horizontal left-to-right text
+        // (anything else is checked).
+        "blockSize" => set("height", value),
+        "inlineSize" => set("width", value),
+        "minBlockSize" => set("minHeight", value),
+        "minInlineSize" => set("minWidth", value),
+        "maxBlockSize" => set("maxHeight", value),
+        "maxInlineSize" => set("maxWidth", value),
+        "insetBlockStart" => set("top", value),
+        "insetBlockEnd" => set("bottom", value),
+        "overflowInline" => set("overflowX", value),
+        "overflowBlock" => set("overflowY", value),
+        "borderStartStartRadius" => set("borderTopLeftRadius", value),
+        "borderStartEndRadius" => set("borderTopRightRadius", value),
+        "borderEndStartRadius" => set("borderBottomLeftRadius", value),
+        "borderEndEndRadius" => set("borderBottomRightRadius", value),
+        "borderBlock" => {
+            expand("borderTop", value, out);
+            expand("borderBottom", value, out);
+        }
+        "borderInline" => {
+            expand("borderLeft", value, out);
+            expand("borderRight", value, out);
+        }
+        "borderBlockColor" | "borderBlockStyle" | "borderBlockWidth" | "borderInlineColor" | "borderInlineStyle" | "borderInlineWidth" => {
+            let v = css::split(value, ' ');
+            let (a, b) = (v.first().copied().unwrap_or(value), v.get(1).or(v.first()).copied().unwrap_or(value));
+            let (what, sides) = match name.strip_prefix("borderBlock") {
+                Some(w) => (w, ["Top", "Bottom"]),
+                None => (&name["borderInline".len()..], ["Left", "Right"]),
+            };
+            set(&format!("border{}{what}", sides[0]), a);
+            set(&format!("border{}{what}", sides[1]), b);
+        }
+        _ if name.starts_with("borderBlockStart") || name.starts_with("borderBlockEnd") || name.starts_with("borderInlineStart") || name.starts_with("borderInlineEnd") => {
+            let (side, rest) = [("borderBlockStart", "Top"), ("borderBlockEnd", "Bottom"), ("borderInlineStart", "Left"), ("borderInlineEnd", "Right")]
+                .iter()
+                .find_map(|(p, side)| name.strip_prefix(p).map(|rest| (*side, rest)))
+                .unwrap_or(("Top", ""));
+            expand(&format!("border{side}{rest}"), value, out);
+        }
+        // WebKit's flow-relative names.
+        "webkitLogicalWidth" => set("width", value),
+        "webkitLogicalHeight" => set("height", value),
+        "webkitMinLogicalWidth" => set("minWidth", value),
+        "webkitMinLogicalHeight" => set("minHeight", value),
+        "webkitMaxLogicalWidth" => set("maxWidth", value),
+        "webkitMaxLogicalHeight" => set("maxHeight", value),
+        _ if ["webkitMargin", "webkitPadding", "webkitBorder"].iter().any(|p| name.starts_with(p)) && ["Before", "After", "Start", "End"].iter().any(|w| name.contains(w)) => {
+            let renamed = name.trim_start_matches("webkit").replace("Before", "BlockStart").replace("After", "BlockEnd").replace("Start", "InlineStart").replace("End", "InlineEnd").replace("BlockInlineStart", "BlockStart").replace("BlockInlineEnd", "BlockEnd");
+            let renamed = format!("{}{}", renamed[..1].to_lowercase(), &renamed[1..]);
+            expand(&renamed, value, out);
+        }
+        "webkitColumnBreakAfter" => set("breakAfter", value),
+        "webkitColumnBreakBefore" => set("breakBefore", value),
+        "webkitColumnBreakInside" => set("breakInside", value),
+        "cssFloat" => set("float", value),
+        "wordWrap" => set("overflowWrap", value),
         "webkitTextFillColor" => set("textFillColor", value),
         "webkitFontFeatureSettings" => set("fontFeatureSettings", value),
         // What isn't given is reset.
@@ -353,9 +511,121 @@ fn expand(name: &str, value: &str, out: &mut HashMap<String, String>) {
                 .collect();
             set("maskComposite", &ops.join(", "));
         }
-        _ if name.starts_with("webkitMask") => set(&format!("mask{}", &name["webkitMask".len()..]), value),
+        _ if name.starts_with("webkitMask") && !name.starts_with("webkitMaskBox") && !name.starts_with("webkitMaskPosition") => {
+            set(&format!("mask{}", &name["webkitMask".len()..]), value)
+        }
+        // Prefixed names that are the same property.
+        _ if WEBKIT_ALIASES.contains(&name) => expand(&format!("{}{}", name[6..7].to_lowercase(), &name[7..]), value, out),
         _ => set(name, value),
     }
+}
+
+/// The values every property takes.
+const WIDE: &[&str] = &["inherit", "initial", "unset", "revert", "revert-layer"];
+
+/// `-webkit-` names Chromium takes for the unprefixed property.
+const WEBKIT_ALIASES: &[&str] = &[
+    "webkitAlignContent", "webkitAlignItems", "webkitAlignSelf", "webkitAnimation", "webkitAnimationDelay",
+    "webkitAnimationDirection", "webkitAnimationDuration", "webkitAnimationFillMode", "webkitAnimationIterationCount",
+    "webkitAnimationName", "webkitAnimationPlayState", "webkitAnimationTimingFunction", "webkitAppRegion",
+    "webkitAppearance", "webkitBackfaceVisibility", "webkitBackgroundOrigin", "webkitBackgroundSize",
+    "webkitBorderBottomLeftRadius", "webkitBorderBottomRightRadius", "webkitBorderRadius", "webkitBorderTopLeftRadius",
+    "webkitBorderTopRightRadius", "webkitBoxShadow", "webkitBoxSizing", "webkitColumnCount", "webkitColumnGap",
+    "webkitColumnRule", "webkitColumnRuleColor", "webkitColumnRuleStyle", "webkitColumnRuleWidth", "webkitColumnSpan",
+    "webkitColumnWidth", "webkitColumns", "webkitFilter", "webkitFlex", "webkitFlexBasis", "webkitFlexDirection",
+    "webkitFlexFlow", "webkitFlexGrow", "webkitFlexShrink", "webkitFlexWrap", "webkitHyphenateCharacter",
+    "webkitJustifyContent", "webkitOpacity", "webkitOrder", "webkitPerspective", "webkitPerspectiveOrigin",
+    "webkitPrintColorAdjust", "webkitShapeImageThreshold", "webkitShapeMargin", "webkitShapeOutside",
+    "webkitTextEmphasis", "webkitTextEmphasisColor", "webkitTextEmphasisPosition", "webkitTextEmphasisStyle",
+    "webkitTextSizeAdjust", "webkitTransform", "webkitTransformOrigin", "webkitTransformStyle", "webkitTransition",
+    "webkitTransitionDelay", "webkitTransitionDuration", "webkitTransitionProperty", "webkitTransitionTimingFunction",
+    "webkitUserSelect", "webkitHyphens", "webkitBorderImage",
+];
+
+/// The `font` shorthand: style, variant, weight and stretch in any order,
+/// then size, line height and family. Everything else the font has is
+/// reset.
+fn font(value: &str, out: &mut HashMap<String, String>) {
+    let mut set = |k: &str, v: &str| {
+        out.insert(k.to_string(), v.to_string());
+    };
+    const RESET: &[(&str, &str)] = &[
+        ("fontStyle", "normal"), ("fontVariantCaps", "normal"), ("fontVariantLigatures", "normal"),
+        ("fontVariantNumeric", "normal"), ("fontVariantEastAsian", "normal"), ("fontVariantAlternates", "normal"),
+        ("fontVariantPosition", "normal"), ("fontVariantEmoji", "normal"), ("fontSizeAdjust", "none"),
+        ("fontLanguageOverride", "normal"), ("fontKerning", "auto"), ("fontOpticalSizing", "auto"),
+        ("fontFeatureSettings", "normal"), ("fontVariationSettings", "normal"), ("fontWeight", "normal"),
+        ("fontStretch", "normal"), ("lineHeight", "normal"),
+    ];
+    if WIDE.contains(&value) {
+        for (k, _) in RESET {
+            set(k, value);
+        }
+        set("fontSize", value);
+        set("fontFamily", value);
+        return;
+    }
+    match font_parts(value) {
+        Some((before, size, lh, family)) => {
+            for (k, v) in RESET {
+                set(k, v);
+            }
+            for (k, v) in before {
+                set(k, v);
+            }
+            set("fontSize", size);
+            if let Some(l) = lh {
+                set("lineHeight", l);
+            }
+            set("fontFamily", &family);
+        }
+        // A system font (caption, menu…), or nothing ngm can read: left
+        // for the check to name.
+        None => set("font", value),
+    }
+}
+
+/// The `font` shorthand's parts: what comes before the size (as
+/// longhands), the size, the line height and the family.
+#[allow(clippy::type_complexity)]
+fn font_parts(value: &str) -> Option<(Vec<(&'static str, &str)>, &str, Option<&str>, String)> {
+    let words = css::split(value, ' ');
+    let is_size = |w: &str| {
+        let size = w.split('/').next().unwrap_or(w);
+        (css::length(size).is_some() && size.parse::<f64>().is_err())
+            || matches!(size, "xx-small" | "x-small" | "small" | "medium" | "large" | "x-large" | "xx-large" | "xxx-large" | "larger" | "smaller")
+    };
+    let at = words.iter().position(|w| is_size(w))?;
+    let mut before = Vec::new();
+    for w in &words[..at] {
+        match *w {
+            "normal" => {}
+            "italic" | "oblique" => before.push(("fontStyle", *w)),
+            "small-caps" => before.push(("fontVariantCaps", *w)),
+            "bold" | "bolder" | "lighter" => before.push(("fontWeight", *w)),
+            "ultra-condensed" | "extra-condensed" | "condensed" | "semi-condensed" | "semi-expanded" | "expanded" | "extra-expanded" | "ultra-expanded" => {
+                before.push(("fontStretch", *w))
+            }
+            _ if w.parse::<f64>().is_ok() => before.push(("fontWeight", *w)),
+            _ => return None,
+        }
+    }
+    // The line height after a slash: `20px/1.5`, `20px / 1.5`, `20px /1.5`.
+    let mut rest = at + 1;
+    let (size, mut lh) = match words[at].split_once('/') {
+        Some((s, l)) => (s, (!l.is_empty()).then_some(l)),
+        None => (words[at], None),
+    };
+    if lh.is_none() {
+        if words.get(rest) == Some(&"/") {
+            lh = Some(*words.get(rest + 1)?);
+            rest += 2;
+        } else if let Some(l) = words.get(rest).and_then(|w| w.strip_prefix('/')) {
+            lh = Some(l);
+            rest += 1;
+        }
+    }
+    (rest < words.len()).then(|| (before, size, lh, words[rest..].join(" ")))
 }
 
 /// The `mask` shorthand: layers of image, position / size, repeat, the
@@ -527,9 +797,44 @@ pub enum WhiteSpace {
     Pre,
     PreWrap,
     PreLine,
+    /// Line breaks kept, spaces collapsed, no wrapping (only as
+    /// longhands).
+    PreLineNoWrap,
+}
+
+/// How white space is kept: white-space-collapse.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Collapse {
+    Collapse,
+    Preserve,
+    /// Line breaks kept, other spaces collapsed.
+    Breaks,
 }
 
 impl WhiteSpace {
+    /// white-space-collapse and whether lines wrap (text-wrap-mode).
+    fn parts(self) -> (Collapse, bool) {
+        match self {
+            WhiteSpace::Normal => (Collapse::Collapse, true),
+            WhiteSpace::NoWrap => (Collapse::Collapse, false),
+            WhiteSpace::Pre => (Collapse::Preserve, false),
+            WhiteSpace::PreWrap => (Collapse::Preserve, true),
+            WhiteSpace::PreLine => (Collapse::Breaks, true),
+            WhiteSpace::PreLineNoWrap => (Collapse::Breaks, false),
+        }
+    }
+
+    fn of(collapse: Collapse, wrap: bool) -> WhiteSpace {
+        match (collapse, wrap) {
+            (Collapse::Collapse, true) => WhiteSpace::Normal,
+            (Collapse::Collapse, false) => WhiteSpace::NoWrap,
+            (Collapse::Preserve, true) => WhiteSpace::PreWrap,
+            (Collapse::Preserve, false) => WhiteSpace::Pre,
+            (Collapse::Breaks, true) => WhiteSpace::PreLine,
+            (Collapse::Breaks, false) => WhiteSpace::PreLineNoWrap,
+        }
+    }
+
     pub fn wraps(self) -> bool {
         matches!(self, WhiteSpace::Normal | WhiteSpace::PreWrap | WhiteSpace::PreLine)
     }
@@ -776,14 +1081,16 @@ impl Computed {
             Some(v) => css::number(v).unwrap_or(parent.font_weight),
         };
         let lines = get("textDecorationLine");
-        let white_space = match get("whiteSpace").or_else(|| get("textWrap").filter(|v| *v == "nowrap")) {
-            None => parent.white_space,
-            Some("nowrap") => WhiteSpace::NoWrap,
-            Some("pre") => WhiteSpace::Pre,
-            Some("pre-wrap" | "break-spaces") => WhiteSpace::PreWrap,
-            Some("pre-line") => WhiteSpace::PreLine,
-            Some(_) => WhiteSpace::Normal,
+        // white-space's longhands, each inherited on its own.
+        let (collapse, wrap) = parent.white_space.parts();
+        let collapse = match get("whiteSpaceCollapse") {
+            None => collapse,
+            Some("preserve" | "break-spaces") => Collapse::Preserve,
+            Some("preserve-breaks") => Collapse::Breaks,
+            Some(_) => Collapse::Collapse,
         };
+        let wrap = get("textWrapMode").map_or(wrap, |v| v != "nowrap");
+        let white_space = WhiteSpace::of(collapse, wrap);
         Computed {
             display,
             atomic,
@@ -1034,6 +1341,29 @@ mod tests {
         assert_eq!(c.get("flexBasis"), Some("0%"));
         let h1 = Computed::of(&c, "h1", &[], (100.0, 100.0));
         assert_eq!((h1.font_size, h1.font_weight), (32.0, 700.0));
+    }
+
+    #[test]
+    fn longhands_from_shorthands_and_other_names() {
+        let root = Computed::root();
+        let at = |pairs: &[(&str, &str)]| Computed::of(&root, "div", &decls(pairs), (100.0, 100.0));
+        let f = at(&[("fontFeatureSettings", "\"tnum\""), ("font", "italic bold 20px/1.5 Georgia, \"Times New Roman\", serif")]);
+        assert_eq!((f.font_size, f.font_weight, f.italic, f.line_height), (20.0, 700.0, true, Some(1.5)));
+        assert!(f.font_family.starts_with("Georgia"), "{}", f.font_family);
+        assert_eq!(f.get("fontFeatureSettings"), Some("normal"));
+        assert_eq!(at(&[("font", "12px / 30px a")]).line_height, Some(2.5));
+        // A system font is left for the check to name.
+        assert_eq!(at(&[("font", "caption")]).get("font"), Some("caption"));
+        // white-space is its longhands, in the order given.
+        assert_eq!(at(&[("whiteSpace", "pre"), ("textWrapMode", "wrap")]).white_space, WhiteSpace::PreWrap);
+        assert_eq!(at(&[("textWrap", "nowrap")]).white_space, WhiteSpace::NoWrap);
+        let pre_line = at(&[("whiteSpace", "pre-line")]);
+        assert_eq!(Computed::of(&pre_line, "span", &decls(&[("textWrapMode", "nowrap")]), (100.0, 100.0)).white_space, WhiteSpace::PreLineNoWrap);
+        let l = at(&[("inlineSize", "50px"), ("maxBlockSize", "9px"), ("borderBlock", "1px solid red"), ("borderInlineStartColor", "blue"), ("webkitTransform", "scale(2)"), ("WebkitBoxShadow", "none"), ("webkitMarginStart", "3px"), ("display", "inline flex")]);
+        assert_eq!((l.get("width"), l.get("maxHeight"), l.get("borderBottomStyle"), l.get("borderLeftColor"), l.get("transform")), (Some("50px"), Some("9px"), Some("solid"), Some("blue"), Some("scale(2)")));
+        assert_eq!((l.get("marginLeft"), l.get("display")), (Some("3px"), Some("inline-flex")));
+        let d = at(&[("textDecoration", "underline wavy #f00 2px")]);
+        assert_eq!((d.get("textDecorationStyle"), d.get("textDecorationColor"), d.get("textDecorationThickness")), (Some("wavy"), Some("#f00"), Some("2px")));
     }
 
     #[test]

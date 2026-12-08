@@ -46,7 +46,10 @@ crates/ngm/src/
     mod.rs           lowering the serialized React tree to boxes; <video>,
                      media cues
     sheet.rs select.rs  style sheets, selectors, the cascade
-    style.rs         computed style; UA defaults; font-family mapping
+    style.rs         computed style; UA defaults; font-family mapping;
+                     shorthands and other names to the longhands read
+    support.rs       every CSS property Chromium knows: read, inert, or
+                     not done (an error unless set to a harmless value)
     css.rs           values: lengths, colors, gradients, calc()
     paint.rs         Taffy layout -> display list; inline boxes
     svg.rs           inline <svg>
@@ -134,7 +137,7 @@ until explained:
 | Compositing | bench/remotion | 30 | 2.45 |
 | Positioning | bench/remotion | 30 | 1.39 |
 | Clipping | bench/remotion | 30 | 1.80 |
-| Typography | bench/remotion | 60 | 3.98 |
+| Typography | bench/remotion | 60 | stops: `text-decoration-color` |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -230,6 +233,14 @@ are noise: look at `uptime` first.
   data in the box's own coordinates), so the renderer treats it like
   `overflow`: on an element that blends too, it is held and cut inside the
   blend layer, or the blend would see nothing under it.
+
+- **Nothing drawn differently goes unnoticed.** `support.rs` sorts all of
+  Chromium 158's properties into read, inert and not done; a declaration
+  on a shown element that ngm can't draw stops the frame. A shorthand
+  `style.rs` can't take apart stays under its own name, so the check
+  names it too (`font: menu`). When a property gets done, take it off
+  the list. The bench projects double as the test that nothing is
+  flagged that shouldn't be: render them all after changing the lists.
 
 ## Not done yet
 

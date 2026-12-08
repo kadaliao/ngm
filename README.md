@@ -238,7 +238,17 @@ or before the time, where a browser's video element may land a frame off.
 Playback rates other than 1 change pitch with speed. [`bench/media`](bench/media)
 is the test (`./make-assets.sh` makes its files).
 
-Not yet: 3D transforms, floats, and `:hover`-style states (a video has none).
+CSS ngm can't draw yet stops the render with an error that names the
+property, the value and the element (`ngm can't do \`float: left\` yet (use
+flex or grid), on <div class="card">`), rather than leaving it out of the
+picture. Every property Remotion's Chromium knows is accounted for: drawn,
+without effect in a video (`cursor`, `transition`, `user-select`…), or not
+done yet, in which case a value that looks the same as leaving it out
+(`float: none`) is let through. CSS animations (`animation-name`) are an
+error too: they run on a clock, not the frame.
+
+Not yet: 3D transforms, floats, writing modes, multi-column layout, and
+`:hover`-style states (a video has none).
 
 The drawing API, `"ngm/draw"`, is a function from time to shapes, for when
 there is no layout to do (`types/ngm.d.ts` declares it):
