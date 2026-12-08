@@ -195,11 +195,32 @@ export const setInputProps = (props) => {
 export const getInputProps = () => inputProps;
 
 // Frames are drawn synchronously; there is nothing to wait for (yet).
+// delayRender(): a frame isn't drawn while a handle is open. The host runs
+// the work that is waiting (promise callbacks, then timers, in virtual time)
+// until every handle is continued; one never continued is an error.
 let handles = 0;
-export const delayRender = () => ++handles;
-export const continueRender = () => {};
+const open = new Map();
+let cancelled = null;
+export const delayRender = (label) => {
+  const h = ++handles;
+  open.set(h, label ? String(label) : `delayRender() #${h}`);
+  return h;
+};
+export const continueRender = (h) => {
+  open.delete(h);
+};
 export const cancelRender = (error) => {
-  throw error instanceof Error ? error : new Error(String(error));
+  cancelled ??= error instanceof Error ? error : new Error(String(error));
+  throw cancelled;
+};
+/** The labels of the handles still open; throws what cancelRender() was given. */
+export const pendingRenders = () => {
+  if (cancelled) {
+    const e = cancelled;
+    cancelled = null;
+    throw e;
+  }
+  return [...open.values()];
 };
 
 // ---------------------------------------------------------------- interpolation

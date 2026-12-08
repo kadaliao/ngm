@@ -1,0 +1,10 @@
+{
+  "title": "Quarterly revenue",
+  "seconds": 3,
+  "bars": [
+    { "label": "Q1", "value": 42, "color": "#4f7cff" },
+    { "label": "Q2", "value": 68, "color": "#22b07d" },
+    { "label": "Q3", "value": 55, "color": "#f2a33a" },
+    { "label": "Q4", "value": 91, "color": "#e5534b" }
+  ]
+}

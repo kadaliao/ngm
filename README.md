@@ -111,9 +111,20 @@ An entry imports its own files by relative path, and these modules:
 
 | | |
 |---|---|
-| `"ngm"`, `"remotion"` | `useCurrentFrame`, `useVideoConfig`, `interpolate`, `interpolateColors`, `spring`, `measureSpring`, `Easing`, `random`, `AbsoluteFill`, `Sequence`, `Series`, `Loop`, `Freeze`, `Img`, `Video`, `OffthreadVideo`, `Audio`, `staticFile` (files in `public/`), `registerRoot`, `Composition`, `Still`, `Folder`, `getInputProps`, `delayRender` |
+| `"ngm"`, `"remotion"` | `useCurrentFrame`, `useVideoConfig`, `interpolate`, `interpolateColors`, `spring`, `measureSpring`, `Easing`, `random`, `AbsoluteFill`, `Sequence`, `Series`, `Loop`, `Freeze`, `Img`, `Video`, `OffthreadVideo`, `Audio`, `staticFile` (files in `public/`), `registerRoot`, `Composition` (with `calculateMetadata` and `lazyComponent`), `Still`, `Folder`, `getInputProps`, `delayRender`, `continueRender`, `cancelRender` |
 | `"react"` | React 19, as the runtime embeds it |
 | `"ngm/draw"` | the drawing API (below) |
+
+Data works as on a page. `fetch()` reads the project's files (`staticFile()`
+names) and URLs (each GET is made once per render); `calculateMetadata()` can
+set the length, size and props from it, and a component can load it in an
+effect under `delayRender()`. Time in timers is virtual: a frame waiting on
+`delayRender()` runs its promise callbacks and timers (`setTimeout`,
+`setInterval`) in order at once, so a 2-second `setTimeout` costs nothing.
+A handle never continued, after 30 s or with nothing left to run, stops the
+render with its label. `console.log` and the rest print to the terminal;
+`TextEncoder`, `TextDecoder`, `atob` and `btoa` are there too.
+[`bench/data`](bench/data) is the test.
 
 Pictures (PNG, JPEG, WebP, GIF, AVIF) can also be imported as files:
 `import logo from "./logo.png"` gives its path. TypeScript and JSX are

@@ -132,3 +132,102 @@ mod tests {
         assert_eq!(data_url("data:,a%20b"), Some(b"a b".to_vec()));
     }
 }
+
+/// A response to `fetch()`.
+#[derive(Clone)]
+pub struct Response {
+    pub status: u16,
+    pub status_text: String,
+    pub headers: Vec<(String, String)>,
+    pub body: std::sync::Arc<Vec<u8>>,
+}
+
+/// What `fetch()` gets: a file of the project (`staticFile()` names and
+/// `/`-paths are in `public/`), or a request over the network. A GET is
+/// made once per run, so every frame and every drawing thread sees the
+/// same answer.
+pub fn request(url: &str, method: &str, headers: &[(String, String)], body: Option<&str>, public: &Path) -> Result<Response, String> {
+    let local = if let Some(name) = url.strip_prefix("ngm-static:") {
+        Some(public.join(name.trim_start_matches('/')))
+    } else if let Some(p) = url.strip_prefix("file://") {
+        Some(PathBuf::from(p))
+    } else if url.starts_with('/') && !url.starts_with("//") {
+        let p = PathBuf::from(url);
+        Some(if p.is_file() { p } else { public.join(url.trim_start_matches('/')) })
+    } else if !url.contains("://") && !url.starts_with("//") {
+        Some(public.join(url.trim_start_matches("./")))
+    } else {
+        None
+    };
+    if let Some(path) = local {
+        let path = PathBuf::from(path.to_string_lossy().split(['?', '#']).next().unwrap_or_default());
+        return match std::fs::read(&path) {
+            Ok(b) => Ok(Response { status: 200, status_text: "OK".into(), headers: vec![("content-type".into(), content_type(&path).into())], body: b.into() }),
+            Err(_) => Ok(Response { status: 404, status_text: "Not Found".into(), headers: Vec::new(), body: Vec::new().into() }),
+        };
+    }
+    let url = if let Some(r) = url.strip_prefix("//") { format!("https://{r}") } else { url.to_string() };
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Response>>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let key = format!("{url}\n{headers:?}");
+    let get = method == "GET" || method == "HEAD";
+    if get {
+        if let Some(r) = cache.lock().unwrap().get(&key) {
+            return Ok(r.clone());
+        }
+    }
+    let mut cmd = Command::new("curl");
+    cmd.args(["-sS", "-i", "-L", "--compressed", "--connect-timeout", "20", "--max-time", "120", "-A", USER_AGENT, "-X", method]);
+    for (k, v) in headers {
+        cmd.arg("-H").arg(format!("{k}: {v}"));
+    }
+    if body.is_some() {
+        cmd.args(["--data-binary", "@-"]);
+    }
+    cmd.arg(&url).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("can't run curl: {e}"))?;
+    if let Some(b) = body {
+        use std::io::Write;
+        child.stdin.take().unwrap().write_all(b.as_bytes()).map_err(|e| e.to_string())?;
+    } else {
+        drop(child.stdin.take());
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    // Header blocks (one per redirect), then the body.
+    let mut rest: &[u8] = &out.stdout;
+    let mut head: &[u8] = &[];
+    while rest.starts_with(b"HTTP/") {
+        let end = rest.windows(4).position(|w| w == b"\r\n\r\n").map(|i| (i, 4)).or_else(|| rest.windows(2).position(|w| w == b"\n\n").map(|i| (i, 2)));
+        let Some((i, n)) = end else { break };
+        head = &rest[..i];
+        rest = &rest[i + n..];
+    }
+    let head = String::from_utf8_lossy(head);
+    let mut lines = head.lines();
+    let status_line = lines.next().unwrap_or("");
+    let mut parts = status_line.splitn(3, ' ');
+    let _ = parts.next();
+    let status: u16 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let status_text = parts.next().unwrap_or("").trim().to_string();
+    let headers = lines.filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))).collect();
+    let r = Response { status, status_text, headers, body: rest.to_vec().into() };
+    if get {
+        cache.lock().unwrap().insert(key, r.clone());
+    }
+    Ok(r)
+}
+
+fn content_type(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "json" => "application/json",
+        "txt" | "md" | "csv" | "srt" | "vtt" => "text/plain",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "html" => "text/html",
+        _ => "application/octet-stream",
+    }
+}

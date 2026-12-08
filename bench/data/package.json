@@ -1,0 +1,15 @@
+{
+  "name": "ngm-bench-data",
+  "private": true,
+  "description": "A composition driven by data: calculateMetadata() reads a JSON file to set its length and props, a component fetches more in an effect under delayRender(), and a timer stands in for slow work. Remotion renders the reference",
+  "dependencies": {
+    "@remotion/cli": "4.0.549",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.549"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.3",
+    "typescript": "^5.9.3"
+  }
+}

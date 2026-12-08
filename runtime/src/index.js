@@ -12,7 +12,7 @@ import { createElement as h, Fragment } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 import { createRoot, serialize } from "./host.js";
 import { flat } from "./draw.js";
-import { TimelineContext, setInputProps } from "./video.js";
+import { TimelineContext, setInputProps, pendingRenders } from "./video.js";
 import * as video from "./video.js";
 import { loadFontFile, googleFont, getAvailableFonts } from "./fonts.js";
 
@@ -59,11 +59,11 @@ export function registerRoot(Root) {
 }
 
 function collect(spec) {
-  const { id, component, lazyComponent, durationInFrames, fps, width, height, defaultProps, calculateMetadata } = spec;
-  if (calculateMetadata) throw new Error(`composition ${id}: calculateMetadata isn't supported yet`);
-  if (!component) throw new Error(`composition ${id}: give component${lazyComponent ? " (lazyComponent isn't supported yet)" : ""}`);
-  const c = { id, component, durationInFrames, fps, width, height, defaultProps };
-  check(c);
+  const { id, component, lazyComponent, durationInFrames, fps, width, height, defaultProps, calculateMetadata, schema } = spec;
+  if (!component && !lazyComponent) throw new Error(`composition ${id}: give component or lazyComponent`);
+  const c = { id, component, lazyComponent, durationInFrames, fps, width, height, defaultProps, calculateMetadata, schema };
+  // calculateMetadata may supply what's missing; it is checked once known.
+  if (!calculateMetadata && !lazyComponent) check(c);
   compositions.push(c);
   return null;
 }
@@ -87,14 +87,13 @@ function registered() {
 let current = null;
 let root = null;
 
-globalThis.__ngm_meta = (id, props) => {
-  const all = registered();
-  const spec = id ? all.find((c) => c.id === id) : all[0];
-  if (!spec) throw new Error(`no composition ${id}; there are: ${all.map((c) => c.id).join(", ")}`);
-  const input = props ? JSON.parse(props) : {};
-  setInputProps(input);
-  current = { ...spec, props: { ...(spec.defaultProps ?? {}), ...input } };
-  return JSON.stringify({
+// The composition's settings, once known: calculateMetadata() and
+// lazyComponent() may return promises; the host runs them out, then asks
+// for the result.
+let metaResult = null;
+
+const describe = (spec, all) =>
+  JSON.stringify({
     id: spec.id,
     ids: all.map((c) => c.id),
     width: spec.width,
@@ -104,6 +103,46 @@ globalThis.__ngm_meta = (id, props) => {
     background: spec.background ?? "#000000",
     finish: spec.finish ?? {},
   });
+
+globalThis.__ngm_meta = (id, props) => {
+  const all = registered();
+  const spec = id ? all.find((c) => c.id === id) : all[0];
+  if (!spec) throw new Error(`no composition ${id}; there are: ${all.map((c) => c.id).join(", ")}`);
+  const input = props ? JSON.parse(props) : {};
+  const merged = { ...(spec.defaultProps ?? {}), ...input };
+  metaResult = null;
+  const finish = (calculated, component) => {
+    const c = { ...spec, ...(calculated ?? {}) };
+    for (const k of ["durationInFrames", "fps", "width", "height"]) if (calculated?.[k] !== undefined) c[k] = calculated[k];
+    c.component = component ?? spec.component;
+    const finalProps = calculated?.props ?? merged;
+    setInputProps(input);
+    check(c);
+    current = { ...c, props: finalProps };
+    metaResult = { json: describe(c, all) };
+  };
+  const work = [];
+  work.push(
+    spec.calculateMetadata
+      ? spec.calculateMetadata({ defaultProps: spec.defaultProps ?? {}, props: merged, abortSignal: { aborted: false, addEventListener() {}, removeEventListener() {} }, compositionId: spec.id, isRendering: true })
+      : null,
+  );
+  work.push(spec.lazyComponent ? Promise.resolve(spec.lazyComponent()).then((m) => m?.default ?? m) : null);
+  if (work.some((w) => w && typeof w.then === "function")) {
+    Promise.all(work).then(
+      ([calculated, component]) => {
+        try {
+          finish(calculated, component);
+        } catch (e) {
+          metaResult = { error: e };
+        }
+      },
+      (e) => (metaResult = { error: e }),
+    );
+    return "";
+  }
+  finish(work[0], work[1]);
+  return metaResult.json;
 };
 
 globalThis.__ngm_frame = (i) => {
@@ -119,8 +158,22 @@ globalThis.__ngm_frame = (i) => {
   const timeline = { frame: i, config };
   const stage = { position: "relative", width: c.width, height: c.height, overflow: "hidden" };
   root.render(h(TimelineContext.Provider, { value: timeline }, h("div", { style: stage }, h(c.component, c.props))));
-  return '{"dom":' + serialize(root.container) + "}";
+  return settled();
 };
+
+// The frame, if nothing holds it back; "" while a delayRender() is open.
+const settled = () => (pendingRenders().length ? "" : '{"dom":' + serialize(root.container) + "}");
+
+globalThis.__ngm_meta_result = () => {
+  if (!metaResult) return "";
+  if (metaResult.error) throw metaResult.error;
+  return metaResult.json;
+};
+globalThis.__ngm_frame_settle = () => {
+  root.flush();
+  return settled();
+};
+globalThis.__ngm_pending = () => pendingRenders().join(", ");
 
 // ---------------------------------------------------------------- builtins
 

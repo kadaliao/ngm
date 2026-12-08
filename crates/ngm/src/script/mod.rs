@@ -347,9 +347,10 @@ fn commonjs_source(script: &Script, path: &str) -> Result<String, String> {
 
 /// Sets up what packages expect of their surroundings (`process.env`,
 /// `global`, require()) and of the page (style sheets imported).
+/// Timers, text encoding, base64 and fetch(), as a page has them.
+const WEB: &str = include_str!("web.js");
+
 const PRELUDE: &str = r#"
-globalThis.setTimeout = () => 0;
-globalThis.clearTimeout = () => {};
 globalThis.queueMicrotask ??= (f) => Promise.resolve().then(f);
 globalThis.global ??= globalThis;
 globalThis.process ??= { env: { NODE_ENV: "production" }, browser: true, platform: "browser", version: "", versions: {}, argv: [], cwd: () => "/", nextTick: (f, ...a) => Promise.resolve().then(() => f(...a)) };
@@ -445,8 +446,39 @@ impl Instance {
             })
             .map_err(|e| e.to_string())?;
             globals.set("__ngm_media_info", media_info).map_err(|e| e.to_string())?;
-            // React's scheduler looks for timers when it loads; frames never wait on them.
+            let public = script.public.clone();
+            let fetch = Function::new(
+                ctx.clone(),
+                linked(move |ctx, url: String, method: String, headers: String, body: Option<String>| {
+                    let headers: Vec<(String, String)> = serde_json::from_str::<std::collections::BTreeMap<String, String>>(&headers).unwrap_or_default().into_iter().collect();
+                    let r = crate::fetch::request(&url, &method, &headers, body.as_deref(), &public).map_err(|e| rquickjs::Exception::throw_message(&ctx, &e))?;
+                    let o = rquickjs::Object::new(ctx.clone())?;
+                    o.set("status", r.status)?;
+                    o.set("statusText", r.status_text)?;
+                    let h: std::collections::BTreeMap<_, _> = r.headers.into_iter().collect();
+                    o.set("headers", serde_json::to_string(&h).unwrap_or_default())?;
+                    o.set("body", rquickjs::ArrayBuffer::new(ctx.clone(), r.body.as_slice().to_vec())?)?;
+                    Ok(o)
+                }),
+            )
+            .map_err(|e| e.to_string())?;
+            globals.set("__ngm_fetch", fetch).map_err(|e| e.to_string())?;
+            let log = Function::new(ctx.clone(), |level: String, text: String| {
+                // React's development warnings say nothing a video needs.
+                if level == "debug" && std::env::var_os("NGM_DEBUG").is_none() {
+                    return;
+                }
+                let tag = match level.as_str() {
+                    "warn" => "warning: ",
+                    "error" => "error: ",
+                    _ => "",
+                };
+                eprintln!("{tag}{text}");
+            })
+            .map_err(|e| e.to_string())?;
+            globals.set("__ngm_log", log).map_err(|e| e.to_string())?;
             ctx.eval::<(), _>(PRELUDE).map_err(|e| js_error(&ctx, e))?;
+            ctx.eval::<(), _>(WEB).map_err(|e| js_error(&ctx, e))?;
             // The runtime first, so require() can hand out React.
             Module::evaluate(ctx.clone(), "ngm:boot-entry", "import \"ngm:boot\";")
                 .and_then(|p| p.finish::<()>())
@@ -467,7 +499,8 @@ impl Instance {
     pub fn meta(&self, id: Option<&str>, props: Option<&str>) -> Result<Meta, String> {
         let json: String = self.context.with(|ctx| {
             let f: Function = ctx.globals().get("__ngm_meta").map_err(|e| js_error(&ctx, e))?;
-            f.call((id, props)).map_err(|e| js_error(&ctx, e))
+            let first: String = f.call((id, props)).map_err(|e| js_error(&ctx, e))?;
+            settle(&ctx, first, "__ngm_meta_result", "calculateMetadata()")
         })?;
         let mut meta: Meta = serde_json::from_str(&json).map_err(|e| format!("composition: {e}"))?;
         meta.props = props.map(str::to_string);
@@ -479,9 +512,9 @@ impl Instance {
             .context
             .with(|ctx| {
                 let f: Function = ctx.globals().get("__ngm_frame").map_err(|e| js_error(&ctx, e))?;
-                let json = f.call((index as f64,)).map_err(|e| js_error(&ctx, e))?;
+                let first: String = f.call((index as f64,)).map_err(|e| js_error(&ctx, e))?;
                 drain(&ctx)?;
-                Ok::<String, String>(json)
+                settle(&ctx, first, "__ngm_frame_settle", "the component")
             })
             .map_err(|e| format!("frame {index}: {e}"))?;
         serde_json::from_str(&json).map_err(|e| format!("frame {index}: {e}"))
@@ -492,6 +525,51 @@ impl Instance {
 /// is done before the frame is drawn.
 fn drain(ctx: &Ctx) -> Result<(), String> {
     ctx.drain_jobs().map_err(|e| format!("in a promise callback: {e:?}"))
+}
+
+/// Ties the object a native function returns to the context it was given.
+fn linked<F>(f: F) -> F
+where
+    F: for<'js> Fn(Ctx<'js>, String, String, String, Option<String>) -> rquickjs::Result<rquickjs::Object<'js>>,
+{
+    f
+}
+
+/// How long a frame may wait for its data (Remotion's delayRender() timeout).
+const WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// `first`, or (while it is "", waiting on promises, timers or a
+/// delayRender()) what `poll` gives once the waiting work has run: promise
+/// callbacks first, then timers in order, with no real time passing.
+fn settle(ctx: &Ctx, first: String, poll: &str, what: &str) -> Result<String, String> {
+    if !first.is_empty() {
+        return Ok(first);
+    }
+    let poll: Function = ctx.globals().get(poll).map_err(|e| js_error(ctx, e))?;
+    let timer: Function = ctx.globals().get("__ngm_run_timer").map_err(|e| js_error(ctx, e))?;
+    let started = std::time::Instant::now();
+    loop {
+        drain(ctx)?;
+        let out: String = poll.call(()).map_err(|e| js_error(ctx, e))?;
+        if !out.is_empty() {
+            return Ok(out);
+        }
+        let ran: bool = timer.call((true,)).map_err(|e| js_error(ctx, e))?;
+        if !ran || started.elapsed() > WAIT {
+            drain(ctx)?;
+            let out: String = poll.call(()).map_err(|e| js_error(ctx, e))?;
+            if !out.is_empty() {
+                return Ok(out);
+            }
+            let pending: String = ctx.eval("__ngm_pending()").map_err(|e| js_error(ctx, e))?;
+            let why = if ran { format!("still waiting after {} s", WAIT.as_secs()) } else { "nothing left to wait for".to_string() };
+            return Err(if pending.is_empty() {
+                format!("{what} never finished ({why}): a promise it waits on never settles")
+            } else {
+                format!("delayRender() never continued ({why}): {pending}")
+            });
+        }
+    }
 }
 
 /// What fonts.js asks of the host: Google Fonts' families and faces, and a

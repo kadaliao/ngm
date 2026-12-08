@@ -121,6 +121,17 @@ export function createRoot() {
       reconciler.flushSyncWork();
       reconciler.flushPassiveEffects();
     },
+    // Updates made since (a state set when data arrived), committed.
+    // React schedules them with the scheduler, which runs on timers: those
+    // due now run (a few rounds, as each commit may schedule effects).
+    flush() {
+      for (let i = 0; i < 1000; i++) {
+        reconciler.flushSyncWork();
+        reconciler.flushPassiveEffects();
+        if (!globalThis.__ngm_run_timer?.(false)) break;
+      }
+      reconciler.flushSyncWork();
+    },
   };
 }
 
