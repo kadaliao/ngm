@@ -61,6 +61,8 @@ struct Layer {
     warp: Option<Warp>,
     /// Its effects in the frame's pixels (`in_frame`).
     effects: Vec<Effect>,
+    /// They work on linear values (`Group::linear`).
+    linear: bool,
 }
 
 /// A group in perspective is drawn flat into its cell, `size` big, then
@@ -396,7 +398,7 @@ impl Painter {
                     None => Rect::ZERO,
                 };
                 let (Some(f), true) = (flat, area.width() >= 1.0 && area.height() >= 1.0) else {
-                    out.push(Layer { area: None, scale: 1, cell: (0, 0), depth, warp: None, effects: Vec::new() });
+                    out.push(Layer { area: None, scale: 1, cell: (0, 0), depth, warp: None, effects: Vec::new(), linear: false });
                     self.measure(&g.children, Affine::IDENTITY, Rect::ZERO, depth + 1, out)?;
                     continue;
                 };
@@ -414,7 +416,7 @@ impl Painter {
                 // A pixel of the area to the frame, to the group's units, to the cell.
                 let back = inverse3(&m).ok_or(BEHIND)?;
                 let matrix = mul3(&mul3(&m3(flat_at), &back), &m3(Affine::translate((area.x0, area.y0))));
-                out.push(Layer { area: Some(area), scale: 1, cell: (0, 0), depth, warp: Some(Warp { size, canvas: g.bitmap.is_some(), nearest: g.pixelated, flat: flat_at, matrix }), effects: Vec::new() });
+                out.push(Layer { area: Some(area), scale: 1, cell: (0, 0), depth, warp: Some(Warp { size, canvas: g.bitmap.is_some(), nearest: g.pixelated, flat: flat_at, matrix }), effects: Vec::new(), linear: false });
                 let inside = Rect::new(0.0, 0.0, size.0 as f64, size.1 as f64);
                 self.measure(&g.children, flat_at, inside, depth + 1, out)?;
             } else if !g.effects.is_empty() {
@@ -422,7 +424,7 @@ impl Painter {
                 let reach: f64 = effects.iter().map(Effect::reach).sum::<f64>().ceil();
                 let visible = view.inflate(reach, reach);
                 let area = self.bounds(&g.children, t)?.map(|b| b.inflate(reach, reach).intersect(visible).expand()).filter(|r| r.width() >= 1.0 && r.height() >= 1.0);
-                out.push(Layer { area, scale: effects::prescale(&effects), cell: (0, 0), depth, warp: None, effects });
+                out.push(Layer { area, scale: effects::prescale(&effects), cell: (0, 0), depth, warp: None, effects, linear: g.linear });
                 self.measure(&g.children, t, view, depth + 1, out)?;
             } else {
                 self.measure(&g.children, t, view, depth, out)?;
@@ -826,7 +828,7 @@ impl Painter {
             for (_, l) in groups.iter().zip(layers).filter(|(_, l)| l.depth == depth) {
                 match (l.size(), &l.warp, l.area) {
                     (Some(_), Some(w), Some(area)) => self.effects.warp(l.cell, w.size, (area.width() as u32, area.height() as u32), &w.matrix, w.canvas, w.nearest, tier)?,
-                    (Some(size), None, _) => self.effects.layer(&l.effects, l.cell, size, tier, l.scale)?,
+                    (Some(size), None, _) => self.effects.layer(&l.effects, l.cell, size, tier, l.scale, l.linear)?,
                     _ => {}
                 }
             }

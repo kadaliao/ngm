@@ -148,9 +148,9 @@ until explained:
 
 | Composition | Project | Frame | Mean diff |
 |---|---|---|---|
-| Features | bench/remotion | 60 | 0.68 |
+| Features | bench/remotion | 60 | 0.69 |
 | Cards | bench/remotion | 30 | 0.94 |
-| Dense | bench/remotion | 30 | 2.52 |
+| Dense | bench/remotion | 30 | 1.44 |
 | Showcase | bench/tailwind (v4) | 60 | 1.43 |
 | Showcase | bench/tailwind3 | 60 | 1.46 |
 | Type | bench/fonts | 60 | 2.45 |
@@ -572,6 +572,12 @@ are noise: look at `uptime` first.
   Chromium's. A blur under an uneven scale (anisotropic in Chromium)
   stops the render. `drop-shadow()`'s blur length is the standard
   deviation (measured: σ ≈ 8 for 8px), twice a box or text shadow's.
+- **CSS filters work on sRGB-encoded values** in Chromium, not linear
+  light: a blur from red to green passes through (122, 133, 0), not
+  (184, 191, 0). The effects pass (`effects.wgsl`) works on what the
+  source holds unless a group says `linear` (an SVG filter's
+  `color-interpolation-filters: linearRGB`). Blurring in linear light
+  made Dense's soft cards 1/255 off all over (2.52 to 1.44).
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma

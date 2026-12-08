@@ -252,14 +252,17 @@ impl Effects {
     /// in the source atlas, drawn `scale` times smaller than the frame (see
     /// `prescale`); its result goes to the same place in result atlas
     /// `result`, to be drawn back `scale` times larger.
-    pub fn layer(&mut self, effects: &[Effect], source: (u32, u32), size: (u32, u32), result: usize, scale: u32) -> Result<(), String> {
+    /// `linear`: the effects work on linear values (an SVG filter's), not
+    /// on sRGB-encoded ones (CSS's, as in Chromium).
+    pub fn layer(&mut self, effects: &[Effect], source: (u32, u32), size: (u32, u32), result: usize, scale: u32, linear: bool) -> Result<(), String> {
+        let lin = if linear { 8.0 } else { 0.0 };
         let (w, h) = (size.0 as f32, size.1 as f32);
         if size.0 > self.capacity.0 || size.1 > self.capacity.1 {
             return Err(format!("an effect layer of {}x{} needs `reserve` first", size.0, size.1));
         }
         let (sx, sy) = (source.0 as f32, source.1 as f32);
         let zero = [0.0; 4];
-        self.push(Kernel::Load, Tex::Source(result), Tex::Source(result), Tex::A, [[w, h, w, h], [sx, sy, 0.0, 0.0], zero, zero, zero, zero])?;
+        self.push(Kernel::Load, Tex::Source(result), Tex::Source(result), Tex::A, [[w, h, w, h], [sx, sy, 0.0, 0.0], zero, [0.0, 0.0, 0.0, lin], zero, zero])?;
         let (mut cur, mut other) = (Tex::A, Tex::B);
         for (i, effect) in effects.iter().enumerate() {
             let last = i + 1 == effects.len();
@@ -271,7 +274,7 @@ impl Effects {
                     cur,
                     cur,
                     dst,
-                    [[w, h, w, h], [0.0, 0.0, dst_origin.0, dst_origin.1], row(0), [0.0, *opacity as f32, 1.0, 4.0], row(2), row(1)],
+                    [[w, h, w, h], [0.0, 0.0, dst_origin.0, dst_origin.1], row(0), [0.0, *opacity as f32, 1.0, 4.0 + lin], row(2), row(1)],
                 )?;
                 if !last {
                     std::mem::swap(&mut cur, &mut other);
@@ -331,7 +334,7 @@ impl Effects {
                     [w, h, w, h],
                     [0.0, 0.0, dst_origin.0, dst_origin.1],
                     [region.0, region.1, offset.0 as f32, offset.1 as f32],
-                    [sigma as f32, 0.0, factor as f32, kind],
+                    [sigma as f32, 0.0, factor as f32, kind + lin],
                     [strength as f32, if color.is_some() { 1.0 } else { 0.0 }, 0.0, 0.0],
                     tint,
                 ],

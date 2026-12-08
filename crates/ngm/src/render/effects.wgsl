@@ -1,7 +1,9 @@
 // Effects on one layer: its content as Vello drew it into the source atlas
-// (straight alpha, sRGB-encoded 8-bit), worked on as premultiplied linear
-// half floats, and finally written back as straight sRGB 8-bit into the
-// result atlas Vello draws from.
+// (straight alpha, sRGB-encoded 8-bit), worked on as premultiplied half
+// floats, and finally written back as straight sRGB 8-bit into the result
+// atlas Vello draws from. CSS's filters work on the sRGB-encoded values, as
+// Chromium's do; an SVG filter's (color-interpolation-filters: linearRGB)
+// on linear ones: a kind of 8 or more (params.w) says so.
 //
 // Blurs are done at reduced resolution: the layer is box-averaged down by
 // a power of two, blurred there with what sigma remains, and the composite
@@ -42,6 +44,16 @@ fn encode(c: vec3f) -> vec3f {
     return select(1.055 * pow(v, vec3f(1.0 / 2.4)) - 0.055, v * 12.92, v <= vec3f(0.0031308));
 }
 
+fn linear() -> bool {
+    return k.params.w >= 7.5;
+}
+
+// To the working values, from straight sRGB.
+fn working(c: vec3f) -> vec3f {
+    if linear() { return decode(c); }
+    return c;
+}
+
 fn outside(id: vec3u) -> bool {
     return f32(id.x) >= k.sizes.x || f32(id.y) >= k.sizes.y;
 }
@@ -75,12 +87,12 @@ fn store(p: vec2u, c: vec4f) {
     textureStore(dst, vec2i(p) + vec2i(k.origins.zw), c);
 }
 
-// The source atlas to premultiplied linear.
+// The source atlas to premultiplied working values.
 @compute @workgroup_size(16, 16)
 fn load_layer(@builtin(global_invocation_id) id: vec3u) {
     if outside(id) { return; }
     let c = load(vec2i(id.xy));
-    store(id.xy, vec4f(decode(c.rgb) * c.a, c.a));
+    store(id.xy, vec4f(working(c.rgb) * c.a, c.a));
 }
 
 // Halves: each output texel averages a 2x2 block.
@@ -112,7 +124,7 @@ fn blur(@builtin(global_invocation_id) id: vec3u) {
 }
 
 fn tint() -> vec4f {
-    return vec4f(decode(k.color.rgb) * k.color.a, k.color.a);
+    return vec4f(working(k.color.rgb) * k.color.a, k.color.a);
 }
 
 // What an effect makes of the layer (`src`) and its blur (`aux`).
@@ -124,7 +136,7 @@ fn composite(@builtin(global_invocation_id) id: vec3u) {
     let p = vec2f(id.xy) + 0.5;
     let c = load(vec2i(id.xy));
     var out = c;
-    let kind = i32(k.params.w);
+    let kind = i32(k.params.w) % 8;
     if kind == 0 {
         out = blurred(p);
     } else if kind == 1 {
@@ -135,10 +147,13 @@ fn composite(@builtin(global_invocation_id) id: vec3u) {
         // A color matrix: rows in aux, color and extra, alpha scale in params.y.
         out = vec4f(0.0);
         if c.a > 0.0 {
-            let v = vec4f(encode(c.rgb / c.a), 1.0);
-            let m = clamp(vec3f(dot(k.aux, v), dot(k.color, v), dot(k.extra, v)), vec3f(0.0), vec3f(1.0));
+            var s = c.rgb / c.a;
+            if linear() { s = encode(s); }
+            let v = vec4f(s, 1.0);
+            var m = clamp(vec3f(dot(k.aux, v), dot(k.color, v), dot(k.extra, v)), vec3f(0.0), vec3f(1.0));
+            if linear() { m = decode(m); }
             let a = clamp(c.a * k.params.y, 0.0, 1.0);
-            out = vec4f(decode(m) * a, a);
+            out = vec4f(m * a, a);
         }
     } else {
         var g = blurred(p);
@@ -148,7 +163,9 @@ fn composite(@builtin(global_invocation_id) id: vec3u) {
     if FINAL {
         out = clamp(out, vec4f(0.0), vec4f(1.0));
         if out.a > 0.0 {
-            out = vec4f(encode(out.rgb / out.a), out.a);
+            var s = out.rgb / out.a;
+            if linear() { s = encode(s); }
+            out = vec4f(clamp(s, vec3f(0.0), vec3f(1.0)), out.a);
         }
     }
     store(id.xy, out);

@@ -594,6 +594,11 @@ pub struct Group {
     /// read bilinearly.
     #[serde(default)]
     pub bitmap: Option<[f64; 2]>,
+    /// Its effects work on linear values, as an SVG filter's do
+    /// (color-interpolation-filters: linearRGB); otherwise on the
+    /// sRGB-encoded ones, as CSS's filters do in Chromium.
+    #[serde(default)]
+    pub linear: bool,
     /// The bitmap's pixels as squares, unblended (`image-rendering:
     /// pixelated`).
     #[serde(default)]
@@ -641,6 +646,7 @@ impl Group {
             blend: None,
             isolate: false,
             bitmap: None,
+            linear: false,
             pixelated: false,
             children,
         }
