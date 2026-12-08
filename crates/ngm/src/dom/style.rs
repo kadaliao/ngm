@@ -288,6 +288,22 @@ fn expand(name: &str, value: &str, out: &mut HashMap<String, String>) {
         }
         "webkitTextFillColor" => set("textFillColor", value),
         "webkitFontFeatureSettings" => set("fontFeatureSettings", value),
+        // What isn't given is reset.
+        "outline" => {
+            let (mut width, mut style, mut color) = ("medium", "none", "currentcolor");
+            for w in css::split(value, ' ') {
+                if css::length(w).is_some() || matches!(w, "thin" | "medium" | "thick") {
+                    width = w;
+                } else if matches!(w, "none" | "hidden" | "dotted" | "dashed" | "solid" | "double" | "groove" | "ridge" | "inset" | "outset" | "auto") {
+                    style = w;
+                } else {
+                    color = w;
+                }
+            }
+            set("outlineWidth", width);
+            set("outlineStyle", style);
+            set("outlineColor", color);
+        }
         "webkitTextStrokeWidth" => set("textStrokeWidth", value),
         "webkitTextStrokeColor" => set("textStrokeColor", value),
         "webkitTextStroke" => {

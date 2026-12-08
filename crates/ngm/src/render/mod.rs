@@ -576,19 +576,20 @@ impl Painter {
     }
 }
 
-/// How a style's stroke is drawn.
+/// How a style's stroke is drawn: butt caps and miter joins unless it
+/// says (SVG's defaults; kurbo's are round).
 fn stroke_of(style: &Style) -> Stroke {
     let mut s = Stroke::new(style.stroke_width);
-    s = match style.cap.as_deref() {
-        Some("round") => s.with_caps(Cap::Round),
-        Some("square") => s.with_caps(Cap::Square),
-        _ => s,
-    };
-    s = match style.join.as_deref() {
-        Some("round") => s.with_join(Join::Round),
-        Some("bevel") => s.with_join(Join::Bevel),
-        _ => s,
-    };
+    s = s.with_caps(match style.cap.as_deref() {
+        Some("round") => Cap::Round,
+        Some("square") => Cap::Square,
+        _ => Cap::Butt,
+    });
+    s = s.with_join(match style.join.as_deref() {
+        Some("round") => Join::Round,
+        Some("bevel") => Join::Bevel,
+        _ => Join::Miter,
+    });
     if let Some(dash) = style.dash.as_ref().filter(|d| d.iter().any(|v| *v > 0.0)) {
         s = s.with_dashes(style.dash_offset, dash.iter().copied());
     }

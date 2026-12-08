@@ -1357,6 +1357,9 @@ impl Lowering<'_, '_> {
                 up.push(l);
             }
         }
+        if s.visible {
+            self.outline(&s, &u, bx, &r, &mut children);
+        }
         if children.is_empty() {
             return Ok(());
         }
@@ -1742,6 +1745,46 @@ impl Lowering<'_, '_> {
         let mut g = group(sides);
         g.clip = Some(clip(bx, r, false));
         out.push(Node::Group(g));
+    }
+
+    /// `outline`: a ring outside the border box, `outline-offset` away
+    /// from it, round where the box is; over what the box holds.
+    fn outline(&self, s: &Computed, u: &Units, bx: KRect, r: &Radii, out: &mut Vec<Node>) {
+        let style = s.get("outlineStyle").unwrap_or("none");
+        if matches!(style, "none" | "hidden") {
+            return;
+        }
+        let w = match s.get("outlineWidth") {
+            None | Some("medium") => 3.0,
+            Some("thin") => 1.0,
+            Some("thick") => 5.0,
+            Some(v) => css::length(v).and_then(|l| l.px(u, 0.0)).unwrap_or(3.0),
+        } as f64;
+        let Some(c) = s.color_of("outlineColor").or(Some(s.color)).filter(|c| c[3] > 0.0 && w > 0.0) else { return };
+        let off = s.get("outlineOffset").and_then(css::length).and_then(|l| l.px(u, 0.0)).unwrap_or(0.0) as f64;
+        if matches!(style, "dashed" | "dotted") {
+            let mut path = BezPath::new();
+            round_path(&mut path, bx.inset(off + w / 2.0), &grow(r, off + w / 2.0));
+            let mut l = look(Paint::Color(hex(c)));
+            l.fill = None;
+            l.stroke = Some(Paint::Color(hex(c)));
+            l.stroke_width = w;
+            if style == "dotted" {
+                l.cap = Some("round".into());
+                l.dash = Some(vec![0.001, 2.0 * w]);
+            } else {
+                l.dash = Some(vec![2.0 * w, w]);
+            }
+            out.push(Node::Path { d: path.to_svg(), style: l });
+            return;
+        }
+        let mut path = BezPath::new();
+        // kurbo's insets grow the rectangle.
+        round_path(&mut path, bx.inset(off + w), &grow(r, off + w));
+        round_path(&mut path, bx.inset(off), &grow(r, off));
+        let mut l = look(Paint::Color(hex(c)));
+        l.even_odd = true;
+        out.push(Node::Path { d: path.to_svg(), style: l });
     }
 
     #[allow(clippy::too_many_arguments)]

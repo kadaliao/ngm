@@ -134,7 +134,7 @@ until explained:
 | Compositing | bench/remotion | 30 | 2.45 |
 | Positioning | bench/remotion | 30 | 1.39 |
 | Clipping | bench/remotion | 30 | 1.80 |
-| Typography | bench/remotion | 60 | 4.17 |
+| Typography | bench/remotion | 60 | 3.98 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
