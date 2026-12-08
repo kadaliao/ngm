@@ -9,7 +9,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use super::css::{self, Length, Rgba, Shadow, Units};
-use crate::display::{Breaks, Indent, LineBreak, LineStyle, OverflowWrap, Thickness, WordBreak, WrapStyle};
+use crate::display::{Breaks, Indent, Leading, LineBreak, LineStyle, OverflowWrap, Thickness, WordBreak, WrapStyle};
 use super::sheet::Registered;
 
 /// Properties React writes as bare numbers, without "px".
@@ -1075,6 +1075,8 @@ pub struct Computed {
     pub italic: bool,
     /// A multiple of the font size; None is `normal`.
     pub line_height: Option<f32>,
+    /// The line height as it is inherited.
+    pub leading: Leading,
     pub letter_spacing: f32,
     /// word-spacing, in pixels.
     pub word_spacing: f32,
@@ -1177,6 +1179,7 @@ impl Computed {
             font_weight: 400.0,
             italic: false,
             line_height: None,
+            leading: Leading::Normal,
             letter_spacing: 0.0,
             word_spacing: 0.0,
             breaks: Breaks::default(),
@@ -1281,7 +1284,7 @@ impl Computed {
                     "fontWeight" => p.font_weight = initial.font_weight,
                     "fontStyle" => p.italic = false,
                     "color" => p.color = initial.color,
-                    "lineHeight" => p.line_height = None,
+                    "lineHeight" => (p.line_height, p.leading) = (None, Leading::Normal),
                     "letterSpacing" => p.letter_spacing = 0.0,
                     "wordSpacing" => p.word_spacing = 0.0,
                     "wordBreak" => (p.breaks.word, p.break_word) = (WordBreak::Normal, false),
@@ -1346,13 +1349,19 @@ impl Computed {
             d => d,
         };
         let atomic = !out_of_flow && matches!(get("display"), Some("inline-block" | "inline-flex" | "inline-grid" | "inline-table"));
-        let line_height = match get("lineHeight") {
-            None => parent.line_height,
-            Some("normal") => None,
+        // A length is inherited as the length, a number as the number.
+        let leading = match get("lineHeight") {
+            None => parent.leading,
+            Some("normal") => Leading::Normal,
             Some(v) => match css::number(v) {
-                Some(m) => Some(m),
-                None => css::length(v).and_then(|l| l.px(&units, font_size)).map(|px| px / font_size.max(1e-3)),
+                Some(m) => Leading::Times(m),
+                None => css::length(v).and_then(|l| l.px(&units, font_size)).map_or(parent.leading, Leading::Px),
             },
+        };
+        let line_height = match leading {
+            Leading::Normal => None,
+            Leading::Times(m) => Some(m),
+            Leading::Px(px) => Some(px / font_size.max(1e-3)),
         };
         let letter_spacing = match get("letterSpacing") {
             None => parent.letter_spacing,
@@ -1516,6 +1525,7 @@ impl Computed {
                 None => parent.italic,
             },
             line_height,
+            leading,
             letter_spacing,
             word_spacing,
             breaks,
@@ -1778,6 +1788,22 @@ mod tests {
         assert_eq!(c.get("flexBasis"), Some("0%"));
         let h1 = Computed::of(&c, "h1", &[], (100.0, 100.0));
         assert_eq!((h1.font_size, h1.font_weight), (32.0, 700.0));
+    }
+
+    #[test]
+    fn line_heights_inherit_as_css_has_them() {
+        let root = Computed::root();
+        let of = |parent: &Computed, pairs: &[(&str, &str)]| Computed::of(parent, "span", &decls(pairs), (100.0, 100.0));
+        // A length (or a percentage, or em) is inherited as the length...
+        for given in ["24px", "150%", "1.5em"] {
+            let p = of(&root, &[("lineHeight", given)]);
+            let child = of(&p, &[("fontSize", "32px")]);
+            assert_eq!((child.leading, child.line_height), (Leading::Px(24.0), Some(0.75)), "{given}");
+        }
+        // ...a number as the number.
+        let child = of(&of(&root, &[("lineHeight", "1.5")]), &[("fontSize", "32px")]);
+        assert_eq!((child.leading, child.line_height), (Leading::Times(1.5), Some(1.5)));
+        assert_eq!(of(&child, &[("lineHeight", "normal")]).line_height, None);
     }
 
     #[test]

@@ -166,7 +166,8 @@ until explained:
 | Breaks | bench/remotion | 0 | 2.98 |
 | Grids | bench/remotion | 0 | 0.24 |
 | Perspective | bench/remotion | 0 | 0.78 |
-| Generated | bench/remotion | 0 | 0.33 |
+| Generated | bench/remotion | 0 | 0.25 |
+| Leading | bench/remotion | 0 | 0.73 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -409,6 +410,17 @@ are noise: look at `uptime` first.
   except pseudo-classes after `::selection` and the `-webkit-` ones;
   inside `:is()` one is dropped. Sheets keep white space inside strings
   (`"\2605  "`: one space ends the escape, the next is text).
+- **Line heights are inherited as CSS has them** (`style.rs`, `Leading`):
+  a length, percentage or `em` as the length in pixels, a number as the
+  number. Kept as a multiple, `line-height: 24px` became 48px in a 32px
+  span. Each span hands parley its own line height where it isn't the
+  text's at its size (`text.rs`, `own_leading`); parley makes each
+  span's box from it (CSS's inline box, half-leading above and below
+  its font) and the line holds them all, with the block's strut.
+- **An inline element's background is as tall as its own text**: the
+  ascent and descent of the fonts of the spans directly in it, of its
+  size (`Text::fragments`, `inline_boxes`), whatever the line's height
+  or the sizes of other text on the line.
 - **A box's own opacity is its group's**: text takes only the opacity of
   the inline elements it is in (`Piece::alpha`). Text straight in a faded
   box was faded twice.

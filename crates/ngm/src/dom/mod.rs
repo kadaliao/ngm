@@ -864,6 +864,7 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
             italic: Some(s.italic),
             letter_spacing: Some(s.letter_spacing),
             word_spacing: s.word_spacing,
+            leading: Some(s.leading),
             breaks: display::Breaks { overflow: if s.break_word { display::OverflowWrap::Anywhere } else { s.breaks.overflow }, ..s.breaks },
             features: s.features()?,
             stroke: (s.stroke_width > 0.0).then(|| {

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use parley::{Alignment, AlignmentOptions, BreakReason, FontContext, FontFamily, FontFeatures, FontStyle, FontVariations, FontWeight, IndentOptions, InlineBox, Layout, LayoutContext, LineHeight, PositionedLayoutItem, StyleProperty, VerticalAlign, YieldData};
 
-use crate::display::{Atomic, Breaks, Decoration, LineBreak, LineStyle, OverflowWrap, Thickness, VAlign, WordBreak, WrapStyle};
+use crate::display::{Atomic, Breaks, Decoration, Leading, LineBreak, LineStyle, OverflowWrap, Thickness, VAlign, WordBreak, WrapStyle};
 use vello::kurbo::{Affine, BezPath, Circle, Join, PathEl, Point, Rect, Shape, Stroke};
 use vello::peniko::{Color, Fill, StyleRef};
 use vello::{Glyph, Scene};
@@ -33,6 +33,7 @@ struct RunKey {
     after: u32,
     atomic: Option<[u32; 3]>,
     valign: (u8, u32),
+    leading: Option<(u8, u32)>,
     word_spacing: u32,
     breaks: Breaks,
 }
@@ -67,8 +68,38 @@ struct Run {
     after: f32,
     atomic: Option<Atomic>,
     valign: VAlign,
+    leading: Option<Leading>,
     word_spacing: f32,
     breaks: Breaks,
+}
+
+/// A run's own line height, if the text's isn't it (at the run's size).
+fn own_leading(r: &Run, node: &TextNode) -> Option<LineHeight> {
+    let l = r.leading?;
+    let same = match (l, node.line_height) {
+        (Leading::Normal, None) => true,
+        (Leading::Times(m), Some(n)) => m == n,
+        (Leading::Px(px), Some(n)) => (px - n * r.size).abs() < 1e-3,
+        _ => false,
+    };
+    (!same).then_some(match l {
+        Leading::Normal => LineHeight::MetricsRelative(1.0),
+        Leading::Times(m) => LineHeight::FontSizeRelative(m),
+        Leading::Px(px) => LineHeight::Absolute(px),
+    })
+}
+
+/// A span's piece of a line (`Text::fragments`).
+pub struct Fragment {
+    pub span: usize,
+    pub line: usize,
+    pub x0: f64,
+    pub x1: f64,
+    /// The top and bottom of its glyphs' content area.
+    pub glyphs: Option<(f64, f64)>,
+    /// The top and bottom of all the line's glyphs (the line's own,
+    /// if it has none).
+    pub line_box: (f64, f64),
 }
 
 /// The character an inline box stands on in the text.
@@ -123,6 +154,7 @@ fn runs(node: &TextNode) -> Vec<Run> {
             after: s.after,
             atomic: s.atomic,
             valign: s.valign,
+            leading: s.leading,
             word_spacing: s.word_spacing,
             breaks: s.breaks,
         })
@@ -191,6 +223,9 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
         }
         if r.atomic.is_none() && r.valign != VAlign::Baseline {
             builder.push(StyleProperty::VerticalAlign(vertical(r.valign)), range.clone());
+        }
+        if let Some(l) = own_leading(r, node) {
+            builder.push(StyleProperty::LineHeight(l), range.clone());
         }
         if r.word_spacing != 0.0 {
             builder.push(StyleProperty::WordSpacing(r.word_spacing), range.clone());
@@ -820,6 +855,11 @@ impl Text {
                     after: r.after.to_bits(),
                     atomic: r.atomic.map(|a| [a.width.to_bits(), a.height.to_bits(), a.baseline.map_or(u32::MAX, f32::to_bits)]),
                     valign: valign_key(r.valign),
+                    leading: r.leading.map(|l| match l {
+                        Leading::Normal => (0, 0),
+                        Leading::Times(m) => (1, m.to_bits()),
+                        Leading::Px(px) => (2, px.to_bits()),
+                    }),
                     word_spacing: r.word_spacing.to_bits(),
                     breaks: r.breaks,
                 })
@@ -844,7 +884,7 @@ impl Text {
                 return layout;
             }
             // The ellipsis, in the block's font.
-            let dots = [Run { text: ELLIPSIS.into(), size: node.size, weight: node.weight, font: node.font.clone().unwrap_or_else(|| DEFAULT_FONT.to_string()), italic: node.italic, spacing: 0.0, features: None, before: 0.0, after: 0.0, atomic: None, valign: VAlign::Baseline, word_spacing: 0.0, breaks: Breaks::default() }];
+            let dots = [Run { text: ELLIPSIS.into(), size: node.size, weight: node.weight, font: node.font.clone().unwrap_or_else(|| DEFAULT_FONT.to_string()), italic: node.italic, spacing: 0.0, features: None, before: 0.0, after: 0.0, atomic: None, valign: VAlign::Baseline, leading: None, word_spacing: 0.0, breaks: Breaks::default() }];
             let room = build(fonts, layouts, &dots, node, None, 0).0.width();
             match truncate(&layout, &runs, &ranges, node.clamp.map(|n| n as usize), node.ellipsis, max_width, room) {
                 Some(cut) => build(fonts, layouts, &cut, node, max_width, align).0,
@@ -885,42 +925,48 @@ impl Text {
     /// Where each span's text (with the room before and after it) is: one
     /// rectangle per line it is on, in its parent's units, from the top of
     /// the font's ascent to the bottom of its descent.
-    pub fn fragments(&mut self, node: &TextNode) -> Vec<(usize, Rect)> {
+    /// Where each span is on each line, in the text's parent's units:
+    /// across, its pieces on the line; up and down, the content area of
+    /// its glyphs (their fonts' ascent and descent about their baseline),
+    /// if it has any there.
+    pub fn fragments(&mut self, node: &TextNode) -> Vec<Fragment> {
         let (x, y, _, _) = self.origin(node);
         let layout = self.layout(node);
-        let mut out: Vec<(usize, Rect)> = Vec::new();
-        for line in layout.lines() {
+        let mut out: Vec<Fragment> = Vec::new();
+        for (line_index, line) in layout.lines().enumerate() {
             let m = line.metrics();
-            let mut parts: Vec<(usize, f64, f64)> = Vec::new();
+            let start = out.len();
             let (mut top, mut bottom) = (f64::MAX, f64::MIN);
             for item in line.items() {
-                match item {
-                    PositionedLayoutItem::GlyphRun(run) => {
-                        let rm = run.run().font_metrics();
-                        let base = run.baseline() as f64;
-                        top = top.min(base - rm.ascent as f64);
-                        bottom = bottom.max(base + rm.descent.abs() as f64);
-                        let x0 = run.offset() as f64;
-                        parts.push((run.style().brush as usize, x0, x0 + run.advance() as f64));
-                    }
-                    PositionedLayoutItem::InlineBox(b) => {
-                        parts.push(((b.id / 4) as usize, b.x as f64, (b.x + b.width) as f64));
-                    }
+                if let PositionedLayoutItem::GlyphRun(run) = item {
+                    let rm = run.run().font_metrics();
+                    top = top.min(run.baseline() as f64 - rm.ascent as f64);
+                    bottom = bottom.max(run.baseline() as f64 + rm.descent.abs() as f64);
                 }
             }
             if top > bottom {
-                top = m.block_min_coord as f64;
-                bottom = m.block_max_coord as f64;
+                (top, bottom) = (m.block_min_coord as f64, m.block_max_coord as f64);
             }
-            // A span's pieces on a line make one fragment.
-            let start = out.len();
-            for (span, x0, x1) in parts {
-                match out[start..].iter_mut().find(|(s, _)| *s == span) {
-                    Some((_, r)) => {
-                        r.x0 = r.x0.min(x + x0);
-                        r.x1 = r.x1.max(x + x1);
+            for item in line.items() {
+                let (span, x0, x1, glyphs) = match item {
+                    PositionedLayoutItem::GlyphRun(run) => {
+                        let rm = run.run().font_metrics();
+                        let base = run.baseline() as f64;
+                        let x0 = run.offset() as f64;
+                        (run.style().brush as usize, x0, x0 + run.advance() as f64, Some((base - rm.ascent as f64, base + rm.descent.abs() as f64)))
                     }
-                    None => out.push((span, Rect::new(x + x0, y + top, x + x1, y + bottom))),
+                    PositionedLayoutItem::InlineBox(b) => ((b.id / 4) as usize, b.x as f64, (b.x + b.width) as f64, None),
+                };
+                // A span's pieces on a line make one fragment.
+                match out[start..].iter_mut().find(|f| f.span == span) {
+                    Some(f) => {
+                        f.x0 = f.x0.min(x + x0);
+                        f.x1 = f.x1.max(x + x1);
+                        if let Some((t, b)) = glyphs {
+                            f.glyphs = Some(f.glyphs.map_or((y + t, y + b), |(t0, b0)| (t0.min(y + t), b0.max(y + b))));
+                        }
+                    }
+                    None => out.push(Fragment { span, line: line_index, x0: x + x0, x1: x + x1, glyphs: glyphs.map(|(t, b)| (y + t, y + b)), line_box: (y + top, y + bottom) }),
                 }
             }
         }

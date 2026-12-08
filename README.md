@@ -233,7 +233,10 @@ placed by name and `order` (about 0.2/255);
 in perspective and in `preserve-3d` (about 0.8/255);
 [`Clipping.tsx`](bench/remotion/src/Clipping.tsx) for `clip-path` (about
 0.3/255); [`Generated.tsx`](bench/remotion/src/Generated.tsx) for
-`::before` and `::after` (about 0.3/255). A background or mask image ngm can't draw, such as
+`::before` and `::after` (about 0.3/255);
+[`Leading.tsx`](bench/remotion/src/Leading.tsx) for the height of lines
+whose inline elements have sizes and line heights of their own (about
+0.7/255). A background or mask image ngm can't draw, such as
 `image-set()` or `cross-fade()`, stops the render with an error saying so;
 so does a `clip-path: url(#…)` (an SVG `<clipPath>`).
 

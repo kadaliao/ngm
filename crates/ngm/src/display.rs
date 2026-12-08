@@ -328,6 +328,20 @@ pub struct Span {
     /// `vertical-align`: text or a box raised or lowered in its line.
     #[serde(default)]
     pub valign: VAlign,
+    /// Its own line height, where it may not be its text's.
+    #[serde(default)]
+    pub leading: Option<Leading>,
+}
+
+/// A line height, as CSS computes it: the font's (`normal`), a multiple
+/// of the font size (a number, inherited as a number), or pixels (a
+/// length or percentage, inherited as the length).
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Leading {
+    Normal,
+    Times(f32),
+    Px(f32),
 }
 
 /// A line along the edges of glyphs, centered on them, with sharp

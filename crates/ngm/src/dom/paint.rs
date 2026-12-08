@@ -1954,15 +1954,41 @@ impl Lowering<'_, '_> {
             let u = s.units(self.viewport);
             let px = |k: &str| s.get(k).and_then(css::length).and_then(|l| l.px(&u, 0.0)).unwrap_or(0.0) as f64;
             let bw = |side: &str| if matches!(s.get(&format!("border{side}Style")), None | Some("none" | "hidden")) { 0.0 } else { px(&format!("border{side}Width")) };
-            // One box per line, the element's fragments on it joined.
-            let mut lines: Vec<KRect> = Vec::new();
-            for (span, r) in fragments.iter().filter(|(sp, _)| spans.contains(sp)) {
-                let _ = span;
-                match lines.iter_mut().find(|l| (l.y0 - r.y0).abs() < 0.5 || (l.y1 - r.y1).abs() < 0.5) {
-                    Some(l) => *l = l.union(*r),
-                    None => lines.push(*r),
+            // One box per line, the element's fragments on it joined:
+            // as tall as the content area of its own text (not that of
+            // text in it with a box of its own, or of another size),
+            // whatever the line's height.
+            let own = |span: &usize| {
+                let innermost = decos.iter().filter(|(_, list)| list.contains(span)).min_by_key(|(_, list)| list.len()).map(|(e, _)| *e);
+                innermost == Some(*d) && placed.spans[*span].size.unwrap_or(placed.size) == s.font_size
+            };
+            let mut lines: Vec<(usize, KRect, Option<(f64, f64)>, Option<(f64, f64)>)> = Vec::new();
+            for f in fragments.iter().filter(|f| spans.contains(&f.span)) {
+                let at = match lines.iter().position(|l| l.0 == f.line) {
+                    Some(at) => at,
+                    None => {
+                        lines.push((f.line, KRect::new(f.x0, f.line_box.0, f.x1, f.line_box.1), None, None));
+                        lines.len() - 1
+                    }
+                };
+                let l = &mut lines[at];
+                l.1.x0 = l.1.x0.min(f.x0);
+                l.1.x1 = l.1.x1.max(f.x1);
+                let join = |a: Option<(f64, f64)>, b: (f64, f64)| Some(a.map_or(b, |a| (a.0.min(b.0), a.1.max(b.1))));
+                if let Some(g) = f.glyphs {
+                    l.3 = join(l.3, g);
+                    if own(&f.span) {
+                        l.2 = join(l.2, g);
+                    }
                 }
             }
+            let lines: Vec<KRect> = lines
+                .into_iter()
+                .map(|(_, r, own, any)| match own.or(any) {
+                    Some((top, bottom)) => KRect::new(r.x0, top, r.x1, bottom),
+                    None => r,
+                })
+                .collect();
             if lines.is_empty() {
                 continue;
             }
