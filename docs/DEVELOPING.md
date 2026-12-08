@@ -124,9 +124,10 @@ until explained:
 | Showcase | bench/tailwind (v4) | 60 | 2.44 |
 | Showcase | bench/tailwind3 | 60 | 2.44 |
 | Type | bench/fonts | 60 | 3.62 |
-| Media | bench/media | 60 | 4.86 |
+| Media | bench/media | 60 | 4.78 |
 | Chart | bench/data | 80 | 2.19 |
 | Families | bench/data | 0 | 1.31 |
+| Compositing | bench/remotion | 30 | 2.45 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -162,13 +163,30 @@ are noise: look at `uptime` first.
   (`--remote-debugging-port`, `Page.captureScreenshot`).
 - A browser opens connections ahead and sends nothing on them: the preview
   server reads each on its own thread.
+- **Vello's gradient ramp starts at its first stop and ends at its last**,
+  wherever their offsets are; `render::brush` adds copies of the end colors
+  at 0 and 1. Without them a hard stop at 50% came out as a soft ramp.
+- **Chromium blends the top of the page with a transparent page**, then
+  puts it on the background: `multiply` over nothing keeps its color.
+  `Painter::draw` wraps the frame in a layer when something at the top
+  level blends (`display::blends`).
+- **Every Vello layer isolates, clip layers too.** An element with
+  `mix-blend-mode` inside an `overflow: hidden` box that isn't a stacking
+  context blends only with what that box holds; Chromium blends it with
+  everything under the box. Where the box has a background, the two agree.
+- **Chromium draws a transition hint as nine stops on its curve** with
+  straight lines between (`paint::hinted`); the exact curve was up to 7/255
+  off.
+- **Taffy as published let an aspect ratio beat a given height**: an
+  `<img>` in a block with `width` and `height` came out as tall as its own
+  proportions. Patched in `vendor/taffy` (see vendor/README.md).
 
 ## Not done yet
 
 - `<canvas>` 2D (including `measureText`, which some layout code uses).
 - Chromium's 13px default size for `font-family: monospace` alone.
-- 3D transforms, `mix-blend-mode`, masks, `position: absolute` against an
-  ancestor further up than the parent (see README "Not yet").
+- 3D transforms, `position: absolute` against an ancestor further up than
+  the parent (see README "Not yet").
 - Preview: frames are shown without the `finish` grade; a render started
   from the page reports time, not progress.
 - Effect layers of a kind aren't batched into one dispatch; each Vello

@@ -5,9 +5,12 @@ declare module "ngm/draw" {
   /** `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `white`, `black` or `transparent`. */
   export type Color = string;
   export type Stop = Color | [offset: number, color: Color];
+  /** Stops go from 0 to 1; with `repeat`, they start over past the end. */
   export type Gradient =
-    | { linear: [x0: number, y0: number, x1: number, y1: number]; stops: [number, Color][] }
-    | { radial: [cx: number, cy: number, r: number]; stops: [number, Color][] };
+    | { linear: [x0: number, y0: number, x1: number, y1: number]; stops: [number, Color][]; repeat?: boolean }
+    | { radial: [cx: number, cy: number, r: number]; inner?: number; stops: [number, Color][]; repeat?: boolean }
+    /** Angles in radians, clockwise from three o'clock. */
+    | { sweep: [cx: number, cy: number, start: number, end: number]; stops: [number, Color][]; repeat?: boolean };
   export type Paint = Color | Gradient;
 
   export interface Style {
@@ -53,6 +56,14 @@ declare module "ngm/draw" {
     opacity?: number;
     /** Applied in order to the group's children as one picture. */
     effects?: Effect[];
+    /** How the group goes onto what is under it, as CSS's `mix-blend-mode` names it. */
+    blend?: "multiply" | "screen" | "overlay" | "darken" | "lighten" | "color-dodge" | "color-burn" | "hard-light"
+      | "soft-light" | "difference" | "exclusion" | "hue" | "saturation" | "color" | "luminosity" | "plus-lighter";
+    /** Blending inside the group sees only what is inside it. */
+    isolate?: boolean;
+    /** The children show only where these nodes cover: by their alpha, or with `luminance`, by how light they are. */
+    mask?: Node[];
+    luminance?: boolean;
   }
   export interface GroupNode extends GroupProps { k: "group"; children: Node[] }
   export type Node = RectNode | CircleNode | PathNode | TextNode | GroupNode;

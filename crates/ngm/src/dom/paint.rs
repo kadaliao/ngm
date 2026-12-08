@@ -225,9 +225,7 @@ pub fn stacking(items: &[Item], list: &[usize]) -> Vec<usize> {
             return (1, 0);
         }
         let s = &item.style;
-        let layered = s.positioned
-            || s.opacity < 1.0
-            || ["transform", "filter", "translate", "rotate", "scale"].iter().any(|k| s.get(k).is_some_and(|v| v != "none"));
+        let layered = s.positioned || stacking_context(s);
         match s.z_index {
             Some(z) if z < 0 => (0, z),
             Some(z) if z > 0 => (3, z),
@@ -236,6 +234,20 @@ pub fn stacking(items: &[Item], list: &[usize]) -> Vec<usize> {
         }
     });
     out
+}
+
+/// Whether the element is a stacking context of its own, besides being
+/// positioned with a z-index: what blends inside it blends only with what
+/// is inside it, and it is painted with the positioned boxes.
+fn stacking_context(s: &Computed) -> bool {
+    (s.positioned && s.z_index.is_some())
+        || matches!(s.get("position"), Some("fixed" | "sticky"))
+        || s.opacity < 1.0
+        || s.get("isolation") == Some("isolate")
+        || s.get("mixBlendMode").is_some_and(|v| v != "normal")
+        || ["transform", "filter", "translate", "rotate", "scale", "perspective", "maskImage", "clipPath", "backdropFilter"]
+            .iter()
+            .any(|k| s.get(k).is_some_and(|v| v != "none"))
 }
 
 // ---------------------------------------------------------------- shapes
@@ -326,7 +338,7 @@ fn clip(b: KRect, r: &Radii, exclude: bool) -> Clip {
 }
 
 fn group(children: Vec<Node>) -> Group {
-    Group { x: 0.0, y: 0.0, rotate: 0.0, scale: 1.0, origin_x: 0.0, origin_y: 0.0, opacity: 1.0, effects: Vec::new(), matrix: None, clip: None, mask: None, children }
+    Group::of(children)
 }
 
 fn hex(c: Rgba) -> String {
@@ -460,8 +472,41 @@ fn grid_lengths(v: &str, u: &Units) -> String {
     out
 }
 
-/// One background image over `area` (where it is positioned), painted on
-/// the shape `paint` with corners `r`.
+/// One image of a `background-image` or `mask-image` list (`what`); None
+/// for `none`, an error for what ngm can't draw.
+fn image_of(v: &str, color: Rgba, what: &str) -> Result<Option<Image>, String> {
+    if v == "none" {
+        return Ok(None);
+    }
+    let v = if v.to_ascii_lowercase().contains("currentcolor") { replace_ignoring_case(v, "currentcolor", &hex(color)) } else { v.to_string() };
+    css::image(&v).map(Some).ok_or_else(|| {
+        let kind = css::function(&v).map_or("", |(name, _)| name);
+        if kind.ends_with("gradient") {
+            format!("{what}: ngm can't read this {kind}(): {v}")
+        } else {
+            format!("{what}: ngm can't draw {v:?} (it draws url(), and linear, radial and conic gradients, repeating or not)")
+        }
+    })
+}
+
+fn replace_ignoring_case(s: &str, what: &str, with: &str) -> String {
+    let lower = s.to_ascii_lowercase();
+    let mut out = String::with_capacity(s.len());
+    let mut last = 0;
+    for (i, _) in lower.match_indices(what) {
+        out.push_str(&s[last..i]);
+        out.push_str(with);
+        last = i + what.len();
+    }
+    out.push_str(&s[last..]);
+    out
+}
+
+/// The most copies of a gradient one background draws.
+const MAX_TILES: usize = 20_000;
+
+/// One background (or mask) image positioned and sized in `area`, painted
+/// on the shape `paint` with corners `r`, repeated as `repeat` says.
 #[allow(clippy::too_many_arguments)]
 fn background_image(
     image: &Image,
@@ -475,9 +520,185 @@ fn background_image(
     position: &str,
     repeat: &str,
 ) -> Result<(), String> {
+    // A picture has a size of its own; a gradient takes the area's.
+    let natural = match image {
+        Image::Url(src) => Some(picture(src)?),
+        _ => None,
+    };
+    let ratio = natural.as_ref().map(|(_, (w, h))| (*w as f64, *h as f64));
+    if ratio.is_some_and(|(w, h)| w <= 0.0 || h <= 0.0) {
+        return Ok(());
+    }
+    let (dw, dh) = tile_size(size, ratio, area.width(), area.height(), u);
+    if dw <= 0.0 || dh <= 0.0 {
+        return Ok(());
+    }
+    let (px, py) = position_of(position, u, area.width() - dw, area.height() - dh);
+    let tile = KRect::from_origin_size((area.x0 + px, area.y0 + py), (dw, dh));
+    let (rx, ry) = repeats(repeat);
+    // What of `paint` the copies cover.
+    let cover = KRect::new(
+        if rx { paint.x0 } else { tile.x0.max(paint.x0) },
+        if ry { paint.y0 } else { tile.y0.max(paint.y0) },
+        if rx { paint.x1 } else { tile.x1.min(paint.x1) },
+        if ry { paint.y1 } else { tile.y1.min(paint.y1) },
+    );
+    if cover.width() <= 0.0 || cover.height() <= 0.0 {
+        return Ok(());
+    }
+    if let Some((path, _)) = natural {
+        // One fill: the renderer repeats the picture itself.
+        let copies = (rx || ry).then(|| [cover.x0, cover.y0, cover.width(), cover.height()]);
+        let mut g = group(vec![Node::Image { src: path, x: tile.x0, y: tile.y0, width: dw, height: dh, opacity: 1.0, repeat: copies }]);
+        g.clip = Some(clip(paint, r, false));
+        out.push(Node::Group(g));
+        return Ok(());
+    }
+    if tile.contains(Point::new(paint.x0, paint.y0)) && tile.contains(Point::new(paint.x1 - 1e-6, paint.y1 - 1e-6)) {
+        // One copy covers it all: the gradient on the shape itself.
+        return gradient(image, tile, paint, r, u, out);
+    }
+    let along = |start: f64, step: f64, lo: f64, hi: f64, on: bool| -> Vec<f64> {
+        if !on {
+            return vec![start];
+        }
+        let first = start - ((start - lo) / step).ceil() * step;
+        (0..).map(|i| first + i as f64 * step).take_while(|v| *v < hi).collect()
+    };
+    let xs = along(tile.x0, dw, cover.x0, cover.x1, rx);
+    let ys = along(tile.y0, dh, cover.y0, cover.y1, ry);
+    if xs.len() * ys.len() > MAX_TILES {
+        return Err(format!(
+            "background-size {size:?}: {} copies of a gradient to draw; ngm draws up to {MAX_TILES} (make the size larger)",
+            xs.len() * ys.len()
+        ));
+    }
+    let mut copies = Vec::new();
+    let flat = [(0.0, 0.0); 4];
+    for &y in &ys {
+        for &x in &xs {
+            let one = KRect::from_origin_size((x, y), (dw, dh));
+            let shown = one.intersect(paint);
+            if shown.width() > 0.0 && shown.height() > 0.0 {
+                gradient(image, one, shown, &flat, u, &mut copies)?;
+            }
+        }
+    }
+    let mut g = group(copies);
+    g.clip = Some(clip(paint, r, false));
+    out.push(Node::Group(g));
+    Ok(())
+}
+
+/// `background-size`: the size of one copy of an image whose natural size
+/// is `natural` (none for a gradient), in an area `w` by `h`.
+fn tile_size(size: &str, natural: Option<(f64, f64)>, w: f64, h: f64, u: &Units) -> (f64, f64) {
+    let sizes = css::split(size, ' ');
+    let len = |s: &str, basis: f64| css::length(s).filter(|l| *l != Length::Auto).and_then(|l| l.px(u, basis as f32)).map(|v| v as f64);
+    match (sizes.as_slice(), natural) {
+        (["cover"], Some((nw, nh))) => {
+            let k = (w / nw).max(h / nh);
+            (nw * k, nh * k)
+        }
+        (["contain"], Some((nw, nh))) => {
+            let k = (w / nw).min(h / nh);
+            (nw * k, nh * k)
+        }
+        (["cover" | "contain"], None) => (w, h),
+        ([a], _) | ([a, "auto"], _) if *a != "auto" => {
+            let x = len(a, w).unwrap_or(w);
+            (x, natural.map_or(h, |(nw, nh)| x * nh / nw))
+        }
+        (["auto", b], _) => {
+            let y = len(b, h).unwrap_or(h);
+            (natural.map_or(w, |(nw, nh)| y * nw / nh), y)
+        }
+        ([a, b], _) => (len(a, w).unwrap_or(w), len(b, h).unwrap_or(h)),
+        _ => natural.unwrap_or((w, h)),
+    }
+}
+
+/// `background-repeat`: whether copies repeat across and down.
+fn repeats(v: &str) -> (bool, bool) {
+    let on = |w: &str| w != "no-repeat";
+    match css::split(v, ' ').as_slice() {
+        ["repeat-x"] => (true, false),
+        ["repeat-y"] => (false, true),
+        [one] => (on(one), on(one)),
+        [a, b, ..] => (on(a), on(b)),
+        [] => (true, true),
+    }
+}
+
+/// Stops with their offsets, transition hints turned into stops along the
+/// curve they ask for.
+fn hinted(stops: &[css::Stop], at: &[f64], space: Option<&str>) -> Vec<(f64, Rgba)> {
+    let mut out = Vec::with_capacity(stops.len());
+    for (i, s) in stops.iter().enumerate() {
+        if !s.hint {
+            out.push((at[i], s.color));
+            continue;
+        }
+        let (Some(a), Some(b)) = (stops.get(i.wrapping_sub(1)), stops.get(i + 1)) else { continue };
+        let (t0, t1) = (at[i - 1], at[i + 1]);
+        if t1 <= t0 {
+            continue;
+        }
+        let h = ((at[i] - t0) / (t1 - t0)).clamp(1e-6, 1.0 - 1e-6);
+        // As Chromium draws a hint: nine stops on the curve, mixed in
+        // straight lines between. The side with more room gets seven, from
+        // its middle on; the other two, at its thirds.
+        let places: Vec<f64> = if h > 0.5 {
+            (7..14).map(|k| h * k as f64 / 13.0).chain([h + (1.0 - h) / 3.0, h + (1.0 - h) * 2.0 / 3.0]).collect()
+        } else {
+            [h / 3.0, h * 2.0 / 3.0].into_iter().chain((0..7).map(|k| h + (1.0 - h) * k as f64 / 13.0)).collect()
+        };
+        for p in places {
+            let weight = p.powf(0.5f64.ln() / h.ln());
+            out.push((t0 + (t1 - t0) * p, css::mix_colors(a.color, b.color, weight as f32, space.unwrap_or("srgb"))));
+        }
+    }
+    out
+}
+
+/// Stops cut to the part from 0 to 1, the colors at the ends mixed from
+/// their neighbors.
+fn clipped(stops: Vec<(f64, Rgba)>, space: Option<&str>) -> Vec<(f64, Rgba)> {
+    let at = |t: f64| -> Rgba {
+        let i = stops.iter().position(|s| s.0 >= t).unwrap_or(stops.len() - 1);
+        if i == 0 || stops[i].0 <= stops[i - 1].0 {
+            return stops[i].1;
+        }
+        let (a, b) = (stops[i - 1], stops[i]);
+        css::mix_colors(a.1, b.1, ((t - a.0) / (b.0 - a.0)) as f32, space.unwrap_or("srgb"))
+    };
+    let mut out: Vec<(f64, Rgba)> = stops.iter().copied().filter(|s| (0.0..=1.0).contains(&s.0)).collect();
+    if stops.first().is_some_and(|s| s.0 < 0.0) {
+        out.insert(0, (0.0, at(0.0)));
+    }
+    if stops.last().is_some_and(|s| s.0 > 1.0) {
+        out.push((1.0, at(1.0)));
+    }
+    if out.is_empty() {
+        out.push((0.0, at(0.0)));
+    }
+    out
+}
+
+/// For a repeating gradient: the stops' first and last offsets (the
+/// stretch that repeats), and the stops within it from 0 to 1. None when
+/// the stretch has no length.
+fn repeat_span(stops: Vec<(f64, Rgba)>) -> Option<(f64, f64, Vec<(f64, Rgba)>)> {
+    let (first, last) = (stops.first()?.0, stops.last()?.0);
+    (last - first > 1e-9).then(|| (first, last, stops.into_iter().map(|(t, c)| ((t - first) / (last - first), c)).collect()))
+}
+
+/// A gradient over `area` (which sets its geometry), filling `paint` with
+/// corners `r`.
+fn gradient(image: &Image, area: KRect, paint: KRect, r: &Radii, u: &Units, out: &mut Vec<Node>) -> Result<(), String> {
+    let (w, h) = (area.width(), area.height());
     match image {
-        Image::Linear { direction, stops, space } => {
-            let (w, h) = (area.width(), area.height());
+        Image::Linear { direction, stops, space, repeating } => {
             let (dx, dy) = match *direction {
                 Direction::Angle(a) => (a.sin(), -a.cos()),
                 Direction::To(x, y) if x != 0.0 && y != 0.0 => {
@@ -489,20 +710,23 @@ fn background_image(
             };
             let len = (w * dx).abs() + (h * dy).abs();
             let c = area.center();
-            let (mut p0, mut p1) = (Point::new(c.x - dx * len / 2.0, c.y - dy * len / 2.0), Point::new(c.x + dx * len / 2.0, c.y + dy * len / 2.0));
-            let mut at = offsets(stops, len, u);
-            let (lo, hi) = (at[0].min(0.0), at[at.len() - 1].max(1.0));
-            if lo < 0.0 || hi > 1.0 {
-                let (a, b) = (p0, p1);
-                p0 = a + (b - a) * lo;
-                p1 = a + (b - a) * hi;
-                at = at.iter().map(|t| (t - lo) / (hi - lo)).collect();
-            }
-            let stops = mixed(stops.iter().zip(at).map(|(s, t)| (t, s.color)).collect(), space.as_deref());
-            out.push(shape(paint, r, Paint::Linear { linear: [p0.x, p0.y, p1.x, p1.y], stops }));
+            let (a, b) = (Point::new(c.x - dx * len / 2.0, c.y - dy * len / 2.0), Point::new(c.x + dx * len / 2.0, c.y + dy * len / 2.0));
+            let at = offsets(stops, len, u);
+            let list = hinted(stops, &at, space.as_deref());
+            let (p0, p1, list, repeat) = match repeat_span(list.clone()).filter(|_| *repeating) {
+                Some((first, last, inside)) => (a + (b - a) * first, a + (b - a) * last, inside, true),
+                None if *repeating => (a, b, vec![(0.0, list.last().unwrap().1)], false),
+                None => {
+                    // Stops past the ends: the line is made longer.
+                    let (lo, hi) = (list[0].0.min(0.0), list[list.len() - 1].0.max(1.0));
+                    let list = list.into_iter().map(|(t, c)| ((t - lo) / (hi - lo), c)).collect();
+                    (a + (b - a) * lo, a + (b - a) * hi, list, false)
+                }
+            };
+            let stops = mixed(list, space.as_deref());
+            out.push(shape(paint, r, Paint::Linear { linear: [p0.x, p0.y, p1.x, p1.y], stops, repeat }));
         }
-        Image::Radial { circle, size: rs, at: (ax, ay), stops, space } => {
-            let (w, h) = (area.width(), area.height());
+        Image::Radial { circle, size: rs, at: (ax, ay), stops, space, repeating } => {
             let cx = area.x0 + ax.px(u, w as f32).unwrap_or(0.0) as f64;
             let cy = area.y0 + ay.px(u, h as f32).unwrap_or(0.0) as f64;
             let (l, rgt, t, b) = (cx - area.x0, area.x1 - cx, cy - area.y0, area.y1 - cy);
@@ -530,85 +754,53 @@ fn background_image(
             if rx <= 0.0 || ry <= 0.0 {
                 return Ok(());
             }
-            let mut at = offsets(stops, rx, u);
-            let hi = at[at.len() - 1].max(1.0);
-            let lo = at[0].max(0.0);
-            let _ = lo;
-            if hi > 1.0 {
-                at = at.iter().map(|t| t / hi).collect();
-            }
-            let (rx, ry) = (rx * hi, ry * hi);
-            let stops = mixed(stops.iter().zip(at).map(|(s, t)| (t.max(0.0), s.color)).collect(), space.as_deref());
-            if (rx - ry).abs() < 1e-6 {
-                out.push(shape(paint, r, Paint::Radial { radial: [cx, cy, rx], stops }));
+            let at = offsets(stops, rx, u);
+            let list = hinted(stops, &at, space.as_deref());
+            let (inner, outer, list, repeat) = match repeat_span(list.clone()).filter(|_| *repeating) {
+                Some((first, last, inside)) => (rx * first, rx * last, inside, true),
+                None if *repeating => (0.0, rx, vec![(0.0, list.last().unwrap().1)], false),
+                None => {
+                    // Stops past the end: a larger circle.
+                    let hi = list[list.len() - 1].0.max(1.0);
+                    let list = clipped(list.into_iter().map(|(t, c)| (t / hi, c)).collect(), space.as_deref());
+                    (0.0, rx * hi, list, false)
+                }
+            };
+            let stops = mixed(list, space.as_deref());
+            // An ellipse: a circle's gradient, squashed.
+            let k = ry / rx;
+            let fill = Paint::Radial { radial: [cx, cy, outer], stops, inner: inner.max(0.0), repeat };
+            if (k - 1.0).abs() < 1e-6 {
+                out.push(shape(paint, r, fill));
             } else {
-                // An ellipse: a circle's gradient, squashed.
-                let k = ry / rx;
                 let squash = Affine::translate((cx, cy)) * Affine::scale_non_uniform(1.0, k) * Affine::translate((-cx, -cy));
                 let cover = squash.inverse().transform_rect_bbox(paint);
-                let mut inner = group(vec![Node::Rect { x: cover.x0, y: cover.y0, width: cover.width(), height: cover.height(), radius: 0.0, radii: None, style: look(Paint::Radial { radial: [cx, cy, rx], stops }) }]);
+                let mut inner = group(vec![Node::Rect { x: cover.x0, y: cover.y0, width: cover.width(), height: cover.height(), radius: 0.0, radii: None, style: look(fill) }]);
                 inner.matrix = Some(squash.as_coeffs());
                 let mut outer = group(vec![Node::Group(inner)]);
                 outer.clip = Some(clip(paint, r, false));
                 out.push(Node::Group(outer));
             }
         }
-        Image::Url(src) => {
-            let (path, (nw, nh)) = picture(src)?;
-            let (nw, nh) = (nw as f64, nh as f64);
-            if nw <= 0.0 || nh <= 0.0 {
-                return Ok(());
-            }
-            let (w, h) = (area.width(), area.height());
-            let sizes = css::split(size, ' ');
-            let (dw, dh) = match sizes.as_slice() {
-                ["cover"] => {
-                    let s = (w / nw).max(h / nh);
-                    (nw * s, nh * s)
-                }
-                ["contain"] => {
-                    let s = (w / nw).min(h / nh);
-                    (nw * s, nh * s)
-                }
-                [a] | [a, "auto"] if *a != "auto" => {
-                    let v = css::length(a).and_then(|l| l.px(u, w as f32)).unwrap_or(nw as f32) as f64;
-                    (v, v * nh / nw)
-                }
-                ["auto", b] => {
-                    let v = css::length(b).and_then(|l| l.px(u, h as f32)).unwrap_or(nh as f32) as f64;
-                    (v * nw / nh, v)
-                }
-                [a, b] => (
-                    css::length(a).and_then(|l| l.px(u, w as f32)).unwrap_or(nw as f32) as f64,
-                    css::length(b).and_then(|l| l.px(u, h as f32)).unwrap_or(nh as f32) as f64,
-                ),
-                _ => (nw, nh),
+        Image::Conic { from, at: (ax, ay), stops, space, repeating } => {
+            let cx = area.x0 + ax.px(u, w as f32).unwrap_or(0.0) as f64;
+            let cy = area.y0 + ay.px(u, h as f32).unwrap_or(0.0) as f64;
+            let at = offsets(stops, 1.0, u);
+            let list = hinted(stops, &at, space.as_deref());
+            // CSS turns from twelve o'clock, the painter from three.
+            let start = from - std::f64::consts::FRAC_PI_2;
+            let turn = std::f64::consts::TAU;
+            let (a0, a1, list) = match repeat_span(list.clone()).filter(|_| *repeating) {
+                Some((first, last, inside)) => (start + turn * first, start + turn * last, inside),
+                None if *repeating => (start, start + turn, vec![(0.0, list.last().unwrap().1)]),
+                None => (start, start + turn, clipped(list, space.as_deref())),
             };
-            let pos = position_of(position, u, w - dw, h - dh);
-            let (x, y) = (area.x0 + pos.0, area.y0 + pos.1);
-            let mut tiles = Vec::new();
-            let (rx, ry) = match repeat {
-                "no-repeat" => (false, false),
-                "repeat-x" => (true, false),
-                "repeat-y" => (false, true),
-                _ => (true, true),
-            };
-            let span = |start: f64, step: f64, lo: f64, hi: f64, on: bool| -> Vec<f64> {
-                if !on || step < 1.0 {
-                    return vec![start];
-                }
-                let first = start - ((start - lo) / step).ceil() * step;
-                (0..).map(|i| first + i as f64 * step).take_while(|v| *v < hi).take(64).collect()
-            };
-            for ty in span(y, dh, paint.y0, paint.y1, ry) {
-                for tx in span(x, dw, paint.x0, paint.x1, rx) {
-                    tiles.push(Node::Image { src: path.clone(), x: tx, y: ty, width: dw, height: dh, opacity: 1.0 });
-                }
-            }
-            let mut g = group(tiles);
-            g.clip = Some(clip(paint, r, false));
-            out.push(Node::Group(g));
+            // A whole turn repeated once is the turn: it also carries the
+            // gradient across the angle the painter's turn starts at.
+            let stops = mixed(list, space.as_deref());
+            out.push(shape(paint, r, Paint::Sweep { sweep: [cx, cy, a0, a1], stops, repeat: true }));
         }
+        Image::Url(_) => unreachable!("pictures are drawn by background_image"),
     }
     Ok(())
 }
@@ -829,7 +1021,7 @@ impl Lowering<'_, '_> {
                     Ok((path, size))
                 };
                 for (i, img) in images.iter().enumerate().rev() {
-                    if let Some(image) = css::image(img) {
+                    if let Some(image) = image_of(img, s.color, "background-image")? {
                         background_image(&image, origin, paint_box, &paint_r, &u, &mut back, &mut picture, &pick(&sizes, i, "auto"), &pick(&positions, i, "0% 0%"), &pick(&repeats, i, "repeat"))?;
                     }
                 }
@@ -882,8 +1074,87 @@ impl Lowering<'_, '_> {
         g.matrix = Some(m.as_coeffs());
         g.opacity = s.opacity as f64;
         g.effects = filters(&s, &u);
+        g.blend = s.get("mixBlendMode").filter(|v| *v != "normal").map(str::to_string);
+        g.isolate = stacking_context(&s) && crate::display::blends(&g.children);
+        if let Some((mask, luminance)) = self.mask(&s, &u, bx, padding_box, content_box)? {
+            if !g.effects.is_empty() {
+                // The mask goes on the filtered picture, so the filters
+                // get a group of their own inside.
+                let mut inner = group(std::mem::take(&mut g.children));
+                inner.effects = std::mem::take(&mut g.effects);
+                g.children = vec![Node::Group(inner)];
+            }
+            g.mask = Some(mask);
+            g.luminance = luminance;
+        }
         out.push(Node::Group(g));
         Ok(())
+    }
+
+    /// The element's `mask-image` layers as the nodes of a mask (the
+    /// bottom layer first), and whether it goes by luminance; None when
+    /// it has none.
+    fn mask(&self, s: &Computed, u: &Units, bx: KRect, padding_box: KRect, content_box: KRect) -> Result<Option<(Vec<Node>, bool)>, String> {
+        let Some(list) = s.get("maskImage").filter(|v| *v != "none") else { return Ok(None) };
+        let images = css::split(list, ',');
+        let values = |k: &str| css::split(s.get(k).unwrap_or(""), ',').into_iter().map(str::to_string).collect::<Vec<_>>();
+        let (sizes, positions, repeats, origins, clips, modes, composites) =
+            (values("maskSize"), values("maskPosition"), values("maskRepeat"), values("maskOrigin"), values("maskClip"), values("maskMode"), values("maskComposite"));
+        let pick = |v: &[String], i: usize, d: &str| -> String { if v.is_empty() { d.to_string() } else { v[i % v.len()].clone() } };
+        // Outside the box a layer is clipped to, the mask hides everything.
+        let far = (self.viewport.0 + self.viewport.1) as f64 * 4.0;
+        let area = |v: &str| match v {
+            "content-box" => content_box,
+            "padding-box" => padding_box,
+            "no-clip" => bx.inflate(far, far),
+            _ => bx,
+        };
+        let reach = (0..images.len()).fold(KRect::ZERO, |r, i| r.union(area(&pick(&clips, i, "border-box"))));
+        let assets = self.assets;
+        let mut picture = |src: &str| -> Result<(String, (u32, u32)), String> {
+            let path = assets.path(src)?;
+            let size = assets.size(&path)?;
+            Ok((path, size))
+        };
+        let mut out: Vec<Node> = Vec::new();
+        let mut luminance = None;
+        for (i, img) in images.iter().enumerate().rev() {
+            let mut nodes = Vec::new();
+            if let Some(image) = image_of(img, s.color, "mask-image")? {
+                let clip = area(&pick(&clips, i, "border-box"));
+                let origin = match pick(&origins, i, "border-box").as_str() {
+                    "content-box" => content_box,
+                    "padding-box" => padding_box,
+                    _ => bx,
+                };
+                let flat = [(0.0, 0.0); 4];
+                background_image(&image, origin, clip, &flat, u, &mut nodes, &mut picture, &pick(&sizes, i, "auto"), &pick(&positions, i, "0% 0%"), &pick(&repeats, i, "repeat"))?;
+            }
+            let by_luminance = pick(&modes, i, "match-source") == "luminance";
+            if *luminance.get_or_insert(by_luminance) != by_luminance {
+                return Err("mask-mode: ngm can't mix luminance and alpha mask layers on one element".into());
+            }
+            let op = match pick(&composites, i, "add").as_str() {
+                _ if i + 1 == images.len() => None,
+                "subtract" => Some("source-out"),
+                "intersect" => Some("source-in"),
+                "exclude" => Some("xor"),
+                _ => None,
+            };
+            match op {
+                None => out.extend(nodes),
+                Some(op) => {
+                    // Over all the layers below, so what this one leaves
+                    // uncovered is changed too.
+                    let mut cover = vec![shape(reach, &[(0.0, 0.0); 4], Paint::Color("#00000000".into()))];
+                    cover.extend(nodes);
+                    let mut g = group(cover);
+                    g.blend = Some(op.to_string());
+                    out.push(Node::Group(g));
+                }
+            }
+        }
+        Ok(Some((out, luminance.unwrap_or(false))))
     }
 
     /// Only the text under item `i`, drawn opaque: what `background-clip:
@@ -969,7 +1240,7 @@ impl Lowering<'_, '_> {
                         Ok((path, size))
                     };
                     for img in css::split(list, ',').iter().rev() {
-                        if let Some(image) = css::image(img) {
+                        if let Some(image) = image_of(img, s.color, "background-image")? {
                             let size = s.get("backgroundSize").unwrap_or("auto").to_string();
                             let position = s.get("backgroundPosition").unwrap_or("0% 0%").to_string();
                             let repeat = s.get("backgroundRepeat").unwrap_or("repeat").to_string();
@@ -1204,7 +1475,7 @@ impl Lowering<'_, '_> {
             _ => (w, h),
         };
         let (px, py) = position_of(s.get("objectPosition").unwrap_or("50% 50%"), u, w - dw, h - dh);
-        let image = Node::Image { src: path.to_string(), x: cb.x0 + px, y: cb.y0 + py, width: dw, height: dh, opacity: 1.0 };
+        let image = Node::Image { src: path.to_string(), x: cb.x0 + px, y: cb.y0 + py, width: dw, height: dh, opacity: 1.0, repeat: None };
         let overflows = dw > w + 0.01 || dh > h + 0.01;
         if overflows || r.iter().any(|(x, y)| *x > 0.0 || *y > 0.0) {
             let mut g = group(vec![image]);
@@ -1223,7 +1494,7 @@ mod tests {
     #[test]
     fn gradient_offsets() {
         let u = Units { font_size: 16.0, root_font_size: 16.0, viewport: (100.0, 100.0) };
-        let stops: Vec<css::Stop> = ["red", "green 30%", "blue", "white"].iter().map(|c| css::Stop { color: css::color(&c[..c.find(' ').unwrap_or(c.len())]).unwrap(), at: c.find(' ').map(|i| css::length(&c[i + 1..]).unwrap()) }).collect();
+        let stops: Vec<css::Stop> = ["red", "green 30%", "blue", "white"].iter().map(|c| css::Stop { color: css::color(&c[..c.find(' ').unwrap_or(c.len())]).unwrap(), at: c.find(' ').map(|i| css::length(&c[i + 1..]).unwrap()), hint: false }).collect();
         let at = offsets(&stops, 100.0, &u);
         assert_eq!(at.len(), 4);
         assert!((at[1] - 0.3).abs() < 1e-6 && (at[2] - 0.65).abs() < 1e-6 && at[3] == 1.0, "{at:?}");
@@ -1236,5 +1507,37 @@ mod tests {
         assert_eq!(compose(id, c), c);
         let half = compose(color_matrix("brightness", 0.5).unwrap(), color_matrix("brightness", 0.5).unwrap());
         assert!((half[0] - 0.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn background_tiles() {
+        let u = Units { font_size: 16.0, root_font_size: 16.0, viewport: (100.0, 100.0) };
+        assert_eq!(tile_size("auto", None, 200.0, 100.0, &u), (200.0, 100.0));
+        assert_eq!(tile_size("20px 10px", None, 200.0, 100.0, &u), (20.0, 10.0));
+        assert_eq!(tile_size("50%", None, 200.0, 100.0, &u), (100.0, 100.0));
+        assert_eq!(tile_size("50%", Some((40.0, 20.0)), 200.0, 100.0, &u), (100.0, 50.0));
+        assert_eq!(tile_size("cover", Some((40.0, 20.0)), 200.0, 200.0, &u), (400.0, 200.0));
+        assert_eq!(repeats("repeat-x"), (true, false));
+        assert_eq!(repeats("no-repeat repeat"), (false, true));
+        // A gradient 20 px square over 100 by 40: five by two copies.
+        let image = css::image("radial-gradient(red, blue)").unwrap();
+        let area = KRect::new(0.0, 0.0, 100.0, 40.0);
+        let mut out = Vec::new();
+        let mut picture = |_: &str| -> Result<(String, (u32, u32)), String> { unreachable!() };
+        background_image(&image, area, area, &[(0.0, 0.0); 4], &u, &mut out, &mut picture, "20px 20px", "0 0", "repeat").unwrap();
+        let Node::Group(g) = &out[0] else { panic!() };
+        assert_eq!(g.children.len(), 10);
+    }
+
+    #[test]
+    fn hints_bend_the_mix() {
+        let (black, white) = ([0.0, 0.0, 0.0, 1.0], [1.0; 4]);
+        let stops = [css::Stop { color: black, at: None, hint: false }, css::Stop { color: black, at: None, hint: true }, css::Stop { color: white, at: None, hint: false }];
+        let out = hinted(&stops, &[0.0, 0.8, 1.0], None);
+        assert_eq!(out.len(), 11);
+        // Halfway at the hint, and still dark at the middle of the line.
+        let at = |t: f64| out.iter().find(|s| (s.0 - t).abs() < 1e-9).unwrap().1[0];
+        assert!((at(0.8) - 0.5).abs() < 1e-3);
+        assert!(out.iter().all(|s| s.0 > 0.5 || s.1[0] < 0.15));
     }
 }

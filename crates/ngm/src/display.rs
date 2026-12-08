@@ -58,12 +58,37 @@ fn one() -> f64 {
     1.0
 }
 
+/// A color, or a gradient: its stops go from 0 to 1 along the gradient,
+/// and past them the end colors carry on, or with `repeat`, the stops
+/// start over.
 #[derive(Deserialize, Debug, Clone)]
 #[serde(untagged)]
 pub enum Paint {
     Color(String),
-    Linear { linear: [f64; 4], stops: Vec<(f64, String)> },
-    Radial { radial: [f64; 3], stops: Vec<(f64, String)> },
+    /// From (x0, y0) to (x1, y1).
+    Linear {
+        linear: [f64; 4],
+        stops: Vec<(f64, String)>,
+        #[serde(default)]
+        repeat: bool,
+    },
+    /// Circles about (cx, cy), from radius `inner` to `r`.
+    Radial {
+        radial: [f64; 3],
+        stops: Vec<(f64, String)>,
+        #[serde(default)]
+        inner: f64,
+        #[serde(default)]
+        repeat: bool,
+    },
+    /// Around (cx, cy), from one angle to another (radians, clockwise
+    /// from three o'clock).
+    Sweep {
+        sweep: [f64; 4],
+        stops: Vec<(f64, String)>,
+        #[serde(default)]
+        repeat: bool,
+    },
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -123,7 +148,8 @@ pub enum Node {
         style: Style,
     },
     Text(TextNode),
-    /// A picture file, stretched over the box.
+    /// A picture file, stretched over the box; with `repeat`, copies of
+    /// it side by side fill that box (x, y, width, height) instead.
     Image {
         src: String,
         x: f64,
@@ -132,6 +158,8 @@ pub enum Node {
         height: f64,
         #[serde(default = "one")]
         opacity: f64,
+        #[serde(default)]
+        repeat: Option<[f64; 4]>,
     },
     Group(Group),
 }
@@ -247,10 +275,22 @@ pub struct Group {
     /// group's own units.
     #[serde(default)]
     pub clip: Option<Clip>,
-    /// Shows the children only where these nodes cover (by their alpha),
-    /// as CSS's `background-clip: text` does.
+    /// Shows the children only where these nodes cover (by their alpha,
+    /// or with `luminance`, by how light they are), as CSS's `mask-image`
+    /// and `background-clip: text` do.
     #[serde(default)]
     pub mask: Option<Vec<Node>>,
+    #[serde(default)]
+    pub luminance: bool,
+    /// How the group, drawn on its own, goes onto what is under it: a
+    /// CSS `mix-blend-mode` (`multiply`, `screen`, ...), or a Porter-Duff
+    /// operator (`source-in`, `source-out`, `xor`, ...). None draws it over.
+    #[serde(default)]
+    pub blend: Option<String>,
+    /// Drawn on its own first, so blending inside it sees only what is in
+    /// it (CSS's stacking contexts, `isolation: isolate`).
+    #[serde(default)]
+    pub isolate: bool,
     #[serde(default)]
     pub children: Vec<Node>,
 }
@@ -269,6 +309,33 @@ pub struct Clip {
 }
 
 impl Group {
+    /// A group that only holds `children`.
+    pub fn of(children: Vec<Node>) -> Group {
+        Group {
+            x: 0.0,
+            y: 0.0,
+            rotate: 0.0,
+            scale: 1.0,
+            origin_x: 0.0,
+            origin_y: 0.0,
+            opacity: 1.0,
+            effects: Vec::new(),
+            matrix: None,
+            clip: None,
+            mask: None,
+            luminance: false,
+            blend: None,
+            isolate: false,
+            children,
+        }
+    }
+
+    /// Whether blending inside it stops at it: what it holds is drawn on
+    /// its own and put down as one picture.
+    pub fn isolates(&self) -> bool {
+        self.isolate || self.blend.is_some() || self.mask.is_some() || self.opacity < 1.0 || !self.effects.is_empty()
+    }
+
     pub fn transform(&self) -> Affine {
         if let Some(m) = self.matrix {
             return Affine::new(m);
@@ -280,6 +347,15 @@ impl Group {
             * Affine::scale(self.scale)
             * Affine::translate(-origin)
     }
+}
+
+/// Whether something in `nodes` blends with what is under it outside any
+/// group that isolates it.
+pub fn blends(nodes: &[Node]) -> bool {
+    nodes.iter().any(|n| match n {
+        Node::Group(g) => g.blend.is_some() || (!g.isolates() && blends(&g.children)),
+        _ => false,
+    })
 }
 
 /// Radii are about two standard deviations, as with CSS shadows.

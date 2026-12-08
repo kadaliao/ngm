@@ -285,7 +285,86 @@ fn expand(name: &str, value: &str, out: &mut HashMap<String, String>) {
         }
         "webkitTextFillColor" => set("textFillColor", value),
         "webkitBackgroundClip" => set("backgroundClip", value),
+        "mask" | "webkitMask" => mask(value, out),
+        // The older names of the compositing operators.
+        "webkitMaskComposite" => {
+            let ops: Vec<&str> = css::split(value, ',')
+                .into_iter()
+                .map(|op| match op {
+                    "source-over" => "add",
+                    "source-in" => "intersect",
+                    "source-out" => "subtract",
+                    "xor" => "exclude",
+                    other => other,
+                })
+                .collect();
+            set("maskComposite", &ops.join(", "));
+        }
+        _ if name.starts_with("webkitMask") => set(&format!("mask{}", &name["webkitMask".len()..]), value),
         _ => set(name, value),
+    }
+}
+
+/// The `mask` shorthand: layers of image, position / size, repeat, the
+/// boxes it starts from and is clipped to, how it composites and its mode.
+fn mask(value: &str, out: &mut HashMap<String, String>) {
+    let mut lists: [Vec<String>; 8] = Default::default();
+    for layer in css::split(value, ',') {
+        let (mut image, mut repeat, mut composite, mut mode) = ("none".to_string(), "repeat".to_string(), "add".to_string(), "match-source".to_string());
+        let (mut position, mut size, mut boxes) = (Vec::new(), Vec::new(), Vec::new());
+        let mut after_slash = false;
+        for part in css::split(layer, ' ') {
+            let part = match part.strip_prefix('/') {
+                Some("") => {
+                    after_slash = true;
+                    continue;
+                }
+                Some(rest) => {
+                    after_slash = true;
+                    rest
+                }
+                None => part,
+            };
+            if css::function(part).is_some_and(|(n, _)| n.ends_with("gradient") || n == "url" || n == "image-set") || part == "none" {
+                image = part.to_string();
+            } else if matches!(part, "repeat" | "no-repeat" | "repeat-x" | "repeat-y" | "space" | "round") {
+                repeat = part.to_string();
+            } else if matches!(part, "add" | "subtract" | "intersect" | "exclude") {
+                composite = part.to_string();
+            } else if matches!(part, "alpha" | "luminance" | "match-source") {
+                mode = part.to_string();
+            } else if matches!(part, "border-box" | "padding-box" | "content-box" | "fill-box" | "stroke-box" | "view-box" | "no-clip") {
+                boxes.push(part);
+            } else if after_slash {
+                size.push(part);
+            } else if let Some((p, sz)) = part.split_once('/') {
+                // `center/contain`
+                position.push(p);
+                size.push(sz);
+                after_slash = true;
+            } else {
+                position.push(part);
+            }
+        }
+        let origin = boxes.first().copied().filter(|b| *b != "no-clip").unwrap_or("border-box");
+        let clip = boxes.get(1).or(boxes.first()).copied().unwrap_or("border-box");
+        let layer = [
+            image,
+            if position.is_empty() { "0% 0%".to_string() } else { position.join(" ") },
+            if size.is_empty() { "auto".to_string() } else { size.join(" ") },
+            repeat,
+            origin.to_string(),
+            clip.to_string(),
+            composite,
+            mode,
+        ];
+        for (list, v) in lists.iter_mut().zip(layer) {
+            list.push(v);
+        }
+    }
+    let names = ["maskImage", "maskPosition", "maskSize", "maskRepeat", "maskOrigin", "maskClip", "maskComposite", "maskMode"];
+    for (name, list) in names.iter().zip(lists) {
+        out.insert(name.to_string(), list.join(", "));
     }
 }
 
@@ -779,5 +858,22 @@ mod tests {
         assert_eq!(out["backgroundImage"], "url(a.png), linear-gradient(red, blue)");
         assert_eq!(out["backgroundSize"], "cover, auto");
         assert_eq!(out["backgroundColor"], "#000");
+    }
+
+    #[test]
+    fn mask_shorthand_and_prefixes() {
+        let mut out = HashMap::new();
+        expand("webkitMask", "radial-gradient(black 45%, transparent 47%) 0 0 / 26px 26px no-repeat luminance, url(m.png) content-box exclude", &mut out);
+        assert_eq!(out["maskImage"], "radial-gradient(black 45%, transparent 47%), url(m.png)");
+        assert_eq!(out["maskPosition"], "0 0, 0% 0%");
+        assert_eq!(out["maskSize"], "26px 26px, auto");
+        assert_eq!(out["maskRepeat"], "no-repeat, repeat");
+        assert_eq!(out["maskMode"], "luminance, match-source");
+        assert_eq!(out["maskComposite"], "add, exclude");
+        assert_eq!((out["maskOrigin"].as_str(), out["maskClip"].as_str()), ("border-box, content-box", "border-box, content-box"));
+        expand("webkitMaskImage", "linear-gradient(red, blue)", &mut out);
+        expand("webkitMaskComposite", "source-in, xor", &mut out);
+        assert_eq!(out["maskImage"], "linear-gradient(red, blue)");
+        assert_eq!(out["maskComposite"], "intersect, exclude");
     }
 }

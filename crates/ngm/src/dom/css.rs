@@ -715,8 +715,12 @@ fn named(name: &str) -> Option<[u8; 3]> {
 #[derive(Clone, Debug)]
 pub struct Stop {
     pub color: Rgba,
-    /// Where along the gradient, if given.
+    /// Where along the gradient, if given (for a conic gradient, a share
+    /// of the turn as a percentage).
     pub at: Option<Length>,
+    /// A transition hint rather than a stop: where between its neighbors
+    /// their colors mix half and half. Its color means nothing.
+    pub hint: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -738,8 +742,11 @@ pub enum RadialSize {
 #[derive(Clone, Debug)]
 pub enum Image {
     /// `space`: the color space stops are mixed in (`in oklab`), if given.
-    Linear { direction: Direction, stops: Vec<Stop>, space: Option<String> },
-    Radial { circle: bool, size: RadialSize, at: (Length, Length), stops: Vec<Stop>, space: Option<String> },
+    /// `repeating`: a `repeating-*-gradient`.
+    Linear { direction: Direction, stops: Vec<Stop>, space: Option<String>, repeating: bool },
+    Radial { circle: bool, size: RadialSize, at: (Length, Length), stops: Vec<Stop>, space: Option<String>, repeating: bool },
+    /// `from`: radians clockwise from twelve o'clock.
+    Conic { from: f64, at: (Length, Length), stops: Vec<Stop>, space: Option<String>, repeating: bool },
     Url(String),
 }
 
@@ -756,18 +763,46 @@ fn interpolation(first: &str) -> (String, Option<String>) {
     }
 }
 
-fn stops(parts: &[&str]) -> Option<Vec<Stop>> {
+/// Color stops and hints. In a conic gradient (`angles`), positions are
+/// angles or percentages.
+fn stops(parts: &[&str], angles: bool) -> Option<Vec<Stop>> {
+    let place = |w: &str| -> Option<Length> {
+        if angles {
+            if let Some(a) = angle(w).filter(|_| !w.ends_with('%')) {
+                return Some(Length::Percent((a / std::f64::consts::TAU * 100.0) as f32));
+            }
+        }
+        length(w).filter(|l| *l != Length::Auto)
+    };
     let mut out = Vec::new();
     for p in parts {
         let words = split(p, ' ');
+        if let [one] = words.as_slice() {
+            if let Some(at) = place(one) {
+                // A hint: between two stops only.
+                if out.last().is_none_or(|s: &Stop| s.hint) {
+                    return None;
+                }
+                out.push(Stop { color: [0.0; 4], at: Some(at), hint: true });
+                continue;
+            }
+        }
         let c = color(words.first()?)?;
-        out.push(Stop { color: c, at: words.get(1).and_then(|w| length(w)) });
+        let at = match words.get(1) {
+            Some(w) => Some(place(w)?),
+            None => None,
+        };
+        out.push(Stop { color: c, at, hint: false });
         // `color a b` is two stops.
-        if let Some(b) = words.get(2).and_then(|w| length(w)) {
-            out.push(Stop { color: c, at: Some(b) });
+        if let Some(w) = words.get(2) {
+            out.push(Stop { color: c, at: Some(place(w)?), hint: false });
+        }
+        if words.len() > 3 {
+            return None;
         }
     }
-    (out.len() >= 2).then_some(out)
+    let real = out.iter().filter(|s| !s.hint).count();
+    (real >= 2 && !out.last()?.hint).then_some(out)
 }
 
 fn position(words: &[&str]) -> (Length, Length) {
@@ -798,9 +833,11 @@ fn position(words: &[&str]) -> (Length, Length) {
 pub fn image(s: &str) -> Option<Image> {
     let (name, args) = function(s)?;
     let parts = split(args, ',');
+    let repeating = name.starts_with("repeating-") || name.starts_with("-webkit-repeating-");
+    let name = name.trim_start_matches("-webkit-").trim_start_matches("repeating-");
     match name {
         "url" => Some(Image::Url(args.trim().trim_matches(|c| c == '"' || c == '\'').to_string())),
-        "linear-gradient" | "-webkit-linear-gradient" => {
+        "linear-gradient" => {
             let (first_text, space) = interpolation(parts.first()?);
             let mut parts = parts.clone();
             if first_text.is_empty() {
@@ -825,9 +862,9 @@ pub fn image(s: &str) -> Option<Image> {
             } else {
                 (Direction::Angle(std::f64::consts::PI), &parts[..])
             };
-            Some(Image::Linear { direction, stops: stops(rest)?, space })
+            Some(Image::Linear { direction, stops: stops(rest, false)?, space, repeating })
         }
-        "radial-gradient" | "-webkit-radial-gradient" => {
+        "radial-gradient" => {
             let (first_text, space) = interpolation(parts.first()?);
             let mut parts = parts.clone();
             if first_text.is_empty() {
@@ -864,7 +901,34 @@ pub fn image(s: &str) -> Option<Image> {
                 }
                 &parts[1..]
             };
-            Some(Image::Radial { circle, size, at, stops: stops(rest)?, space })
+            Some(Image::Radial { circle, size, at, stops: stops(rest, false)?, space, repeating })
+        }
+        "conic-gradient" => {
+            let (first_text, space) = interpolation(parts.first()?);
+            let words = split(&first_text, ' ');
+            let is_stop = words.first().is_some_and(|w| color(w).is_some());
+            let (mut from, mut at) = (0.0, (Length::Percent(50.0), Length::Percent(50.0)));
+            let rest = if is_stop {
+                &parts[..]
+            } else {
+                let mut i = 0;
+                while i < words.len() {
+                    match words[i] {
+                        "from" => {
+                            from = angle(words.get(i + 1)?)?;
+                            i += 2;
+                        }
+                        "at" => {
+                            let end = words[i + 1..].iter().position(|w| *w == "from").map_or(words.len(), |p| i + 1 + p);
+                            at = position(&words[i + 1..end]);
+                            i = end;
+                        }
+                        _ => return None,
+                    }
+                }
+                &parts[1..]
+            };
+            Some(Image::Conic { from, at, stops: stops(rest, true)?, space, repeating })
         }
         _ => None,
     }
@@ -1065,5 +1129,21 @@ mod tests {
         assert_eq!(t.len(), 3);
         let Some(Image::Radial { circle, size: RadialSize::ClosestSide, .. }) = image("radial-gradient(circle closest-side, #1d4ed855, transparent)") else { panic!() };
         assert!(circle);
+    }
+
+    #[test]
+    fn more_gradients() {
+        let Some(Image::Linear { repeating: true, stops, .. }) = image("repeating-linear-gradient(45deg, red 0 10px, blue 10px 20px)") else { panic!() };
+        assert_eq!(stops.len(), 4);
+        let Some(Image::Conic { from, stops, .. }) = image("conic-gradient(from 90deg at 25% 50%, red, blue 0.5turn, green 75%)") else { panic!() };
+        assert!((from - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+        assert!(matches!(stops[1].at, Some(Length::Percent(p)) if (p - 50.0).abs() < 1e-3));
+        assert!(matches!(stops[2].at, Some(Length::Percent(p)) if (p - 75.0).abs() < 1e-3));
+        let Some(Image::Linear { stops, .. }) = image("linear-gradient(red, 30%, blue)") else { panic!() };
+        assert!(stops[1].hint && !stops[0].hint && !stops[2].hint);
+        // A hint must sit between two stops, and a gradient needs two.
+        assert!(image("linear-gradient(red, 30%)").is_none());
+        assert!(image("linear-gradient(red)").is_none());
+        assert!(image("cross-fade(url(a.png), url(b.png))").is_none());
     }
 }

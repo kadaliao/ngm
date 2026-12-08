@@ -188,9 +188,9 @@ styles:
 | | |
 |---|---|
 | Layout | block, flexbox and grid ([Taffy](https://github.com/DioxusLabs/taffy)); `position` relative and absolute; margins, padding, borders, `box-sizing`, `min-`/`max-` sizes, `aspect-ratio`, `display: none`/`contents`, `z-index` |
-| Boxes | background colors, linear and radial gradients and pictures (`background-size`, `-position`, `-repeat`); borders (solid, dashed, dotted, per-side colors); `border-radius` (elliptical too); `box-shadow` (inset too); `overflow: hidden` |
+| Boxes | background colors, gradients (linear, radial and conic, repeating or not, with transition hints) and pictures, sized, placed and tiled (`background-size`, `-position`, `-repeat`); borders (solid, dashed, dotted, per-side colors); `border-radius` (elliptical too); `box-shadow` (inset too); `overflow: hidden` |
 | Text | runs of text with inline elements (`<b>`, `<span style>`…) in one paragraph, those with backgrounds, borders or padding too; font family, size, weight, style; `line-height`, `letter-spacing`, `text-align`, `text-transform`, `white-space`, `text-decoration`, `text-shadow`; `background-clip: text` |
-| Effects | `opacity`, `transform` (2D; `translate`, `rotate`, `scale` too) with `transform-origin`; `filter`: `blur`, `drop-shadow`, `brightness`, `contrast`, `saturate`, `grayscale`, `sepia`, `invert`, `hue-rotate`, `opacity` |
+| Effects | `opacity`, `transform` (2D; `translate`, `rotate`, `scale` too) with `transform-origin`; `filter`: `blur`, `drop-shadow`, `brightness`, `contrast`, `saturate`, `grayscale`, `sepia`, `invert`, `hue-rotate`, `opacity`; `mix-blend-mode` (every mode) and `isolation`; masks: `mask-image` with gradients or pictures, `mask-size`, `-position`, `-repeat`, `-origin`, `-clip`, `-composite` and `-mode`, the `mask` shorthand, and the `-webkit-` names |
 | Other | `<img>` with `object-fit` and `object-position`; inline `<svg>` (shapes, paths, groups, transforms, strokes with caps, joins and dashes, gradients); CSS colors including `hsl()`, `oklch()`, `color-mix()` and names; gradients in any color space (`in oklab`); `calc()`, `min()`, `max()`, `clamp()`; custom properties and `var()` |
 
 To check the CSS against Chromium, [`bench/remotion/src/Features.tsx`](bench/remotion/src/Features.tsx)
@@ -200,6 +200,10 @@ nearly all of it text anti-aliasing). [`bench/tailwind`](bench/tailwind) is
 a Tailwind 4 project set up as Remotion's template does, with lucide-react,
 clsx and tailwind-merge: `python3 bench/compare.py Showcase --project
 bench/tailwind` (also about 2/255).
+[`Compositing.tsx`](bench/remotion/src/Compositing.tsx) does the same for
+blend modes, masks and gradients (`python3 bench/compare.py Compositing`,
+about 2.5/255). A background or mask image ngm can't draw, such as
+`image-set()` or `cross-fade()`, stops the render with an error saying so.
 
 Video and sound: `<Video>` and `<OffthreadVideo>` (the same thing in ngm)
 draw the file's frame at the time the frame calls for, laid out like an
@@ -216,9 +220,8 @@ or before the time, where a browser's video element may land a frame off.
 Playback rates other than 1 change pitch with speed. [`bench/media`](bench/media)
 is the test (`./make-assets.sh` makes its files).
 
-Not yet: 3D transforms, `mix-blend-mode`,
-masks, `:hover`-style states (a video has none), and `position: absolute`
-relative to an ancestor further up than the parent.
+Not yet: 3D transforms, `:hover`-style states (a video has none), and
+`position: absolute` relative to an ancestor further up than the parent.
 
 The drawing API, `"ngm/draw"`, is a function from time to shapes, for when
 there is no layout to do (`types/ngm.d.ts` declares it):
@@ -241,9 +244,9 @@ export default composition({
 | | |
 |---|---|
 | Shapes | `rect`, `circle`, `path` (SVG path data), `text` |
-| Structure | `group` with `x`, `y`, `rotate`, `scale`, `opacity` and `effects` |
+| Structure | `group` with `x`, `y`, `rotate`, `scale`, `opacity`, `effects`, `blend` (CSS's blend modes), `isolate` and `mask` |
 | Effects | `blur`, `shadow`, `glow` |
-| Paint | colors, `linear` and `radial` gradients |
+| Paint | colors; `linear`, `radial` and `sweep` gradients, repeating or not |
 | Motion | `progress`, `interpolate`, `spring`, `ease.*`, `mix`, `clamp`, `random(seed)` |
 | Finish | `contrast`, `saturation`, `vignette`, `grain` on the composition |
 

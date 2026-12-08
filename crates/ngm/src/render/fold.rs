@@ -83,7 +83,7 @@ fn map(c: &str, m: &[f64; 12]) -> String {
 fn paint(p: &mut Paint, m: &[f64; 12]) {
     match p {
         Paint::Color(c) => *c = map(c, m),
-        Paint::Linear { stops, .. } | Paint::Radial { stops, .. } => {
+        Paint::Linear { stops, .. } | Paint::Radial { stops, .. } | Paint::Sweep { stops, .. } => {
             for (_, c) in stops {
                 *c = map(c, m);
             }

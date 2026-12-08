@@ -150,9 +150,12 @@ where
         .or(node_size)
         .unwrap_or(measured_size + content_box_inset.sum_axes())
         .maybe_clamp(node_min_size, node_max_size);
+    // The ratio decides the height only when nothing else does (ngm: an
+    // <img> with both sizes given keeps them).
+    let ratio_height = if known_dimensions.height.or(node_size.height).is_some() { None } else { aspect_ratio };
     let size = Size {
         width: clamped_size.width,
-        height: f32_max(clamped_size.height, aspect_ratio.map(|ratio| clamped_size.width / ratio).unwrap_or(0.0)),
+        height: f32_max(clamped_size.height, ratio_height.map(|ratio| clamped_size.width / ratio).unwrap_or(0.0)),
     };
     let size = size.maybe_max(padding_border.sum_axes().map(Some));
 

@@ -157,12 +157,12 @@ impl Lower {
             return Some(if g.linear {
                 let p0 = to_user * vello::kurbo::Point::new(g.coords[0], g.coords[1]);
                 let p1 = to_user * vello::kurbo::Point::new(g.coords[2], g.coords[3]);
-                Paint::Linear { linear: [p0.x, p0.y, p1.x, p1.y], stops }
+                Paint::Linear { linear: [p0.x, p0.y, p1.x, p1.y], stops, repeat: false }
             } else {
                 let c = to_user * vello::kurbo::Point::new(g.coords[0], g.coords[1]);
                 let scale = to_user.as_coeffs();
                 let r = g.coords[2] * ((scale[0].abs() + scale[3].abs()) / 2.0);
-                Paint::Radial { radial: [c.x, c.y, r], stops }
+                Paint::Radial { radial: [c.x, c.y, r], stops, inner: 0.0, repeat: false }
             });
         }
         let mut c = if value.eq_ignore_ascii_case("currentcolor") { color } else { css::color(value)? };
@@ -305,7 +305,7 @@ impl Lower {
 }
 
 fn plain(children: Vec<Node>) -> Group {
-    Group { x: 0.0, y: 0.0, rotate: 0.0, scale: 1.0, origin_x: 0.0, origin_y: 0.0, opacity: 1.0, effects: Vec::new(), matrix: None, clip: None, mask: None, children }
+    Group::of(children)
 }
 
 fn fade(hex: &str, opacity: f64) -> String {

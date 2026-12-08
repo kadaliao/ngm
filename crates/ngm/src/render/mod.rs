@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use vello::kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, RoundedRect, RoundedRectRadii, Shape, Stroke};
-use vello::peniko::{Blob, Brush, Color, ColorStop, Compose, Fill, Gradient, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality, Mix};
+use vello::peniko::{Blob, BlendMode, Brush, Color, ColorStop, Compose, Extend, Fill, Gradient, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality, Mix};
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene, wgpu};
 
 use crate::display::{self, Clip, Effect, Group, Meta, Node, Paint, Style};
@@ -98,12 +98,32 @@ fn texture(gpu: &Gpu, label: &str, w: u32, h: u32, usage: wgpu::TextureUsages) -
 
 fn brush(paint: &Paint, opacity: f64) -> Result<Brush, String> {
     let stops = |stops: &[(f64, String)]| -> Result<Vec<ColorStop>, String> {
-        stops.iter().map(|(offset, c)| Ok(ColorStop::from((*offset as f32, display::color(c)?)))).collect()
+        let mut out = stops.iter().map(|(offset, c)| Ok(ColorStop::from((*offset as f32, display::color(c)?)))).collect::<Result<Vec<_>, String>>()?;
+        // Vello's ramp starts its first stop at 0 and ends its last at 1
+        // wherever they are; a gradient's ends stay their color.
+        if let (Some(first), Some(last)) = (out.first().copied(), out.last().copied()) {
+            if first.offset > 0.0 {
+                out.insert(0, ColorStop { offset: 0.0, ..first });
+            }
+            if last.offset < 1.0 {
+                out.push(ColorStop { offset: 1.0, ..last });
+            }
+        }
+        Ok(out)
     };
+    let extend = |repeat: bool| if repeat { Extend::Repeat } else { Extend::Pad };
     let brush: Brush = match paint {
         Paint::Color(c) => display::color(c)?.into(),
-        Paint::Linear { linear: [x0, y0, x1, y1], stops: s } => Gradient::new_linear((*x0, *y0), (*x1, *y1)).with_stops(stops(s)?.as_slice()).into(),
-        Paint::Radial { radial: [cx, cy, r], stops: s } => Gradient::new_radial((*cx, *cy), *r as f32).with_stops(stops(s)?.as_slice()).into(),
+        Paint::Linear { linear: [x0, y0, x1, y1], stops: s, repeat } => {
+            Gradient::new_linear((*x0, *y0), (*x1, *y1)).with_stops(stops(s)?.as_slice()).with_extend(extend(*repeat)).into()
+        }
+        Paint::Radial { radial: [cx, cy, r], stops: s, inner, repeat } => {
+            let g = if *inner > 0.0 { Gradient::new_two_point_radial((*cx, *cy), *inner as f32, (*cx, *cy), *r as f32) } else { Gradient::new_radial((*cx, *cy), *r as f32) };
+            g.with_stops(stops(s)?.as_slice()).with_extend(extend(*repeat)).into()
+        }
+        Paint::Sweep { sweep: [cx, cy, a0, a1], stops: s, repeat } => {
+            Gradient::new_sweep((*cx, *cy), *a0 as f32, *a1 as f32).with_stops(stops(s)?.as_slice()).with_extend(extend(*repeat)).into()
+        }
     };
     Ok(if opacity < 1.0 { brush.multiply_alpha(opacity.max(0.0) as f32) } else { brush })
 }
@@ -174,7 +194,9 @@ impl Painter {
                     add(transform.transform_rect_bbox(path.bounding_box().inflate(pad(style), pad(style))));
                 }
                 Node::Text(t) => add(transform.transform_rect_bbox(self.text.bounds(t))),
-                Node::Image { x, y, width, height, .. } => add(transform.transform_rect_bbox(Rect::new(*x, *y, x + width, y + height))),
+                Node::Image { repeat: Some([x, y, width, height]), .. } | Node::Image { x, y, width, height, .. } => {
+                    add(transform.transform_rect_bbox(Rect::new(*x, *y, x + width, y + height)))
+                }
                 Node::Group(g) => {
                     let t = transform * g.transform();
                     let reach: f64 = g.effects.iter().map(Effect::reach).sum::<f64>().ceil();
@@ -312,7 +334,7 @@ impl Painter {
                 let color = display::color(t.color.as_deref().unwrap_or("white"))?;
                 self.text.draw(scene, t, transform, color, t.opacity.clamp(0.0, 1.0) as f32)
             }
-            Node::Image { src, x, y, width, height, opacity } => {
+            Node::Image { src, x, y, width, height, opacity, repeat } => {
                 let brush = self.image(src)?;
                 let (w, h) = (brush.image.width as f64, brush.image.height as f64);
                 if w == 0.0 || h == 0.0 || *width <= 0.0 || *height <= 0.0 {
@@ -320,7 +342,11 @@ impl Painter {
                 }
                 let place = Affine::translate((*x, *y)) * Affine::scale_non_uniform(width / w, height / h);
                 let brush = if *opacity < 1.0 { brush.multiply_alpha(opacity.max(0.0) as f32) } else { brush };
-                scene.fill(Fill::NonZero, transform, &brush, Some(place), &Rect::new(*x, *y, x + width, y + height));
+                let (brush, area) = match repeat {
+                    Some([ax, ay, aw, ah]) => (brush.with_extend(Extend::Repeat), Rect::new(*ax, *ay, ax + aw, ay + ah)),
+                    None => (brush, Rect::new(*x, *y, x + width, y + height)),
+                };
+                scene.fill(Fill::NonZero, transform, &brush, Some(place), &area);
                 Ok(())
             }
             Node::Group(_) => unreachable!("groups are walked, not drawn"),
@@ -343,7 +369,8 @@ impl Painter {
             }
             let t = transform * g.transform();
             let faded = g.opacity < 1.0;
-            let layered = g.effects.is_empty() && (faded || g.mask.is_some());
+            let blend = g.blend.as_deref().map(blend_mode).transpose()?;
+            let layered = g.effects.is_empty() && g.isolates();
             // Layers and clips cost Vello in every tile they cover: keep
             // them to what the group draws.
             let area = if layered || g.clip.as_ref().is_some_and(|c| c.exclude) { self.bounds(&g.children, t)? } else { None };
@@ -359,11 +386,15 @@ impl Painter {
             if g.effects.is_empty() {
                 if let Some(area) = area.filter(|_| layered) {
                     let area = area.inflate(1.0, 1.0);
-                    scenes[at].push_layer(Fill::NonZero, Mix::Normal, g.opacity.clamp(0.0, 1.0) as f32, base, &area);
+                    scenes[at].push_layer(Fill::NonZero, blend.unwrap_or(Mix::Normal.into()), g.opacity.clamp(0.0, 1.0) as f32, base, &area);
                     self.emit(scenes, at, &g.children, t, base, layers, next, tier)?;
                     if let Some(mask) = &g.mask {
                         // What the mask covers keeps what is under it.
-                        scenes[at].push_layer(Fill::NonZero, Compose::DestIn, 1.0, base, &area);
+                        if g.luminance {
+                            scenes[at].push_luminance_mask_layer(Fill::NonZero, 1.0, base, &area);
+                        } else {
+                            scenes[at].push_layer(Fill::NonZero, Compose::DestIn, 1.0, base, &area);
+                        }
                         self.emit(scenes, at, mask, t, base, layers, next, tier)?;
                         scenes[at].pop_layer();
                     }
@@ -382,13 +413,14 @@ impl Painter {
                     let into_cell = Affine::translate((cx, cy)) * Affine::scale(1.0 / s) * Affine::translate((-area.x0, -area.y0));
                     self.emit(scenes, at + 1, &g.children, t, into_cell, layers, next, tier)?;
                     let scene = &mut scenes[at];
-                    if faded {
-                        scene.push_layer(Fill::NonZero, Mix::Normal, g.opacity.max(0.0) as f32, base, &area);
+                    let own = faded || blend.is_some();
+                    if own {
+                        scene.push_layer(Fill::NonZero, blend.unwrap_or(Mix::Normal.into()), g.opacity.max(0.0) as f32, base, &area);
                     }
                     let image = ImageBrush::new(self.tiers[tier].as_ref().expect("the tier is allocated before drawing").image.clone());
                     let from_cell = Affine::translate((area.x0, area.y0)) * Affine::scale(s) * Affine::translate((-cx, -cy));
                     scene.fill(Fill::NonZero, base, &image, Some(from_cell), &area);
-                    if faded {
+                    if own {
                         scene.pop_layer();
                     }
                 } else {
@@ -459,7 +491,17 @@ impl Painter {
             s.reset();
         }
         let mut next = 0;
+        // A browser blends what is at the top of the page with the page,
+        // which is transparent; the background goes under it afterwards.
+        let page = display::blends(nodes);
+        let frame = Rect::new(0.0, 0.0, self.width as f64, self.height as f64);
+        if page {
+            scenes[0].push_layer(Fill::NonZero, Mix::Normal, 1.0, Affine::IDENTITY, &frame);
+        }
         let emitted = self.emit(&mut scenes, 0, nodes, Affine::IDENTITY, Affine::IDENTITY, &layers, &mut next, tier);
+        if page {
+            scenes[0].pop_layer();
+        }
         let drawn = emitted.and_then(|()| self.render(&scenes, nodes, &layers, depths, tier, extent));
         self.scenes = scenes;
         drawn
@@ -504,6 +546,41 @@ fn stroke_of(style: &Style) -> Stroke {
         s = s.with_dashes(style.dash_offset, dash.iter().copied());
     }
     s
+}
+
+/// A group's `blend` as Vello's.
+fn blend_mode(name: &str) -> Result<BlendMode, String> {
+    Ok(match name {
+        "normal" => Mix::Normal.into(),
+        "multiply" => Mix::Multiply.into(),
+        "screen" => Mix::Screen.into(),
+        "overlay" => Mix::Overlay.into(),
+        "darken" => Mix::Darken.into(),
+        "lighten" => Mix::Lighten.into(),
+        "color-dodge" => Mix::ColorDodge.into(),
+        "color-burn" => Mix::ColorBurn.into(),
+        "hard-light" => Mix::HardLight.into(),
+        "soft-light" => Mix::SoftLight.into(),
+        "difference" => Mix::Difference.into(),
+        "exclusion" => Mix::Exclusion.into(),
+        "hue" => Mix::Hue.into(),
+        "saturation" => Mix::Saturation.into(),
+        "color" => Mix::Color.into(),
+        "luminosity" => Mix::Luminosity.into(),
+        "plus-lighter" => Compose::PlusLighter.into(),
+        "source-over" => Compose::SrcOver.into(),
+        "source-in" => Compose::SrcIn.into(),
+        "source-out" => Compose::SrcOut.into(),
+        "source-atop" => Compose::SrcAtop.into(),
+        "destination-over" => Compose::DestOver.into(),
+        "destination-in" => Compose::DestIn.into(),
+        "destination-out" => Compose::DestOut.into(),
+        "destination-atop" => Compose::DestAtop.into(),
+        "xor" => Compose::Xor.into(),
+        "copy" => Compose::Copy.into(),
+        "clear" => Compose::Clear.into(),
+        _ => return Err(format!("unknown blend mode {name:?}")),
+    })
 }
 
 /// Whether nothing of a group can show: fully transparent, or scaled to

@@ -678,4 +678,44 @@ mod tests {
         let texts: Vec<&str> = out.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(texts, ["a b ", "c"]);
     }
+
+    #[test]
+    fn blending_and_isolation() {
+        let nodes = lowered(
+            r##"[{"t":"div","s":{"isolation":"isolate","background":"#fff"},
+                 "c":[{"t":"div","s":{"width":10,"height":10,"background":"red","mixBlendMode":"multiply"}}]},
+                {"t":"div","s":{"transform":"rotate(1deg)"},
+                 "c":[{"t":"div","s":{"width":10,"height":10,"background":"red"}}]}]"##,
+        );
+        let outer = group(&nodes[0]);
+        assert!(outer.isolate);
+        assert_eq!(group(&outer.children[1]).blend.as_deref(), Some("multiply"));
+        // Nothing inside blends: no need to draw it on its own.
+        assert!(!group(&nodes[1]).isolate);
+    }
+
+    #[test]
+    fn masks() {
+        let nodes = lowered(
+            r##"[{"t":"div","s":{"width":100,"height":50,"background":"red","filter":"blur(2px)",
+                 "maskImage":"linear-gradient(black, transparent), linear-gradient(90deg, black, transparent)","maskComposite":"intersect"}}]"##,
+        );
+        let g = group(&nodes[0]);
+        let mask = g.mask.as_ref().unwrap();
+        // The bottom layer, then the top one put on it.
+        assert_eq!(mask.len(), 2);
+        assert_eq!(group(&mask[1]).blend.as_deref(), Some("source-in"));
+        // The mask goes on the blurred picture.
+        assert!(g.effects.is_empty());
+        assert!(!group(&g.children[0]).effects.is_empty());
+    }
+
+    #[test]
+    fn what_cant_be_drawn_is_an_error() {
+        let mut text = Text::default();
+        let assets = Assets::new(PathBuf::from("/nonexistent"));
+        let dom = dom(r##"[{"t":"div","s":{"width":10,"height":10,"backgroundImage":"cross-fade(url(a.png), url(b.png))"}}]"##);
+        let err = lower(&dom, &mut text, &assets, &Styles::default(), 400.0, 200.0).unwrap_err();
+        assert!(err.contains("background-image") && err.contains("cross-fade"), "{err}");
+    }
 }
