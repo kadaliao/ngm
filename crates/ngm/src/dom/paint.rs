@@ -1671,6 +1671,11 @@ impl Lowering<'_, '_> {
             let mut solid = node.clone();
             for s in &mut solid.spans {
                 s.color = Some("#000000ff".into());
+                // Decorations are of the text the background shows
+                // through, whatever their color.
+                for d in &mut s.decorations {
+                    d.color = "#000000ff".into();
+                }
             }
             self.text_nodes(item, &solid, KRect::new(x, y, x + w, y + h), out, false);
             for &c in &item.children {
@@ -1772,6 +1777,11 @@ impl Lowering<'_, '_> {
                 let mut solid = placed.clone();
                 for (i, span) in solid.spans.iter_mut().enumerate() {
                     span.color = Some(if spans.contains(&i) { "#000000ff" } else { "#00000000" }.into());
+                    // Its decorations are of the text the background shows
+                    // through, whatever their color.
+                    for d in &mut span.decorations {
+                        d.color = span.color.clone().unwrap_or_default();
+                    }
                 }
                 let mut g = group(back);
                 g.mask = Some(vec![Node::Text(solid)]);
@@ -1808,6 +1818,10 @@ impl Lowering<'_, '_> {
                     if let Some(st) = &mut span.stroke {
                         st.color = ink.clone();
                     }
+                }
+                // Of the decorations too, in the shadow's color.
+                for d in copy.spans.iter_mut().flat_map(|s| &mut s.decorations) {
+                    d.color = ink.clone();
                 }
                 if px(&sh.blur) <= 0.0 {
                     for span in &mut copy.spans {

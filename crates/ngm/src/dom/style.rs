@@ -9,6 +9,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use super::css::{self, Length, Rgba, Shadow, Units};
+use crate::display::{LineStyle, Thickness};
 use super::sheet::Registered;
 
 /// Properties React writes as bare numbers, without "px".
@@ -866,6 +867,29 @@ impl WhiteSpace {
     }
 }
 
+/// One box's text-decoration, resolved at that box.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Decoration {
+    pub under: bool,
+    pub over: bool,
+    pub through: bool,
+    pub style: LineStyle,
+    pub color: Rgba,
+    pub thickness: Thickness,
+    /// text-underline-offset in pixels; None is `auto`.
+    pub offset: Option<f32>,
+    pub skip_ink: bool,
+    /// The box's font.
+    pub size: f32,
+    pub weight: f32,
+    pub font: Rc<str>,
+    pub italic: bool,
+    /// Tells the boxes apart.
+    pub id: u32,
+}
+
+static NEXT_DECORATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
 /// An element's style, with lengths left for layout to resolve.
 #[derive(Clone, Debug)]
 pub struct Computed {
@@ -899,9 +923,14 @@ pub struct Computed {
     /// list-style-type and list-style-image, inherited: what a list
     /// item's marker would be.
     pub list_style: Rc<(String, String)>,
-    /// Not inherited in CSS, but drawn across the inline content inside.
-    pub underline: bool,
-    pub strike: bool,
+    /// The lines of this box's text-decoration and its ancestors', which
+    /// are drawn across the in-flow content inside, the innermost last.
+    pub decorations: Rc<Vec<Decoration>>,
+    /// text-underline-offset: pixels and a fraction of the font size of
+    /// the box drawing the line; None is `auto`. Inherited.
+    pub underline_offset: Option<(f32, f32)>,
+    /// text-decoration-skip-ink is `auto` (or `all`). Inherited.
+    pub skip_ink: bool,
     /// The fill of text when it differs from `color` (-webkit-text-fill-color).
     pub text_fill: Option<Rgba>,
     /// font-variant-numeric, -ligatures, -caps, -position, -east-asian,
@@ -976,8 +1005,9 @@ impl Computed {
             white_space: WhiteSpace::Normal,
             text_shadows: Rc::new(Vec::new()),
             list_style: Rc::new(("disc".into(), "none".into())),
-            underline: false,
-            strike: false,
+            decorations: Rc::new(Vec::new()),
+            underline_offset: None,
+            skip_ink: true,
             text_fill: None,
             font_variants: Rc::new(["normal", "normal", "normal", "normal", "normal", "auto", "normal"].map(Rc::from)),
             stroke_width: 0.0,
@@ -1065,6 +1095,8 @@ impl Computed {
                     "textTransform" => p.text_transform = initial.text_transform.clone(),
                     "whiteSpace" => p.white_space = WhiteSpace::Normal,
                     "textShadow" => p.text_shadows = initial.text_shadows.clone(),
+                    "textUnderlineOffset" => p.underline_offset = None,
+                    "textDecorationSkipInk" => p.skip_ink = true,
                     _ => {}
                 }
             }
@@ -1120,7 +1152,63 @@ impl Computed {
             Some("lighter") => if parent.font_weight > 500.0 { 400.0 } else { 100.0 },
             Some(v) => css::number(v).unwrap_or(parent.font_weight),
         };
-        let lines = get("textDecorationLine");
+        let underline_offset = match get("textUnderlineOffset") {
+            None => parent.underline_offset,
+            Some("auto") => None,
+            Some(v) => css::length(v).and_then(|l| {
+                let px = l.px(&units, 0.0)?;
+                Some((px, l.px(&units, 1.0)? - px))
+            }),
+        };
+        let skip_ink = get("textDecorationSkipInk").map_or(parent.skip_ink, |v| v != "none");
+        // Decorations reach the in-flow content inside, but not a box
+        // taken out of the flow or one standing in a line on its own.
+        let decorations = {
+            let inherited = if out_of_flow || atomic { Rc::new(Vec::new()) } else { parent.decorations.clone() };
+            let lines = get("textDecorationLine").unwrap_or("none");
+            let has = |l: &str| lines.split_whitespace().any(|w| w == l);
+            if has("underline") || has("overline") || has("line-through") {
+                let style = match get("textDecorationStyle") {
+                    Some("double") => LineStyle::Double,
+                    Some("dotted") => LineStyle::Dotted,
+                    Some("dashed") => LineStyle::Dashed,
+                    Some("wavy") => LineStyle::Wavy,
+                    _ => LineStyle::Solid,
+                };
+                let color = match get("textDecorationColor") {
+                    None | Some("currentcolor") => color,
+                    Some(v) => css::color(v).unwrap_or(color),
+                };
+                let thickness = match get("textDecorationThickness") {
+                    None | Some("auto") => Thickness::Auto,
+                    Some("from-font") => Thickness::FromFont,
+                    Some(v) => css::length(v).and_then(|l| l.px(&units, font_size)).map_or(Thickness::Auto, Thickness::Px),
+                };
+                let mut list = (*inherited).clone();
+                list.push(Decoration {
+                    under: has("underline"),
+                    over: has("overline"),
+                    through: has("line-through"),
+                    style,
+                    color,
+                    thickness,
+                    offset: underline_offset.map(|(px, em)| px + em * font_size),
+                    skip_ink,
+                    size: font_size,
+                    weight: font_weight,
+                    font: get("fontFamily").map_or_else(|| parent.font_family.clone(), |f| font_family(f).into()),
+                    italic: match get("fontStyle") {
+                        Some("italic" | "oblique") => true,
+                        Some(_) => false,
+                        None => parent.italic,
+                    },
+                    id: NEXT_DECORATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                });
+                Rc::new(list)
+            } else {
+                inherited
+            }
+        };
         // white-space's longhands, each inherited on its own.
         let (collapse, wrap) = parent.white_space.parts();
         let collapse = match get("whiteSpaceCollapse") {
@@ -1164,8 +1252,9 @@ impl Computed {
                 (None, None) => parent.list_style.clone(),
                 (t, i) => Rc::new((t.unwrap_or(&parent.list_style.0).to_string(), i.unwrap_or(&parent.list_style.1).to_string())),
             },
-            underline: parent.underline || lines.is_some_and(|l| l.contains("underline")),
-            strike: parent.strike || lines.is_some_and(|l| l.contains("line-through")),
+            decorations,
+            underline_offset,
+            skip_ink,
             text_fill: match get("textFillColor") {
                 Some("currentcolor") => None,
                 Some(v) => css::color(v),

@@ -29,6 +29,7 @@ png = "0.18"
 pollster = "1.0.3"
 rquickjs = { version = "0.15.0", features = ["loader"] }
 serde = { version = "1", features = ["derive"] }
+skrifa = "0.50"
 serde_json = { version = "1", features = ["preserve_order"] }
 taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size", "parse", "calc"] }
 vello = "0.12.1"

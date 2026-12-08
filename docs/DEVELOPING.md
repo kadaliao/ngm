@@ -146,7 +146,7 @@ until explained:
 
 | Composition | Project | Frame | Mean diff |
 |---|---|---|---|
-| Features | bench/remotion | 60 | 0.91 |
+| Features | bench/remotion | 60 | 0.90 |
 | Cards | bench/remotion | 30 | 0.96 |
 | Dense | bench/remotion | 30 | 2.56 |
 | Showcase | bench/tailwind (v4) | 60 | 1.51 |
@@ -158,9 +158,10 @@ until explained:
 | Compositing | bench/remotion | 30 | 1.36 |
 | Positioning | bench/remotion | 30 | 0.35 |
 | Clipping | bench/remotion | 30 | 0.32 |
-| Typography | bench/remotion | 60 | stops: `text-decoration-color` |
+| Typography | bench/remotion | 60 | stops: `overflow-wrap: anywhere` |
 | Transforms | bench/remotion | 60 | 0.40 |
 | Borders | bench/remotion | 0 | 0.50 |
+| Decorations | bench/remotion | 0 | 3.69 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -298,6 +299,28 @@ are noise: look at `uptime` first.
   line from the outer corner through the inner one, carried on to take
   in the inner corner's curve. Border and outline widths are whole
   pixels: under 1 is 1, above it floored.
+- **Text decorations, measured from Chromium** (`text.rs`, `Decorated`,
+  `DecoLine`). A box's lines are drawn across the in-flow text inside it
+  (not into inline-blocks or what is positioned absolutely), in its
+  color, thickness and offset (`style.rs` `Decoration`). Thickness
+  `auto` is size / 10 (at least 1), drawn floored; `from-font` is the
+  font's, floored; a length is rounded. An underline's top is the
+  box's baseline (on its line; raised text inside doesn't move it) plus
+  ceil(thickness / 2), or plus the offset given. An overline sits on
+  the top of the text's own font (its rounded ascent); a line-through
+  starts round(2 × box ascent / 3 − thickness / 2) below that top. Lines
+  snap to whole pixels in the page. double: the second line
+  floor(thickness + 1.5) further out (up for an overline). dotted and
+  dashed are a stroke as thick as given, on the rows of a line the
+  rounded width (w) would fill; dots w square up to 3px, round beyond and
+  spaced to end on a dot; dashes 3w long with 2w gaps under 3px, 2w and w
+  from there, spaced to end on a dash. wavy: a run of S-shaped cubics
+  2 × floor(2 × thickness) + 3 long, swinging 0.866 × that / 4 − 0.35,
+  centered thickness + 1 below an underline's top (above an overline's,
+  on a line-through's), starting down where the box's lines start on
+  the line. Underlines and overlines break around glyphs (from their
+  outlines, skrifa) by min(thickness, 13) either side, and go under the
+  text; line-throughs over it.
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma

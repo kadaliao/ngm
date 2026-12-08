@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use parley::{Alignment, AlignmentOptions, FontContext, FontFamily, FontFeatures, FontStyle, FontVariations, FontWeight, InlineBox, VerticalAlign, Layout, LayoutContext, LineHeight, PositionedLayoutItem, StyleProperty};
 
-use crate::display::{Atomic, VAlign};
-use vello::kurbo::{Affine, Join, Rect, Stroke};
+use crate::display::{Atomic, Decoration, LineStyle, Thickness, VAlign};
+use vello::kurbo::{Affine, BezPath, Circle, Join, PathEl, Point, Rect, Shape, Stroke};
 use vello::peniko::{Color, Fill, StyleRef};
 use vello::{Glyph, Scene};
 
@@ -346,6 +346,8 @@ pub struct Text {
     /// A font that text needed and that couldn't be had: the frame fails
     /// rather than come out in another font.
     failed: Option<String>,
+    /// The ascent and underline thickness of boxes' fonts, by font.
+    box_fonts: HashMap<(String, u32, u32, bool), (f64, f64)>,
 }
 
 /// Chromium on macOS gives Times, Helvetica and Courier 15% more ascent
@@ -413,6 +415,7 @@ impl Default for Text {
             public: std::path::PathBuf::new(),
             checked: HashSet::new(),
             failed: None,
+            box_fonts: HashMap::new(),
         }
     }
 }
@@ -679,21 +682,104 @@ impl Text {
         Rect::new(x, y, x + w, y + h)
     }
 
-    /// Draws the text in `color`, or each span in its own.
+    /// The ascent and the underline thickness of the font a box drawing
+    /// text decorations has.
+    fn box_metrics(&mut self, d: &Decoration) -> (f64, f64) {
+        let key = (d.font.clone().unwrap_or_else(|| DEFAULT_FONT.to_string()), d.size.to_bits(), d.weight.to_bits(), d.italic);
+        if let Some(m) = self.box_fonts.get(&key) {
+            return *m;
+        }
+        let node = TextNode {
+            text: "x".into(),
+            x: 0.0,
+            y: 0.0,
+            size: d.size,
+            weight: d.weight,
+            font: d.font.clone(),
+            color: None,
+            align: None,
+            max_width: None,
+            letter_spacing: 0.0,
+            line_height: None,
+            italic: d.italic,
+            opacity: 1.0,
+            spans: Vec::new(),
+            clamp: None,
+            ellipsis: None,
+        };
+        let layout = self.layout(&node);
+        let m = layout
+            .lines()
+            .flat_map(|l| l.items().collect::<Vec<_>>())
+            .find_map(|item| match item {
+                PositionedLayoutItem::GlyphRun(run) => {
+                    let m = run.run().font_metrics();
+                    Some((m.ascent as f64, m.underline_size as f64))
+                }
+                _ => None,
+            })
+            .unwrap_or((d.size as f64 * 0.8, 0.0));
+        self.box_fonts.insert(key, m);
+        m
+    }
+
+    /// Draws the text in `color`, or each span in its own, and the lines
+    /// its boxes draw over, under and through it.
     pub fn draw(&mut self, scene: &mut Scene, node: &TextNode, transform: Affine, color: Color, opacity: f32) -> Result<(), String> {
         let spans = node.runs();
         let colors: Vec<Color> = spans
             .iter()
             .map(|s| s.color.as_deref().map(crate::display::color).transpose().map(|c| c.unwrap_or(color).multiply_alpha(opacity)))
             .collect::<Result<_, _>>()?;
+        // The fonts of the boxes drawing lines, before the layout is
+        // borrowed.
+        let mut fonts: HashMap<u32, (f64, f64)> = HashMap::new();
+        for d in spans.iter().flat_map(|s| &s.decorations) {
+            if !fonts.contains_key(&d.id) {
+                let m = self.box_metrics(d);
+                fonts.insert(d.id, m);
+            }
+        }
         let (x, y, _, _) = self.origin(node);
         let transform = transform * Affine::translate((x, y));
+        // Lines are whole pixels where the text isn't turned or scaled.
+        let snap = match transform.as_coeffs() {
+            [a, b, c, d, tx, ty] if a == 1.0 && b == 0.0 && c == 0.0 && d == 1.0 => Some((tx, ty)),
+            _ => None,
+        };
         let layout = self.layout(node);
         for line in layout.lines() {
+            let lm = line.metrics();
+            // Where each box's lines start on the line: its waves run on
+            // across its runs.
+            let mut starts: HashMap<u32, f64> = HashMap::new();
+            for item in line.items() {
+                if let PositionedLayoutItem::GlyphRun(run) = item {
+                    for d in spans.get(run.style().brush as usize).map_or(&[][..], |s| &s.decorations[..]) {
+                        let e = starts.entry(d.id).or_insert(f64::MAX);
+                        *e = e.min(run.offset() as f64);
+                    }
+                }
+            }
+            // White space hanging at the end isn't decorated.
+            let end = (lm.offset + lm.advance - lm.hanging_advance) as f64;
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(run) = item else { continue };
                 let r = run.run();
                 let i = run.style().brush as usize;
+                let lines = match spans.get(i) {
+                    Some(span) if !span.decorations.is_empty() => {
+                        let at = Decorated { line_baseline: lm.baseline as f64, end, snap, fonts: &fonts, starts: &starts, opacity };
+                        at.lines(&run, span)?
+                    }
+                    _ => Vec::new(),
+                };
+                // Underlines and overlines go under the text, lines
+                // through it over.
+                let mut ink = None;
+                for l in lines.iter().filter(|l| l.kind != Kind::Through) {
+                    l.draw(scene, transform, &run, &mut ink);
+                }
                 let paint = colors.get(i).copied().unwrap_or(color);
                 let coords: Vec<i16> = r.normalized_coords().iter().map(|c| c.to_bits()).collect();
                 let glyphs: Vec<Glyph> = run.positioned_glyphs().map(|g| Glyph { id: g.id, x: g.x, y: g.y }).collect();
@@ -723,21 +809,8 @@ impl Text {
                 {
                     draw(scene, k.into(), c);
                 }
-                let Some(span) = spans.get(i) else { continue };
-                // Lines through the text, from the size alone: the fonts' own
-                // metrics would differ only slightly.
-                let size = r.font_size() as f64;
-                let thick = (size / 14.0).max(1.0);
-                let (x0, base) = (run.offset() as f64, run.baseline() as f64);
-                let mut line_at = |dy: f64| {
-                    let rect = Rect::new(x0, base + dy - thick / 2.0, x0 + run.advance() as f64, base + dy + thick / 2.0);
-                    scene.fill(Fill::NonZero, transform, paint, None, &rect);
-                };
-                if span.underline {
-                    line_at(size * 0.11);
-                }
-                if span.strike {
-                    line_at(-size * 0.3);
+                for l in lines.iter().filter(|l| l.kind == Kind::Through) {
+                    l.draw(scene, transform, &run, &mut ink);
                 }
             }
         }
@@ -745,9 +818,392 @@ impl Text {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kind {
+    Under,
+    Over,
+    Through,
+}
+
+/// What a run's decorations are placed from: its line, the fonts of the
+/// boxes drawing them, and where on the line each box's lines start.
+struct Decorated<'a> {
+    line_baseline: f64,
+    /// The end of the line's text, hanging white space left out.
+    end: f64,
+    /// The text's offset on the page, when lines snap to whole pixels.
+    snap: Option<(f64, f64)>,
+    fonts: &'a HashMap<u32, (f64, f64)>,
+    starts: &'a HashMap<u32, f64>,
+    opacity: f32,
+}
+
+/// One line of a decoration over a run, as Chromium places it.
+#[derive(Debug)]
+struct DecoLine {
+    kind: Kind,
+    style: LineStyle,
+    color: Color,
+    x0: f64,
+    x1: f64,
+    /// Its top edge.
+    y: f64,
+    /// Its thickness as drawn, and as given (`thick`; a wave's, and where
+    /// the lines are placed from).
+    t: f64,
+    thick: f64,
+    /// Where the box's lines start on the line: the phase of a wave.
+    start: f64,
+    skip_ink: bool,
+    /// The text's offset on the page, when lines snap to whole pixels.
+    snap: Option<(f64, f64)>,
+}
+
+impl Decorated<'_> {
+    fn lines(&self, run: &parley::GlyphRun<'_, u32>, span: &crate::display::Span) -> Result<Vec<DecoLine>, String> {
+        let font = run.run().font_metrics();
+        let ascent = (font.ascent as f64).round();
+        let base = run.baseline() as f64;
+        let snap = |v: f64| match self.snap {
+            Some((_, ty)) => (v + ty).round() - ty,
+            None => v,
+        };
+        let snap_x = |v: f64| match self.snap {
+            Some((tx, _)) => (v + tx).round() - tx,
+            None => v,
+        };
+        let x0 = run.offset() as f64;
+        let x1 = (x0 + run.advance() as f64).min(self.end.max(x0));
+        if x1 <= x0 {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        for d in &span.decorations {
+            let (box_ascent, box_underline) = self.fonts.get(&d.id).copied().unwrap_or((d.size as f64 * 0.8, 0.0));
+            let auto = || {
+                let v = (d.size as f64 / 10.0).max(1.0);
+                (v, v.floor())
+            };
+            // Chromium floors a thickness from the font, and rounds one
+            // given.
+            let (thick, t) = match d.thickness {
+                Thickness::Auto => auto(),
+                Thickness::FromFont if box_underline > 0.0 => (box_underline.max(1.0), box_underline.floor().max(1.0)),
+                Thickness::FromFont => auto(),
+                Thickness::Px(v) => (v as f64, (v as f64).round().max(1.0)),
+            };
+            let color = crate::display::color(&d.color)?.multiply_alpha(self.opacity);
+            let start = snap_x(self.starts.get(&d.id).copied().unwrap_or(x0));
+            let (x0, x1) = (snap_x(x0), snap_x(x1));
+            let mut add = |kind: Kind, y: f64| out.push(DecoLine { kind, style: d.style, color, x0, x1, y, t, thick, start, skip_ink: d.skip_ink && kind != Kind::Through, snap: self.snap });
+            if d.under {
+                // From the baseline of the box drawing it, whatever text
+                // inside it is raised.
+                let from = match d.valign {
+                    None | Some(VAlign::Baseline) => self.line_baseline,
+                    Some(v) if v == span.valign => base,
+                    Some(_) => return Err("ngm can't draw an underline over text raised apart from the box that draws it (vertical-align) yet".into()),
+                };
+                add(Kind::Under, snap(from + d.offset.map_or((thick / 2.0).ceil(), |o| o as f64)));
+            }
+            if d.over {
+                add(Kind::Over, snap(base - ascent) - t);
+            }
+            if d.through {
+                // Two thirds of the way down the box's ascent, from the top
+                // of this text's.
+                let box_ascent = box_ascent.round();
+                add(Kind::Through, snap(base - ascent + (2.0 * box_ascent / 3.0 - thick / 2.0).round()));
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl DecoLine {
+    /// The second line of a double line: below, or above for an
+    /// overline.
+    fn second(&self) -> f64 {
+        let gap = (self.thick + 1.5).floor();
+        if self.kind == Kind::Over { self.y - gap } else { self.y + gap }
+    }
+
+    /// A wave's middle, and how far it swings either side of it.
+    fn wave(&self) -> (f64, f64, f64) {
+        // A wave as long as 4 × (thickness + 0.75), on whole pixels.
+        let period = 2.0 * (2.0 * self.thick).floor() + 3.0;
+        let swing = 0.866 * period / 4.0 - 0.35;
+        // Clear of the text by its thickness and a pixel, from the top of
+        // the line it stands for; through the text, on that top.
+        let middle = match self.kind {
+            Kind::Under => self.y + self.thick + 1.0,
+            Kind::Over => self.y - self.thick - 1.0,
+            Kind::Through => self.y,
+        };
+        (middle, swing, period)
+    }
+
+    /// Dots and dashes are a stroke as wide as given, on the rows of a line
+    /// that width rounded: their middle, and that width (whose dots and
+    /// dashes they are).
+    fn dashes(&self) -> (f64, f64) {
+        let w = self.thick.round().max(1.0);
+        let ty = self.snap.map_or(0.0, |s| s.1);
+        let middle = (self.y + self.thick / 2.0 + ty).floor() - ty;
+        (if w % 2.0 == 1.0 { middle + 0.5 } else { middle }, w)
+    }
+
+    /// The rows the line covers.
+    fn band(&self) -> (f64, f64) {
+        match self.style {
+            LineStyle::Dotted | LineStyle::Dashed => {
+                let (m, _) = self.dashes();
+                (m - self.thick / 2.0, m + self.thick / 2.0)
+            }
+            LineStyle::Double => {
+                let y2 = self.second();
+                (self.y.min(y2), self.y.max(y2) + self.t)
+            }
+            LineStyle::Wavy => {
+                let (m, a, _) = self.wave();
+                (m - a - self.thick / 2.0, m + a + self.thick / 2.0)
+            }
+            _ => (self.y, self.y + self.t),
+        }
+    }
+
+    fn draw(&self, scene: &mut Scene, transform: Affine, run: &parley::GlyphRun<'_, u32>, ink: &mut Option<Vec<BezPath>>) {
+        let (top, bottom) = self.band();
+        // Where the line breaks around glyphs (text-decoration-skip-ink).
+        let mut keep = vec![(self.x0, self.x1)];
+        if self.skip_ink {
+            let glyphs = ink.get_or_insert_with(|| outlines(run));
+            let dilate = self.thick.min(13.0);
+            for g in glyphs.iter() {
+                if let Some((a, b)) = crossing(g, top, bottom) {
+                    let (a, b) = (a - dilate, b + dilate);
+                    keep = keep.into_iter().flat_map(|(l, r)| [(l, r.min(a)), (l.max(b), r)]).filter(|(l, r)| r > l).collect();
+                }
+            }
+            if keep.is_empty() {
+                return;
+            }
+        }
+        let clipped = keep.len() != 1 || keep[0] != (self.x0, self.x1);
+        let mut fill = BezPath::new();
+        let mut rect = |x0: f64, y: f64, x1: f64, h: f64| fill.extend(Rect::new(x0, y, x1, y + h).path_elements(0.1));
+        let t = self.t;
+        let len = self.x1 - self.x0;
+        let mut needs_clip = clipped;
+        let mut wave = None;
+        match self.style {
+            LineStyle::Solid => rect(self.x0, self.y, self.x1, t),
+            LineStyle::Double => {
+                rect(self.x0, self.y, self.x1, t);
+                rect(self.x0, self.second(), self.x1, t);
+            }
+            // Square dots a dot apart from the start up to 3px; round ones
+            // beyond, spaced to end on a dot.
+            LineStyle::Dotted => {
+                let (middle, w) = self.dashes();
+                let (top, h) = (middle - self.thick / 2.0, self.thick);
+                if w <= 3.0 {
+                    let mut x = self.x0;
+                    while x < self.x1 {
+                        rect(x, top, (x + w).min(self.x1), h);
+                        x += 2.0 * w;
+                    }
+                } else {
+                    let n = ((len - w) / (2.0 * w)).round().max(0.0);
+                    let step = if n > 0.0 { (len - w) / n } else { 0.0 };
+                    for k in 0..=(n as usize) {
+                        fill.extend(Circle::new((self.x0 + w / 2.0 + k as f64 * step, middle), h / 2.0).path_elements(0.05));
+                    }
+                }
+            }
+            // Dashes three times as long as thick up to 2px, twice beyond,
+            // spaced to end on a dash.
+            LineStyle::Dashed => {
+                let (middle, w) = self.dashes();
+                let (top, h) = (middle - self.thick / 2.0, self.thick);
+                let (dash, gap) = if w < 3.0 { (3.0 * w, 2.0 * w) } else { (2.0 * w, w) };
+                let n = ((len - dash) / (dash + gap)).round();
+                if n < 1.0 {
+                    rect(self.x0, top, self.x1, h);
+                } else {
+                    let step = (len - dash) / n;
+                    for k in 0..=(n as usize) {
+                        let x = self.x0 + k as f64 * step;
+                        rect(x, top, x + dash, h);
+                    }
+                }
+            }
+            // S-shaped curves, starting down from the middle where the
+            // box's lines start.
+            LineStyle::Wavy => {
+                let (middle, swing, period) = self.wave();
+                let reach = swing / 0.2887;
+                let mut path = BezPath::new();
+                let mut x = self.start + ((self.x0 - self.start) / period).floor() * period;
+                path.move_to((x, middle));
+                while x < self.x1 {
+                    path.curve_to((x + period / 2.0, middle + reach), (x + period / 2.0, middle - reach), (x + period, middle));
+                    x += period;
+                }
+                wave = Some(path);
+                needs_clip = true;
+            }
+        }
+        if needs_clip {
+            let mut clip = BezPath::new();
+            for (l, r) in &keep {
+                clip.extend(Rect::new(*l, top - 1.0, *r, bottom + 1.0).path_elements(0.1));
+            }
+            scene.push_clip_layer(Fill::NonZero, transform, &clip);
+        }
+        if !fill.is_empty() {
+            scene.fill(Fill::NonZero, transform, self.color, None, &fill);
+        }
+        if let Some(path) = wave {
+            scene.stroke(&Stroke::new(self.thick), transform, self.color, None, &path);
+        }
+        if needs_clip {
+            scene.pop_layer();
+        }
+    }
+}
+
+/// The outlines of a run's glyphs, placed in the text (y down).
+fn outlines(run: &parley::GlyphRun<'_, u32>) -> Vec<BezPath> {
+    use skrifa::MetadataProvider;
+    let r = run.run();
+    let data = r.font();
+    let Ok(font) = skrifa::FontRef::from_index(data.data.as_ref(), data.index) else { return Vec::new() };
+    let coords: Vec<skrifa::instance::NormalizedCoord> = r.normalized_coords().iter().map(|c| skrifa::instance::NormalizedCoord::from_bits(c.to_bits())).collect();
+    let glyphs = font.outline_glyphs();
+    let size = skrifa::instance::Size::new(r.font_size());
+    let mut out = Vec::new();
+    for g in run.positioned_glyphs() {
+        let Some(outline) = glyphs.get(skrifa::GlyphId::new(g.id)) else { continue };
+        let mut pen = Pen(BezPath::new());
+        if outline.draw(skrifa::outline::DrawSettings::unhinted(size, skrifa::instance::LocationRef::new(&coords)), &mut pen).is_ok() {
+            let mut path = pen.0;
+            path.apply_affine(Affine::new([1.0, 0.0, 0.0, -1.0, g.x as f64, g.y as f64]));
+            out.push(path);
+        }
+    }
+    out
+}
+
+struct Pen(BezPath);
+
+impl skrifa::outline::OutlinePen for Pen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.move_to((x as f64, y as f64));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.line_to((x as f64, y as f64));
+    }
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        self.0.quad_to((cx0 as f64, cy0 as f64), (x as f64, y as f64));
+    }
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        self.0.curve_to((cx0 as f64, cy0 as f64), (cx1 as f64, cy1 as f64), (x as f64, y as f64));
+    }
+    fn close(&mut self) {
+        self.0.close_path();
+    }
+}
+
+/// The leftmost and rightmost x where an outline is between two rows.
+fn crossing(path: &BezPath, top: f64, bottom: f64) -> Option<(f64, f64)> {
+    let mut span: Option<(f64, f64)> = None;
+    let mut add = |x: f64| span = Some(span.map_or((x, x), |(a, b)| (a.min(x), b.max(x))));
+    let mut segments = Vec::new();
+    let (mut first, mut last) = (Point::ZERO, Point::ZERO);
+    vello::kurbo::flatten(path, 0.05, |el| match el {
+        PathEl::MoveTo(p) => {
+            first = p;
+            last = p;
+        }
+        PathEl::LineTo(p) => {
+            segments.push((last, p));
+            last = p;
+        }
+        PathEl::ClosePath => {
+            segments.push((last, first));
+            last = first;
+        }
+        _ => {}
+    });
+    for (a, b) in segments {
+        if a.y.max(b.y) < top || a.y.min(b.y) > bottom {
+            continue;
+        }
+        if a.y == b.y {
+            add(a.x);
+            add(b.x);
+            continue;
+        }
+        let at = |y: f64| ((y - a.y) / (b.y - a.y)).clamp(0.0, 1.0);
+        let (t0, t1) = (at(top), at(bottom));
+        add(a.x + (b.x - a.x) * t0);
+        add(a.x + (b.x - a.x) * t1);
+    }
+    span
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lines of a run of text's decorations: kind, top from the
+    /// baseline, thickness.
+    fn decorations(text: &mut Text, json: &str) -> Vec<(Kind, f64, f64)> {
+        let node: TextNode = serde_json::from_str(json).unwrap();
+        let spans = node.runs();
+        let mut fonts = HashMap::new();
+        for d in spans.iter().flat_map(|s| &s.decorations) {
+            let m = text.box_metrics(d);
+            fonts.insert(d.id, m);
+        }
+        let layout = text.layout(&node);
+        let mut out = Vec::new();
+        for line in layout.lines() {
+            let lm = line.metrics();
+            let starts = HashMap::new();
+            let at = Decorated { line_baseline: lm.baseline as f64, end: f64::MAX, snap: None, fonts: &fonts, starts: &starts, opacity: 1.0 };
+            for item in line.items() {
+                if let PositionedLayoutItem::GlyphRun(run) = item {
+                    for l in at.lines(&run, &spans[run.style().brush as usize]).unwrap() {
+                        out.push((l.kind, l.y - run.baseline() as f64, l.t));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn decorations_where_chromium_puts_them() {
+        let mut text = Text::default();
+        let all = |size: u32, thickness: &str| format!(r##"{{"text":"","spans":[{{"text":"Hxg","size":{size},"font":"Arial","decorations":[{{"under":true,"over":true,"through":true,"color":"#000","size":{size},"font":"Arial","id":1{thickness}}}]}}]}}"##);
+        use Kind::*;
+        // Measured in Chromium: thickness size / 10 floored; the underline
+        // ceil(half of it) below the baseline, the overline on the ascent,
+        // the line-through two thirds of the way down it.
+        assert_eq!(decorations(&mut text, &all(20, "")), [(Under, 1.0, 2.0), (Over, -20.0, 2.0), (Through, -7.0, 2.0)]);
+        assert_eq!(decorations(&mut text, &all(48, "")), [(Under, 3.0, 4.0), (Over, -47.0, 4.0), (Through, -17.0, 4.0)]);
+        assert_eq!(decorations(&mut text, &all(19, "")), [(Under, 1.0, 1.0), (Over, -18.0, 1.0), (Through, -7.0, 1.0)]);
+        // A thickness given is rounded; from the font, floored (Arial's
+        // is 150/2048 em).
+        assert_eq!(decorations(&mut text, &all(20, r#","thickness":{"px":2.5}"#)), [(Under, 2.0, 3.0), (Over, -21.0, 3.0), (Through, -7.0, 3.0)]);
+        assert_eq!(decorations(&mut text, &all(100, r#","thickness":"from-font""#))[0], (Under, 4.0, 7.0));
+        // A box's lines over smaller text: the box's thickness, through
+        // the text's own top.
+        let mixed = r##"{"text":"","size":48,"font":"Arial","spans":[{"text":"x","size":20,"font":"Arial","decorations":[{"through":true,"color":"#000","size":48,"font":"Arial","id":2}]}]}"##;
+        assert_eq!(decorations(&mut text, mixed), [(Through, 8.0, 4.0)]);
+    }
 
     #[test]
     fn cut_short_with_an_ellipsis() {

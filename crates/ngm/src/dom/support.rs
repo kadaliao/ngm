@@ -159,15 +159,11 @@ const NOT_DONE: &[(&str, &[&str], &str)] = &[
     ("textBox", &["normal", "none"], ""),
     ("textBoxEdge", &["auto"], ""),
     ("textBoxTrim", &["none"], ""),
-    ("textDecorationColor", &["currentcolor", "currentColor"], ""),
     ("textDecorationInset", &["0", "0px"], ""),
-    ("textDecorationStyle", &["solid"], ""),
-    ("textDecorationThickness", &["auto"], ""),
     ("textEmphasis", &["none"], ""),
     ("textEmphasisStyle", &["none"], ""),
     ("textFit", &["none"], ""),
     ("textIndent", &["0", "0px"], "use padding or margin"),
-    ("textUnderlineOffset", &["auto"], ""),
     ("textUnderlinePosition", &["auto"], ""),
     ("textWrapStyle", &["auto", "stable"], ""),
     ("transformBox", &["view-box", "border-box"], ""),
@@ -249,6 +245,14 @@ pub fn check(name: &str, value: &str, cx: &Context) -> Result<(), String> {
     }
     let words: Vec<&str> = lower.split_whitespace().collect();
     match name {
+        // The UA's spelling and grammar marks.
+        "textDecorationLine" => {
+            if words.iter().any(|w| matches!(*w, "spelling-error" | "grammar-error")) {
+                cant("")
+            } else {
+                Ok(())
+            }
+        }
         "display" => {
             const DONE: &[&str] = &[
                 "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "none", "contents",
@@ -370,6 +374,10 @@ pub fn valid(name: &str, value: &str) -> Option<bool> {
         "imageOrientation" => one(&["none", "from-image"]),
         "columnSpan" => one(&["none", "all"]),
         "columnRuleStyle" | "rowRuleStyle" | "ruleStyle" => one(&["none", "hidden", "solid", "double", "dotted", "dashed", "groove", "ridge", "inset", "outset"]),
+        "textDecorationLine" => {
+            matches!(w.as_slice(), ["none"] | ["spelling-error"] | ["grammar-error"])
+                || (n > 0 && distinct(&w) && w.iter().all(|x| matches!(*x, "underline" | "overline" | "line-through" | "blink")))
+        }
         "textDecorationStyle" => one(&["solid", "double", "dotted", "dashed", "wavy"]),
         "textDecorationColor" => n == 1 && is_color(w[0]),
         "textDecorationThickness" => n == 1 && (matches!(w[0], "auto" | "from-font") || is_lp(w[0], false)),
@@ -829,7 +837,8 @@ fn text_decoration_valid(w: &[&str]) -> bool {
             _ => return false,
         }
     }
-    let lines_ok = lines.is_empty() || (lines == ["none"]) || (!lines.contains(&"none") && distinct(&lines));
+    let alone = |l: &str| lines.contains(&l) && lines.len() > 1;
+    let lines_ok = lines.is_empty() || (lines == ["none"]) || (!lines.contains(&"none") && !alone("spelling-error") && !alone("grammar-error") && distinct(&lines));
     !w.is_empty() && lines_ok && style <= 1 && color <= 1 && thickness <= 1
 }
 

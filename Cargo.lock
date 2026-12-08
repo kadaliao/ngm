@@ -998,6 +998,7 @@ dependencies = [
  "rquickjs",
  "serde",
  "serde_json",
+ "skrifa",
  "taffy",
  "vello",
  "wuff",

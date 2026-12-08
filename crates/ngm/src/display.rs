@@ -229,11 +229,10 @@ pub struct Span {
     /// An outline drawn along the glyphs' edges (-webkit-text-stroke).
     #[serde(default)]
     pub stroke: Option<TextStroke>,
-    /// Lines through the text: underline and line-through.
+    /// Lines over, under and through the text (text-decoration), the
+    /// innermost box's last.
     #[serde(default)]
-    pub underline: bool,
-    #[serde(default)]
-    pub strike: bool,
+    pub decorations: Vec<Decoration>,
     /// Room kept before and after the text, as an inline box's padding,
     /// border and margin take.
     #[serde(default)]
@@ -275,6 +274,73 @@ pub struct Atomic {
     /// the text (0 for a picture sized by a percentage).
     #[serde(default)]
     pub min_width: f32,
+}
+
+/// The lines one box draws over its text and its in-flow descendants'
+/// (text-decoration), resolved at that box: its color, thickness and
+/// underline offset, and its font, from which the lines are placed.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Decoration {
+    #[serde(default)]
+    pub under: bool,
+    #[serde(default)]
+    pub over: bool,
+    #[serde(default)]
+    pub through: bool,
+    #[serde(default)]
+    pub style: LineStyle,
+    pub color: String,
+    #[serde(default)]
+    pub thickness: Thickness,
+    /// text-underline-offset in pixels; None is `auto`.
+    #[serde(default)]
+    pub offset: Option<f32>,
+    /// text-decoration-skip-ink: underlines and overlines break around
+    /// glyphs.
+    #[serde(default = "yes")]
+    pub skip_ink: bool,
+    /// The box's font.
+    pub size: f32,
+    #[serde(default = "default_weight")]
+    pub weight: f32,
+    #[serde(default)]
+    pub font: Option<String>,
+    #[serde(default)]
+    pub italic: bool,
+    /// Which box draws the lines: a wavy line keeps its waves going
+    /// across the box's runs on a line.
+    #[serde(default)]
+    pub id: u32,
+    /// The box's `vertical-align` in its line: its baseline is the one
+    /// an underline hangs from. None for a block, on its lines'.
+    #[serde(default)]
+    pub valign: Option<VAlign>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum LineStyle {
+    #[default]
+    Solid,
+    Double,
+    Dotted,
+    Dashed,
+    Wavy,
+}
+
+/// text-decoration-thickness.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum Thickness {
+    #[default]
+    Auto,
+    FromFont,
+    Px(f32),
 }
 
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Default)]

@@ -310,6 +310,9 @@ struct Builder<'d, 'a> {
     /// Boxes standing in lines of text: the text's item, the span, the
     /// box's item.
     atomics: Vec<(usize, usize, usize)>,
+    /// Where inline boxes drawing text decorations sit in their lines
+    /// (`vertical-align`, as raised by what they're in), by decoration.
+    raised: HashMap<u32, display::VAlign>,
 }
 
 const REPLACED: &[&str] = &["img", "svg", "video", "canvas", "iframe"];
@@ -412,6 +415,12 @@ impl<'d> Builder<'d, '_> {
             display::VAlign::Baseline => raised,
             own => own,
         };
+        // An underline hangs from the baseline of the box drawing it.
+        if let Some(d) = style.decorations.last()
+            && around.decorations.last().is_none_or(|a| a.id != d.id)
+        {
+            self.raised.insert(d.id, raised);
+        }
         let decos = if boxed {
             self.decos.push(style.clone());
             let mut d = (**decos).clone();
@@ -466,7 +475,7 @@ impl<'d> Builder<'d, '_> {
 
     /// A run of text as one block; None if it is only white space.
     fn run(&mut self, pieces: Vec<Piece>, block: &Rc<Computed>) -> Result<Option<usize>, String> {
-        let (spans, span_decos, atomics) = spans(&pieces)?;
+        let (spans, span_decos, atomics) = spans(&pieces, &self.raised)?;
         if spans.iter().all(|s| s.text.trim().is_empty() && s.before == 0.0 && s.after == 0.0 && s.atomic.is_none()) {
             return Ok(None);
         }
@@ -682,7 +691,7 @@ type Spans = (Vec<display::Span>, Vec<Rc<Vec<usize>>>, Vec<(usize, usize)>);
 /// `white-space` says, text transformed, styles resolved; and with each
 /// span, the boxed inline elements it is in; and which spans are boxes
 /// standing in the line, with their items.
-fn spans(pieces: &[Piece]) -> Result<Spans, String> {
+fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spans, String> {
     let mut out: Vec<display::Span> = Vec::new();
     let mut decos: Vec<Rc<Vec<usize>>> = Vec::new();
     let mut boxes: Vec<Option<usize>> = Vec::new();
@@ -755,8 +764,26 @@ fn spans(pieces: &[Piece]) -> Result<Spans, String> {
                 let c = s.stroke_color.unwrap_or(s.color);
                 display::TextStroke { width: s.stroke_width, color: css::hex([c[0], c[1], c[2], c[3] * s.opacity]), first: s.stroke_first }
             }),
-            underline: s.underline,
-            strike: s.strike,
+            decorations: s
+                .decorations
+                .iter()
+                .map(|d| display::Decoration {
+                    under: d.under,
+                    over: d.over,
+                    through: d.through,
+                    style: d.style,
+                    color: css::hex([d.color[0], d.color[1], d.color[2], d.color[3] * s.opacity]),
+                    thickness: d.thickness,
+                    offset: d.offset,
+                    skip_ink: d.skip_ink,
+                    size: d.size,
+                    weight: d.weight,
+                    font: Some(d.font.to_string()),
+                    italic: d.italic,
+                    id: d.id,
+                    valign: raised.get(&d.id).copied(),
+                })
+                .collect(),
             before: p.before,
             after: p.after,
             valign: p.valign,
@@ -853,6 +880,7 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
         styles,
         calcs: paint::Calcs::default(),
         decos: Vec::new(),
+        raised: HashMap::new(),
         cbs: vec![(None, true)],
         moved: HashMap::new(),
         atomics: Vec::new(),
@@ -1165,8 +1193,11 @@ mod tests {
         assert!(el(r##"[{"t":"a","c":["no href: plain text"]}]"##).is_ok());
         // What it takes and ngm can't read stops.
         assert!(lower(r##"[{"t":"div","s":{"transform":"matrix(calc(1), 0, 0, 1, 0, 0)"}}]"##).unwrap_err().starts_with("ngm can't read `transform: matrix(calc(1)"));
-        let e = lower(r##"[{"t":"div","s":{"textDecoration":"underline wavy red"}}]"##).unwrap_err();
-        assert!(e.contains("text-decoration-"), "{e}");
+        assert!(lower(r##"[{"t":"div","s":{"textDecoration":"underline wavy red 3px","textUnderlineOffset":"4px"}}]"##).is_ok());
+        let e = lower(r##"[{"t":"div","s":{"textDecoration":"spelling-error"}}]"##).unwrap_err();
+        assert!(e.contains("text-decoration-line"), "{e}");
+        let e = lower(r##"[{"t":"div","s":{"textDecoration":"underline","textUnderlinePosition":"under"}}]"##).unwrap_err();
+        assert!(e.contains("text-underline-position"), "{e}");
         assert!(lower(r##"[{"t":"div","s":{"float":"none","cursor":"pointer","transition":"all 1s"}}]"##).is_ok());
     }
 
@@ -1198,7 +1229,7 @@ mod tests {
     #[test]
     fn whitespace_collapses() {
         let s = |t: &str| Piece::new(t.into(), Rc::new(Computed::root()), &Rc::default());
-        let (out, _, _) = spans(&[s("  a \n b "), s(" c  ")]).unwrap();
+        let (out, _, _) = spans(&[s("  a \n b "), s(" c  ")], &HashMap::new()).unwrap();
         let texts: Vec<&str> = out.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(texts, ["a b ", "c"]);
     }

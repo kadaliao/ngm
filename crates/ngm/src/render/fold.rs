@@ -112,6 +112,12 @@ fn recolor(nodes: &mut [Node], m: &[f64; 12]) {
                     if let Some(c) = &mut span.color {
                         *c = map(c, m);
                     }
+                    if let Some(st) = &mut span.stroke {
+                        st.color = map(&st.color, m);
+                    }
+                    for d in &mut span.decorations {
+                        d.color = map(&d.color, m);
+                    }
                 }
             }
             Node::Image { .. } => {}

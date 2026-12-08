@@ -25,7 +25,7 @@ const PROPERTIES = `
 display position float direction writing-mode -webkit-writing-mode unicode-bidi hyphens -webkit-hyphens line-break
 word-break overflow-wrap word-wrap text-align-last text-wrap-style text-wrap transform-style transform-box
 content-visibility box-decoration-break -webkit-box-decoration-break image-rendering image-orientation column-span
-text-decoration-style text-decoration-color text-decoration-thickness text-underline-offset text-underline-position
+text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness text-underline-offset text-underline-position
 text-decoration-inset text-decoration -webkit-text-decoration text-indent word-spacing font-stretch font-optical-sizing
 font-synthesis-weight font-synthesis-style font-synthesis-small-caps font-synthesis font-variant-emoji
 font-variant-alternates font-variation-settings font-palette font-size-adjust font-language-override zoom order
@@ -95,6 +95,7 @@ const VALUES = [
   // Harder cases: words twice, numbers out of range, shapes that don't fit.
   "block inline", "flex flex", "inline-block list-item", "list-item list-item", "flow flex", "inline table",
   "underline 2px red solid", "red red", "solid dotted", "none underline", "underline none",
+  "blink", "spelling-error", "grammar-error", "underline spelling-error", "line-through overline underline", "UNDERLINE",
   "spin 1s 2s 3s", "1s none none", "none none none", "spin spin", "none 1s forwards", "auto 1s",
   "bold bold 12px a", "1000 12px a", "1001 12px a", "0 12px a", "12px inherit", "12px default", "12px a, , b",
   "12px/normal a", "12px / 2 a", "-12px a", "italic 50% a", "normal normal normal normal 12px a",
