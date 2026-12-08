@@ -71,6 +71,8 @@ fn builtin(name: &str) -> Option<String> {
         }
         "react-dom" => "import { reactDom } from \"ngm:runtime\";\nexport default reactDom;\nexport const { createPortal, flushSync, unstable_batchedUpdates, findDOMNode, preload, preconnect, prefetchDNS, preinit, version } = reactDom;".to_string(),
         "ngm:boot" => "import \"ngm:runtime\";".to_string(),
+        // What a package's `browser` field swaps for nothing.
+        EMPTY => "export default {};".to_string(),
         "@remotion/fonts" => "import { loadFontFile } from \"ngm:runtime\";\nexport const loadFont = loadFontFile;".to_string(),
         "@remotion/google-fonts" => "export { getAvailableFonts } from \"ngm:runtime\";".to_string(),
         _ => {
@@ -106,6 +108,7 @@ fn builtin_name(name: &str) -> Option<String> {
         "ngm/jsx-runtime" => "ngm/jsx-runtime",
         "react-dom" | "react-dom/client" => "react-dom",
         "ngm:boot" => "ngm:boot",
+        EMPTY => EMPTY,
         _ => return None,
     }
     .to_string())
@@ -136,9 +139,37 @@ fn find_file(base: &Path, name: &str) -> Option<PathBuf> {
 
 /// What an import or require() of `name` from the file `base` gets: a
 /// builtin's name or a file's path.
+/// The module a package's `browser` field swaps a file or module for
+/// when it says `false`: nothing in it.
+const EMPTY: &str = "ngm:empty";
+
 fn resolve_name(base: &str, name: &str, kind: npm::Kind) -> Result<String, String> {
+    let found = find_name(base, name, kind)?;
+    if found == EMPTY || builtin_name(name).is_some() {
+        return Ok(found);
+    }
+    // A file a package swaps for another in a browser (its `browser`
+    // field, as an object).
+    Ok(match npm::swap_file(Path::new(&found)) {
+        Some(npm::Swap::Empty) => EMPTY.to_string(),
+        Some(npm::Swap::File(f)) => f.to_string_lossy().into_owned(),
+        Some(npm::Swap::Module(m)) => find_name(base, &m, kind)?,
+        None => found,
+    })
+}
+
+fn find_name(base: &str, name: &str, kind: npm::Kind) -> Result<String, String> {
     if let Some(b) = builtin_name(name) {
         return Ok(b);
+    }
+    // A module the importing file's package swaps for another.
+    if !name.starts_with('.') && !name.starts_with('/') {
+        match npm::swap_module(Path::new(base), name) {
+            Some(npm::Swap::Empty) => return Ok(EMPTY.to_string()),
+            Some(npm::Swap::File(f)) => return Ok(f.to_string_lossy().into_owned()),
+            Some(npm::Swap::Module(m)) if m != name => return find_name(base, &m, kind),
+            _ => {}
+        }
     }
     if is_remotion(name) {
         return Err(format!(
@@ -155,8 +186,23 @@ fn resolve_name(base: &str, name: &str, kind: npm::Kind) -> Result<String, Strin
     if name.starts_with("node:") || NODE_BUILTINS.contains(&bare.split('/').next().unwrap_or(bare)) {
         return Err(format!("{name} is part of Node, which a video doesn't run in"));
     }
+    // The project's own aliases (tsconfig.json `paths`), as TypeScript
+    // and most bundler setups resolve them; where none of an alias's
+    // places exists, the name is looked for as usual.
+    let aliased = npm::alias(Path::new(base), name);
+    if let Some(Ok(f)) = aliased {
+        return Ok(f.to_string_lossy().into_owned());
+    }
     let from = Path::new(base).parent().unwrap_or(Path::new("/"));
-    npm::resolve(from, name, kind).map(|f| f.to_string_lossy().into_owned())
+    match npm::resolve(from, name, kind) {
+        Ok(f) => Ok(f.to_string_lossy().into_owned()),
+        Err(e) => npm::from_base_url(Path::new(base), name)
+            .map(|f| f.to_string_lossy().into_owned())
+            .ok_or_else(|| match aliased {
+                Some(Err(a)) => a,
+                _ => e,
+            }),
+    }
 }
 
 fn in_node_modules(path: &Path) -> bool {
@@ -563,6 +609,7 @@ impl Instance {
             let globals = ctx.globals();
             let resolve = Function::new(ctx.clone(), |ctx: Ctx<'_>, spec: String, from: String| -> rquickjs::Result<String> {
                 match resolve_name(&from, &spec, npm::Kind::Require) {
+                    Ok(r) if r == EMPTY => Ok("builtin:node".to_string()),
                     Ok(r) if builtin_name(&spec).is_some() => Ok(format!("builtin:{r}")),
                     Ok(r) => Ok(r),
                     // Node's modules: packages that require() them mostly
@@ -790,15 +837,21 @@ impl Instance {
         if json.is_empty() {
             return Ok(Vec::new());
         }
-        let mut faces: Vec<crate::fonts::Face> = serde_json::from_str(&json).map_err(|e| format!("fonts: {e}"))?;
-        let bytes = self.font_bytes.lock().unwrap();
-        for f in &mut faces {
-            if let Some(n) = f.src.split("ngm-bytes:").nth(1).and_then(|r| r.trim_end_matches(['"', ')', '\'']).parse::<usize>().ok()) {
-                f.data = bytes.get(n).cloned();
-            }
-        }
+        let faces = read_faces(&json, &self.font_bytes)?;
         Ok(faces)
     }
+}
+
+/// Faces as fonts.js lists them, with the bytes the code handed over.
+fn read_faces(json: &str, bytes: &Mutex<Vec<Arc<Vec<u8>>>>) -> Result<Vec<crate::fonts::Face>, String> {
+    let mut faces: Vec<crate::fonts::Face> = serde_json::from_str(json).map_err(|e| format!("fonts: {e}"))?;
+    let bytes = bytes.lock().unwrap();
+    for f in &mut faces {
+        if let Some(n) = f.src.split("ngm-bytes:").nth(1).and_then(|r| r.trim_end_matches(['"', ')', '\'']).parse::<usize>().ok()) {
+            f.data = bytes.get(n).cloned();
+        }
+    }
+    Ok(faces)
 }
 
 #[cfg(test)]
@@ -1035,5 +1088,56 @@ mod tests {
         let json = |d: &Vec<DomNode>| serde_json::to_string(d).unwrap();
         assert!(!json(&before).contains("ngm 2"), "{}", json(&before));
         assert!(json(&after).contains("\"ngm\",\" \",\"2\""), "{}", json(&after));
+    }
+
+    #[test]
+    fn packages_and_aliases_resolve_as_a_bundler_would() {
+        let dir = temp("resolve");
+        // A package whose `browser` field blanks out its Node file and a
+        // Node module, and swaps one of its files for another.
+        let pkg = dir.join("node_modules/media");
+        std::fs::create_dir_all(pkg.join("dist")).unwrap();
+        write(&pkg, "package.json", r#"{ "name": "media", "type": "module", "module": "./dist/index.js",
+            "browser": { "./dist/node.js": false, "node:fs/promises": false, "./dist/slow.js": "./dist/fast.js" } }"#);
+        write(&pkg, "dist/index.js", r#"import * as node from "./node.js"; import * as fs from "node:fs/promises";
+            import { speed } from "./slow.js";
+            export const media = () => `${typeof node.fs}/${typeof fs.readFile} ${speed}`;"#);
+        write(&pkg, "dist/node.js", r#"export * as fs from "node:fs/promises";"#);
+        write(&pkg, "dist/slow.js", r#"export const speed = "slow";"#);
+        write(&pkg, "dist/fast.js", r#"export const speed = "fast";"#);
+        // The project's own aliases, in a tsconfig with comments and
+        // trailing commas, one through `extends`.
+        std::fs::create_dir_all(dir.join("src/parts")).unwrap();
+        write(&dir, "tsconfig.base.json", r#"{ "compilerOptions": { "paths": { "~lib/*": ["./src/parts/*"] } } }"#);
+        write(&dir, "tsconfig.json", r#"{
+            // The project's
+            "extends": "./tsconfig.base.json",
+            "compilerOptions": {
+              "baseUrl": ".", /* from here */
+              "paths": { "@/*": ["./src/*",], "~lib/*": ["./src/parts/*"], },
+            },
+          }"#);
+        write(&dir, "src/parts/label.ts", r#"export const label = "part";"#);
+        write(&dir, "src/name.ts", r#"export const name = "aliased";"#);
+        let path = write(
+            &dir,
+            "src/index.tsx",
+            r##"import { Composition, registerRoot } from "remotion";
+            import { media } from "media";
+            import { name } from "@/name";
+            import { label } from "~lib/label";
+            const Video = () => <div>{media()} {name} {label}</div>;
+            registerRoot(() => <Composition id="R" component={Video} width={320} height={180} fps={30} durationInFrames={1} />);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(None, None).unwrap();
+        let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
+        let json = serde_json::to_string(&dom).unwrap();
+        assert!(json.contains("undefined/undefined fast") && json.contains("aliased") && json.contains("part"), "{json}");
+        // An alias whose place doesn't exist says so.
+        write(&dir, "src/missing.tsx", r#"import { x } from "@/nowhere"; export const y = x;"#);
+        let e = find_name(&dir.join("src/missing.tsx").to_string_lossy(), "@/nowhere", npm::Kind::Import).unwrap_err();
+        assert!(e.contains("alias") && e.contains("nowhere"), "{e}");
     }
 }

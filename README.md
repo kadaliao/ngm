@@ -114,9 +114,12 @@ An entry file either registers compositions, as a Remotion project's does
 (`registerRoot` with `<Composition>`, `<Still>`, `<Folder>`), or exports
 one. `ngm render [entry] [id] [out.mp4]` renders the composition with that
 id (the first without one) to `out/<id>.mp4` unless told where (or `-o`);
-without an entry, it is the project's `src/index.ts` (or `.tsx`, `.js`,
-`.jsx`; or in `src/remotion/` or `remotion/`), where Remotion looks, so a
-Remotion command line works with `ngm` for `npx remotion`.
+without an entry, it is the one the project's package.json scripts give
+Remotion (`remotion studio src/video/index.ts`), else the one its
+`remotion.config.ts` sets (`Config.setEntryPoint`), else `src/index.ts`
+(or `.tsx`, `.js`, `.jsx`; or in `src/remotion/` or `remotion/`), where
+Remotion looks, so a Remotion command line works with `ngm` for `npx
+remotion`.
 `--props '{"title": "Hi"}'` (or a JSON file) overrides its `defaultProps`;
 options take `--name value` or `--name=value`. On a terminal, it shows how
 many frames are done and how long is left. Any even size works (1080×1920
@@ -180,7 +183,11 @@ TypeScript and JSX are compiled when a file is loaded
 ([oxc](https://oxc.rs)).
 
 npm packages in the project's `node_modules` are imported as a bundler for
-the browser would: `exports` conditions, then `browser`, `module`, `main`.
+the browser would: `exports` conditions, then `browser`, `module`, `main`,
+and the files and modules a package's `browser` field swaps for others
+(or for nothing). The project's own aliases in `tsconfig.json` (or
+`jsconfig.json`) are followed: `paths` (`"@/*": ["./src/*"]`, which in
+Remotion takes a webpack override) and `baseUrl`.
 ES modules load as they are; CommonJS ones through `require()`. Packages of
 components and helpers (lucide-react, clsx, tailwind-merge, …) work
 unchanged; packages that need the DOM, Node or the network don't.

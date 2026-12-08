@@ -12,8 +12,9 @@ usage:
   ngm preview [entry.tsx] [composition-id] [--port N] [--open no]
 
 The entry is a file that registers compositions (registerRoot, as in
-Remotion) or exports one; without one, src/index.ts (or .tsx, .js, .jsx,
-or src/remotion/, remotion/) is used. Without an id, the first
+Remotion) or exports one; without one, the one package.json's scripts
+give `remotion`, or remotion.config's setEntryPoint, or src/index.ts (or
+.tsx, .js, .jsx, or src/remotion/, remotion/) is used. Without an id, the first
 composition is. A video goes to out/<id>.mp4, a still to out/<id>.png,
 unless given (or -o PATH).
 
@@ -81,7 +82,7 @@ fn parse(args: &[String], outputs: usize) -> Result<Options, String> {
         Some(w) if Path::new(&w).is_file() => PathBuf::from(words.next().unwrap()),
         Some(w) if script(&w) => return Err(format!("{w}: no such file")),
         _ => entry().ok_or(format!(
-            "which entry file? There's no src/index.ts (nor .tsx, .js, .jsx; nor in src/remotion/ or remotion/) here: give it, as in `ngm render src/index.ts`\n\n{USAGE}"
+            "which entry file? package.json's scripts name none for `remotion`, remotion.config sets none (setEntryPoint), and there's no src/index.ts (nor .tsx, .js, .jsx; nor in src/remotion/ or remotion/) here: give it, as in `ngm render src/index.ts`\n\n{USAGE}"
         ))?,
     };
     let composition = words.next();
@@ -100,8 +101,38 @@ fn parse(args: &[String], outputs: usize) -> Result<Options, String> {
 }
 
 /// The project's entry in the working directory, where Remotion keeps it.
+/// The project's entry: the one its package.json scripts give Remotion's
+/// commands (`remotion studio src/video/index.ts`), else the one its
+/// remotion.config sets (`Config.setEntryPoint(…)`), else the usual one.
 fn entry() -> Option<PathBuf> {
-    ENTRIES.iter().flat_map(|base| SCRIPT_EXTENSIONS.iter().map(move |ext| PathBuf::from(format!("{base}.{ext}")))).find(|p| p.is_file())
+    let is_script = |w: &str| Path::new(w).extension().and_then(|e| e.to_str()).is_some_and(|e| SCRIPT_EXTENSIONS.contains(&e));
+    let from_scripts = std::fs::read_to_string("package.json")
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|pkg| {
+            let scripts = pkg.get("scripts")?.as_object()?.clone();
+            scripts.values().filter_map(|v| v.as_str()).find_map(|cmd| {
+                // Each command of the script (`a && b`), from its `remotion`.
+                cmd.split(['&', ';', '|']).find_map(|part| {
+                    let words: Vec<&str> = part.split_whitespace().collect();
+                    let at = words.iter().position(|w| *w == "remotion" || w.ends_with("/remotion"))?;
+                    words[at + 1..].iter().map(|w| w.trim_matches(|c| c == '"' || c == '\'')).find(|w| is_script(w) && Path::new(w).is_file()).map(PathBuf::from)
+                })
+            })
+        });
+    let from_config = || {
+        SCRIPT_EXTENSIONS.iter().find_map(|ext| {
+            let config = std::fs::read_to_string(format!("remotion.config.{ext}")).ok()?;
+            let at = config.find("setEntryPoint(")? + "setEntryPoint(".len();
+            let rest = config[at..].trim_start();
+            let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\'' | '`'))?;
+            let path = &rest[1..][..rest[1..].find(quote)?];
+            Some(PathBuf::from(path)).filter(|p| p.is_file())
+        })
+    };
+    from_scripts
+        .or_else(from_config)
+        .or_else(|| ENTRIES.iter().flat_map(|base| SCRIPT_EXTENSIONS.iter().map(move |ext| PathBuf::from(format!("{base}.{ext}")))).find(|p| p.is_file()))
 }
 
 impl Options {

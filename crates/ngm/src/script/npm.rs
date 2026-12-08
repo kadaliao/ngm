@@ -193,6 +193,233 @@ pub fn resolve(from: &Path, spec: &str, kind: Kind) -> Result<PathBuf, String> {
     find_file(&dir.join(&subpath)).ok_or_else(|| format!("{spec}: no such file in {name}"))
 }
 
+/// What a package's `browser` field, in its object form, puts in place
+/// of one of its files or of a module its files import.
+#[derive(Debug, PartialEq)]
+pub enum Swap {
+    /// Nothing (`false`): an empty module.
+    Empty,
+    File(PathBuf),
+    /// Another module, by name.
+    Module(String),
+}
+
+/// The folder of the package a file is in: the nearest package.json up
+/// from it with a name (folders like `lib/esm/` have ones that only say
+/// `"type"`), not past a node_modules folder.
+fn package_root(file: &Path) -> Option<PathBuf> {
+    for dir in file.ancestors().skip(1) {
+        if dir.file_name().is_some_and(|n| n == "node_modules") {
+            return None;
+        }
+        if let Some(pkg) = read_json(&dir.join("package.json")) {
+            if pkg.get("name").is_some() {
+                return Some(dir.to_path_buf());
+            }
+        }
+    }
+    None
+}
+
+/// The `browser` object of the package `file` is in, with its folder.
+fn browser_map(file: &Path) -> Option<(PathBuf, serde_json::Map<String, Value>)> {
+    let root = package_root(file)?;
+    match read_json(&root.join("package.json"))?.get("browser")? {
+        Value::Object(m) => Some((root, m.clone())),
+        _ => None,
+    }
+}
+
+fn swap_target(root: &Path, v: &Value) -> Option<Swap> {
+    match v {
+        Value::Bool(false) => Some(Swap::Empty),
+        Value::String(s) if s.starts_with('.') => find_file(&root.join(s)).map(Swap::File),
+        Value::String(s) => Some(Swap::Module(s.clone())),
+        _ => None,
+    }
+}
+
+/// What `file`'s package swaps it for in a browser, if anything.
+pub fn swap_file(file: &Path) -> Option<Swap> {
+    let (root, map) = browser_map(file)?;
+    let file = clean(file);
+    map.iter()
+        .filter(|(k, _)| k.starts_with('.'))
+        .find(|(k, _)| {
+            let named = clean(&root.join(k));
+            named == file || find_file(&named).is_some_and(|f| f == file)
+        })
+        .and_then(|(_, v)| swap_target(&root, v))
+}
+
+/// What the package `from` is in swaps the module `spec` for when its
+/// files import it, if anything.
+pub fn swap_module(from: &Path, spec: &str) -> Option<Swap> {
+    let (root, map) = browser_map(from)?;
+    swap_target(&root, map.get(spec)?)
+}
+
+/// A tsconfig.json's (or jsconfig.json's) `paths`, as TypeScript reads
+/// them: patterns with at most one `*`, each to a list of places, from
+/// `baseUrl` (or the file's own folder).
+#[derive(Clone, Debug, Default)]
+struct Aliases {
+    base: Option<PathBuf>,
+    paths: Vec<(String, Vec<String>)>,
+}
+
+/// JSON with comments and trailing commas, as tsconfig files are.
+fn read_jsonc(path: &Path) -> Option<Value> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_string = false;
+    while let Some(c) = chars.next() {
+        if in_string {
+            out.push(c);
+            if c == '\\' {
+                if let Some(n) = chars.next() {
+                    out.push(n);
+                }
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => {
+                in_string = true;
+                out.push(c);
+            }
+            '/' if chars.peek() == Some(&'/') => {
+                while chars.next().is_some_and(|c| c != '\n') {}
+                out.push('\n');
+            }
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut last = ' ';
+                for c in chars.by_ref() {
+                    if last == '*' && c == '/' {
+                        break;
+                    }
+                    last = c;
+                }
+                out.push(' ');
+            }
+            _ => out.push(c),
+        }
+    }
+    // Trailing commas: a comma with only white space before `}` or `]`.
+    let mut cleaned = String::with_capacity(out.len());
+    let bytes: Vec<char> = out.chars().collect();
+    let mut in_string = false;
+    for (i, &c) in bytes.iter().enumerate() {
+        if in_string {
+            if c == '"' && bytes[..i].iter().rev().take_while(|&&b| b == '\\').count() % 2 == 0 {
+                in_string = false;
+            }
+        } else if c == '"' {
+            in_string = true;
+        } else if c == ',' && bytes[i + 1..].iter().find(|b| !b.is_whitespace()).is_some_and(|&b| b == '}' || b == ']') {
+            continue;
+        }
+        cleaned.push(c);
+    }
+    serde_json::from_str(&cleaned).ok()
+}
+
+/// The `paths` and `baseUrl` a tsconfig file has, its `extends` followed.
+fn tsconfig_aliases(path: &Path, depth: u32) -> Aliases {
+    let Some(json) = read_jsonc(path) else { return Aliases::default() };
+    let dir = path.parent().unwrap_or(Path::new("/"));
+    let mut aliases = match json.get("extends") {
+        Some(Value::String(e)) if depth < 8 => {
+            let parent = if e.starts_with('.') || e.starts_with('/') {
+                let p = dir.join(e);
+                if p.extension().is_some() { Some(p) } else { Some(p.with_extension("json")) }
+            } else {
+                resolve(dir, e, Kind::Require).ok().or_else(|| package_dir(dir, e).map(|d| d.join("tsconfig.json")))
+            };
+            parent.map(|p| tsconfig_aliases(&clean(&p), depth + 1)).unwrap_or_default()
+        }
+        _ => Aliases::default(),
+    };
+    let options = json.get("compilerOptions");
+    if let Some(Value::String(b)) = options.and_then(|o| o.get("baseUrl")) {
+        aliases.base = Some(clean(&dir.join(b)));
+    }
+    if let Some(Value::Object(paths)) = options.and_then(|o| o.get("paths")) {
+        // Places in `paths` are from baseUrl, or from this file without one.
+        let from = aliases.base.clone().unwrap_or_else(|| dir.to_path_buf());
+        aliases.paths = paths
+            .iter()
+            .map(|(k, v)| {
+                let places = v.as_array().map(|a| a.iter().filter_map(|p| p.as_str()).map(|p| from.join(p).to_string_lossy().into_owned()).collect()).unwrap_or_default();
+                (k.clone(), places)
+            })
+            .collect();
+    }
+    aliases
+}
+
+/// The aliases for a file of the project (not one in node_modules): those
+/// of the nearest tsconfig.json or jsconfig.json above it.
+fn aliases_for(file: &Path) -> Option<Aliases> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<HashMap<PathBuf, Option<Aliases>>>> = Mutex::new(None);
+    if file.components().any(|c| c.as_os_str() == "node_modules") {
+        return None;
+    }
+    let dir = file.parent()?.to_path_buf();
+    if let Some(found) = CACHE.lock().unwrap().get_or_insert_with(HashMap::new).get(&dir) {
+        return found.clone();
+    }
+    let found = dir
+        .ancestors()
+        .find_map(|d| ["tsconfig.json", "jsconfig.json"].iter().map(|n| d.join(n)).find(|p| p.is_file()))
+        .map(|p| tsconfig_aliases(&p, 0));
+    CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(dir, found.clone());
+    found
+}
+
+/// The file a tsconfig `paths` alias names for `spec`, imported from
+/// `file`: the longest pattern before the `*` that matches, its places
+/// in order (TypeScript's rule). Err if one matches and none of its
+/// places exists.
+pub fn alias(file: &Path, spec: &str) -> Option<Result<PathBuf, String>> {
+    let aliases = aliases_for(file)?;
+    let mut best: Option<(usize, &Vec<String>, String)> = None;
+    for (pattern, places) in &aliases.paths {
+        let matched = match pattern.find('*') {
+            Some(star) => {
+                let (pre, post) = (&pattern[..star], &pattern[star + 1..]);
+                (spec.len() >= pre.len() + post.len() && spec.starts_with(pre) && spec.ends_with(post)).then(|| (pre.len(), spec[pre.len()..spec.len() - post.len()].to_string()))
+            }
+            None => (spec == pattern).then(|| (usize::MAX, String::new())),
+        };
+        if let Some((len, star)) = matched {
+            if best.as_ref().is_none_or(|(l, _, _)| len > *l) {
+                best = Some((len, places, star));
+            }
+        }
+    }
+    let (_, places, star) = best?;
+    let tried: Vec<String> = places.iter().map(|p| p.replace('*', &star)).collect();
+    Some(
+        tried
+            .iter()
+            .find_map(|p| find_file(Path::new(p)))
+            .ok_or_else(|| format!("{spec}: the tsconfig.json alias names {}, which doesn't exist", tried.join(" or "))),
+    )
+}
+
+/// A bare name from tsconfig's `baseUrl` (`components/Button`), for when
+/// no package has it.
+pub fn from_base_url(file: &Path, spec: &str) -> Option<PathBuf> {
+    find_file(&aliases_for(file)?.base?.join(spec))
+}
+
 /// The version of package `name` installed for `from`.
 pub fn version(from: &Path, name: &str) -> Option<String> {
     let pkg = read_json(&package_dir(from, name)?.join("package.json"))?;

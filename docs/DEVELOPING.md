@@ -217,6 +217,17 @@ are noise: look at `uptime` first.
   AAC priming and MP3 encoder delay/padding (LAME header) are cut.
 - **A file playing in two places at once** needs a decoder for each, or
   every frame seeks (`render/mod.rs` keeps up to four per file).
+- **Imports resolve as a bundler for the browser would**, with what
+  projects lean on beyond `exports` (`npm.rs`): a package's `browser`
+  field as an object swaps its files and the modules its files import
+  for others, or for nothing (`false`: `ngm:empty`, an ES module with an
+  empty default; `require()` gets `{}`); mediabunny blanks out its Node
+  file that way. The project's tsconfig.json (or jsconfig.json) `paths`
+  are followed, `extends` too; where none of an alias's places exists,
+  the name is looked up as usual, as TypeScript does (a `"*"` pattern
+  relies on it); `baseUrl` alone only when no package has the name. The
+  entry, when not given, is the one package.json's scripts give
+  `remotion`, else remotion.config's `setEntryPoint`, else the usual.
 - **Module paths are cleaned** (`npm::clean`) so a file imported two ways
   is one module.
 - **Remotion's chrome-headless-shell has no `--screenshot`.** To look at
