@@ -64,6 +64,7 @@ crates/ngm/src/
     mod.rs           lowering the serialized React tree to boxes; <video>,
                      media cues
     sheet.rs select.rs  style sheets, selectors, the cascade
+    generated.rs     ::before and ::after as elements, content, quotes
     style.rs         computed style; UA defaults; font-family mapping;
                      shorthands and other names to the longhands read
     support.rs       every CSS property Chromium knows: read, inert, or
@@ -165,6 +166,7 @@ until explained:
 | Breaks | bench/remotion | 0 | 2.98 |
 | Grids | bench/remotion | 0 | 0.24 |
 | Perspective | bench/remotion | 0 | 0.78 |
+| Generated | bench/remotion | 0 | 0.33 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -392,6 +394,21 @@ are noise: look at `uptime` first.
   perspective (z / w grows toward the viewer); planes in one plane go
   in paint order. Planes that cut through each other where they
   overlap would need splitting (Chromium splits them): an error.
+- **`::before` and `::after` are elements made before layout**
+  (`generated.rs`): each element's are cascaded (rules whose selector
+  ends in the pseudo-element, `Complex::matches_pseudo`) and, when they
+  give `content`, made into elements of their own (tag `::before`,
+  declarations already cascaded, `Element::pseudo`), which `kids` puts
+  first and last among the element's children; whether one is a box
+  shows only in its computed style (`content: none`, `display: none`),
+  and only then is it checked. Quotation marks are counted beforehand,
+  in document order (`<q>`'s from the browser's sheet); through `var()`
+  they can't be, and stop the render. Chromium makes none on pictures,
+  `<br>`, form controls or `<svg>`. Nothing may follow a pseudo-element in
+  a selector (Chromium drops `div::before:hover` and the rule with it),
+  except pseudo-classes after `::selection` and the `-webkit-` ones;
+  inside `:is()` one is dropped. Sheets keep white space inside strings
+  (`"\2605  "`: one space ends the escape, the next is text).
 - **A box's own opacity is its group's**: text takes only the opacity of
   the inline elements it is in (`Piece::alpha`). Text straight in a faded
   box was faded twice.
@@ -405,6 +422,10 @@ are noise: look at `uptime` first.
 ## Not done yet
 
 - `<canvas>` 2D (including `measureText`, which some layout code uses).
+- Counters (`counter()` in `content`), pictures in `content`,
+  `::first-line`, `::first-letter`, quotation marks for a `lang` other
+  than English: all stop the render. `::marker` is read only for list
+  markers, which stop it too.
 - `subgrid` and `masonry` (Taffy has neither); they stop the render.
 - A line broken at a soft hyphen (Chromium adds the hyphen and makes room
   for it), `hyphens: auto`; `min-content` and the other keywords in

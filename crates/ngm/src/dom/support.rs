@@ -231,7 +231,8 @@ pub fn check(name: &str, value: &str, cx: &Context) -> Result<(), String> {
         let hint = if hint.is_empty() { String::new() } else { format!(" ({hint})") };
         Err(format!("ngm can't do `{}: {value}` yet{hint}", kebab(name)))
     };
-    if lower.contains("attr(") {
+    // In `content`, attr() is read where the text is made (`generated`).
+    if lower.contains("attr(") && name != "content" {
         return cant("attr() isn't substituted");
     }
     let words: Vec<&str> = lower.split_whitespace().collect();
@@ -287,8 +288,8 @@ pub fn check(name: &str, value: &str, cx: &Context) -> Result<(), String> {
             let inline = ty.contains(&"inline-size");
             if (both && !(cx.fixed.0 && cx.fixed.1)) || (inline && !cx.fixed.0) { cant("give the box a width and height") } else { Ok(()) }
         }
-        // On an element (not ::before or ::after), content replaces what
-        // it holds only with a picture.
+        // On an element, content replaces what it holds only with a
+        // picture (what ::before and ::after hold is made in `generated`).
         "content" => {
             if lower.contains("url(") || lower.contains("image") || lower.contains("gradient(") {
                 cant("")

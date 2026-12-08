@@ -4,6 +4,7 @@ import { Clipping } from "./Clipping";
 import { Transforms } from "./Transforms";
 import { Borders } from "./Borders";
 import { Breaks } from "./Breaks";
+import { Generated } from "./Generated";
 import { Grids } from "./Grids";
 import { Perspective } from "./Perspective";
 import { Decorations } from "./Decorations";
@@ -26,6 +27,7 @@ export const Root = () => (
     <Composition id="Breaks" component={Breaks} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Grids" component={Grids} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Perspective" component={Perspective} durationInFrames={30} fps={30} width={1920} height={1080} />
+    <Composition id="Generated" component={Generated} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Decorations" component={Decorations} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Typography" component={Typography} durationInFrames={90} fps={30} width={1920} height={1080} />
   </>

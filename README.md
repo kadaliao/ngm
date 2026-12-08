@@ -179,7 +179,11 @@ ngm; version 3 needs Node. Sheets are cascaded as in Chromium: selectors
 (`:is`, `:where`, `:not`, `:has`, `:nth-child`, attributes, combinators),
 specificity, `@layer`, `!important`, nesting, `@media` (against the
 video's size), `@supports`, `@import`, `@property`; `<style>` elements
-count too.
+count too. `::before` and `::after` make boxes as in Chromium (`content`
+with strings, `attr()` and quotation marks, `<q>`'s too, laid out like any
+element: inline, as blocks, flex or grid items, positioned overlays);
+counters and pictures in `content`, `::first-line` and `::first-letter`
+stop the render with an error, for now.
 
 Fonts load the way a browser loads them: `@font-face` in a sheet (files
 next to it, in `public/`, or on the network), `FontFace` and
@@ -228,7 +232,8 @@ placed by name and `order` (about 0.2/255);
 [`Perspective.tsx`](bench/remotion/src/Perspective.tsx) for boxes turned
 in perspective and in `preserve-3d` (about 0.8/255);
 [`Clipping.tsx`](bench/remotion/src/Clipping.tsx) for `clip-path` (about
-0.3/255). A background or mask image ngm can't draw, such as
+0.3/255); [`Generated.tsx`](bench/remotion/src/Generated.tsx) for
+`::before` and `::after` (about 0.3/255). A background or mask image ngm can't draw, such as
 `image-set()` or `cross-fade()`, stops the render with an error saying so;
 so does a `clip-path: url(#…)` (an SVG `<clipPath>`).
 

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::css::{self, Units};
-use super::select::{self, Complex, Key, Tree};
+use super::select::{self, Complex, Key, PseudoElement, Tree};
 
 /// One declaration, with the property named as React's style objects name
 /// it (`backgroundColor`, `--custom`).
@@ -20,6 +20,8 @@ pub struct Decl {
 /// A selector of a rule, with the rule's declarations.
 struct Rule {
     selector: Complex,
+    /// The pseudo-element it styles, if any.
+    pseudo: Option<PseudoElement>,
     specificity: u32,
     /// Index into the sheet's layer names; None outside any layer.
     layer: Option<u32>,
@@ -54,6 +56,9 @@ pub struct Sheet {
     /// The names @keyframes rules give: an animation of any other name
     /// does nothing.
     pub keyframes: Vec<String>,
+    /// Which pseudo-elements its rules style (for `::before` and
+    /// `::after`, only those giving `content`: without it there is no box).
+    pseudo: [bool; 4],
 }
 
 /// Where `@import`ed sheets come from: their text, by the name written.
@@ -245,7 +250,34 @@ fn declaration(s: &str) -> Option<Decl> {
         }
     }
     let custom = name.starts_with("--");
-    Some(Decl { name: property_name(name), value: if custom { value.to_string() } else { value.split_whitespace().collect::<Vec<_>>().join(" ") }, important })
+    Some(Decl { name: property_name(name), value: if custom { value.to_string() } else { collapse(value) }, important })
+}
+
+/// Runs of white space as one space, except inside strings.
+fn collapse(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut space = false;
+    for c in v.chars() {
+        if quote.is_none() && c.is_whitespace() {
+            space = true;
+            continue;
+        }
+        if space {
+            out.push(' ');
+            space = false;
+        }
+        out.push(c);
+        match quote {
+            _ if escaped => escaped = false,
+            _ if c == '\\' => escaped = true,
+            Some(q) if c == q => quote = None,
+            None if c == '"' || c == '\'' => quote = Some(c),
+            _ => {}
+        }
+    }
+    out
 }
 
 struct Reader<'s, 'i> {
@@ -279,7 +311,13 @@ impl Reader<'_, '_> {
         self.order += 1;
         for selector in list {
             let specificity = selector.specificity();
-            self.sheet.rules.push(Rule { selector, specificity, layer, order, decls: decls.clone() });
+            let pseudo = selector.pseudo_element();
+            if let Some(pe) = pseudo
+                && (!matches!(pe, PseudoElement::Before | PseudoElement::After) || decls.iter().any(|d| d.name == "content"))
+            {
+                self.sheet.pseudo[pe as usize] = true;
+            }
+            self.sheet.rules.push(Rule { selector, pseudo, specificity, layer, order, decls: decls.clone() });
         }
     }
 
@@ -819,9 +857,24 @@ impl Styles {
         Styles::new(sheets)
     }
 
+    /// Whether any rule styles `pe` (for `::before` and `::after`, gives
+    /// it `content`).
+    pub fn styles_pseudo(&self, pe: PseudoElement) -> bool {
+        self.sheets.iter().any(|s| s.pseudo[pe as usize])
+    }
+
     /// The declarations that apply to `node`, weakest first; `inline` (the
     /// style attribute) goes between the normal and the important ones.
     pub fn cascade(&self, tree: &Tree, node: usize, inline: Vec<(String, String)>) -> Vec<(String, String)> {
+        self.cascade_of(tree, node, None, inline)
+    }
+
+    /// The declarations that apply to pseudo-element `pe` of `node`.
+    pub fn cascade_pseudo(&self, tree: &Tree, node: usize, pe: PseudoElement) -> Vec<(String, String)> {
+        self.cascade_of(tree, node, Some(pe), Vec::new())
+    }
+
+    fn cascade_of(&self, tree: &Tree, node: usize, pe: Option<PseudoElement>, inline: Vec<(String, String)>) -> Vec<(String, String)> {
         if self.sheets.is_empty() {
             return inline;
         }
@@ -832,7 +885,11 @@ impl Styles {
             let mut consider = |list: Option<&Vec<u32>>| {
                 for &ri in list.into_iter().flatten() {
                     let r = &sheet.rules[ri as usize];
-                    if r.selector.matches(tree, node) {
+                    let hit = match pe {
+                        None => r.pseudo.is_none() && r.selector.matches(tree, node),
+                        Some(pe) => r.pseudo == Some(pe) && r.selector.matches_pseudo(tree, node, pe),
+                    };
+                    if hit {
                         let rank = r.layer.map(|l| self.ranks[si][l as usize]);
                         matched.push(((r.specificity, 0, ((si as u64) << 32) | r.order as u64), &r.decls, rank));
                     }

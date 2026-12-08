@@ -1089,6 +1089,8 @@ pub struct Computed {
     /// hyphens isn't `none`: a soft hyphen is a place to break, shown as
     /// a hyphen when the line breaks there.
     pub hyphens: bool,
+    /// `quotes`, inherited (None: `auto`).
+    pub quotes: Option<Rc<str>>,
     pub text_align: Rc<str>,
     pub text_transform: Rc<str>,
     pub white_space: WhiteSpace,
@@ -1182,6 +1184,7 @@ impl Computed {
             indent: None,
             wrap_style: WrapStyle::Auto,
             hyphens: true,
+            quotes: None,
             text_align: "start".into(),
             text_transform: "none".into(),
             white_space: WhiteSpace::Normal,
@@ -1287,6 +1290,7 @@ impl Computed {
                     "textIndent" => p.indent = None,
                     "textWrapStyle" => p.wrap_style = WrapStyle::Auto,
                     "hyphens" => p.hyphens = true,
+                    "quotes" => p.quotes = None,
                     "textAlign" => p.text_align = initial.text_align.clone(),
                     "textTransform" => p.text_transform = initial.text_transform.clone(),
                     "whiteSpace" => p.white_space = WhiteSpace::Normal,
@@ -1412,6 +1416,7 @@ impl Computed {
             Some(_) => WrapStyle::Auto,
         };
         let hyphens = get("hyphens").map_or(parent.hyphens, |v| v != "none");
+        let quotes = get("quotes").map_or(parent.quotes.clone(), |v| Some(v.into()));
         let font_weight = match get("fontWeight") {
             None => parent.font_weight,
             Some("normal") => 400.0,
@@ -1518,6 +1523,7 @@ impl Computed {
             indent,
             wrap_style,
             hyphens,
+            quotes,
             text_align: get("textAlign").map_or_else(|| parent.text_align.clone(), Rc::from),
             text_transform: get("textTransform").map_or_else(|| parent.text_transform.clone(), Rc::from),
             white_space,

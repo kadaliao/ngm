@@ -98,7 +98,7 @@ impl<'d> Tree<'d> {
         self.index.get(&(el as *const Element)).copied()
     }
 
-    fn attr(&self, node: usize, name: &str) -> Option<String> {
+    pub fn attr(&self, node: usize, name: &str) -> Option<String> {
         let el = self.nodes[node].el?;
         let key = match name {
             "class" => {
@@ -142,8 +142,21 @@ enum AttrOp {
     Contains,
 }
 
+/// The pseudo-elements a frame can show: generated boxes (`::before`,
+/// `::after`) and the first line or letter of a block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PseudoElement {
+    Before,
+    After,
+    FirstLine,
+    FirstLetter,
+}
+
 #[derive(Clone, Debug)]
 enum Simple {
+    /// A pseudo-element (None: one a frame never shows: `::selection`,
+    /// `::placeholder`…). It ends a selector.
+    Element(Option<PseudoElement>),
     Type(String),
     Universal,
     Id(String),
@@ -192,10 +205,32 @@ impl Complex {
         self.match_at(tree, self.compounds.len() - 1, node, None)
     }
 
+    /// The pseudo-element it selects, if it is one a frame can show.
+    pub fn pseudo_element(&self) -> Option<PseudoElement> {
+        self.compounds.last()?.iter().find_map(|s| match s {
+            Simple::Element(pe) => *pe,
+            _ => None,
+        })
+    }
+
+    fn has_pseudo_element(&self) -> bool {
+        self.compounds.iter().flatten().any(|s| matches!(s, Simple::Element(_)))
+    }
+
+    /// Whether it selects pseudo-element `pe` of `node`.
+    pub fn matches_pseudo(&self, tree: &Tree, node: usize, pe: PseudoElement) -> bool {
+        let last = self.compounds.len() - 1;
+        self.pseudo_element() == Some(pe)
+            && self.compounds[last].iter().all(|s| matches!(s, Simple::Element(_)) || s.matches(tree, node, None))
+            && self.match_before(tree, last, node, None)
+    }
+
     fn match_at(&self, tree: &Tree, at: usize, node: usize, scope: Option<usize>) -> bool {
-        if !self.compounds[at].iter().all(|s| s.matches(tree, node, scope)) {
-            return false;
-        }
+        self.compounds[at].iter().all(|s| s.matches(tree, node, scope)) && self.match_before(tree, at, node, scope)
+    }
+
+    /// Whether what comes before compound `at` matches, from `node`.
+    fn match_before(&self, tree: &Tree, at: usize, node: usize, scope: Option<usize>) -> bool {
         if at == 0 {
             return true;
         }
@@ -263,7 +298,7 @@ impl Simple {
         match self {
             Simple::Id(_) => ID,
             Simple::Class(_) | Simple::Attr { .. } | Simple::Root | Simple::Empty => CLASS,
-            Simple::Type(_) => TYPE,
+            Simple::Type(_) | Simple::Element(_) => TYPE,
             Simple::Universal | Simple::Scope => 0,
             Simple::Is(list, weighed) => if *weighed { max_specificity(list) } else { 0 },
             Simple::Not(list) | Simple::Has(list) => max_specificity(list),
@@ -276,6 +311,8 @@ impl Simple {
         let n = &tree.nodes[node];
         match self {
             Simple::Type(t) => n.tag == *t,
+            // Not the element itself (see `Complex::matches_pseudo`).
+            Simple::Element(_) => false,
             Simple::Universal | Simple::Always(_) => true,
             Simple::Id(id) => n.id == Some(id.as_str()),
             Simple::Class(c) => n.classes.iter().any(|x| x == c),
@@ -457,10 +494,13 @@ impl Parser<'_> {
             if compound.is_empty() {
                 return None;
             }
+            let ends = compound.iter().any(|s| matches!(s, Simple::Element(_)));
             compounds.push(compound);
             let spaced = self.ws();
             match self.peek() {
                 None | Some(',') | Some(')') => break,
+                // A pseudo-element ends the selector.
+                _ if ends => return None,
                 _ => {}
             }
             match self.combinator() {
@@ -507,7 +547,17 @@ impl Parser<'_> {
 
     fn compound(&mut self) -> Option<Vec<Simple>> {
         let mut out = Vec::new();
+        // After a pseudo-element, whether pseudo-classes may follow it.
+        let mut after: Option<bool> = None;
         loop {
+            if let Some(classes) = after {
+                match self.peek() {
+                    Some(':') if classes && self.peek_at(1) != Some(':') => {}
+                    None | Some(',' | ')') => return Some(out),
+                    Some(c) if c.is_whitespace() => return Some(out),
+                    _ => return None,
+                }
+            }
             match self.peek() {
                 Some('*') => {
                     self.at += 1;
@@ -527,7 +577,11 @@ impl Parser<'_> {
                 }
                 Some(':') => {
                     self.at += 1;
-                    out.push(self.pseudo()?);
+                    let (simple, classes) = self.pseudo()?;
+                    if matches!(simple, Simple::Element(_)) {
+                        after = Some(classes || after == Some(true));
+                    }
+                    out.push(simple);
                 }
                 Some('|') => return None,
                 Some(c) if c.is_alphabetic() || c == '_' || c == '\\' || c == '-' || !c.is_ascii() => {
@@ -622,7 +676,10 @@ impl Parser<'_> {
         }
     }
 
-    fn pseudo(&mut self) -> Option<Simple> {
+    /// A pseudo-class or pseudo-element, after its first `:`; and, for a
+    /// pseudo-element, whether pseudo-classes may follow it (Chromium
+    /// takes them only after `::selection` and the `-webkit-` ones).
+    fn pseudo(&mut self) -> Option<(Simple, bool)> {
         let element = self.eat(':');
         let name = self.ident()?.to_ascii_lowercase();
         let functional = self.eat('(');
@@ -638,34 +695,57 @@ impl Parser<'_> {
                 "column", "picker", "picker-icon", "checkmark",
             ];
             // Chromium accepts any -webkit- pseudo-element and no other prefix.
-            return (KNOWN.contains(&name.as_str()) || name.starts_with("-webkit-")).then_some(Simple::Never(TYPE));
+            if !KNOWN.contains(&name.as_str()) && !name.starts_with("-webkit-") {
+                return None;
+            }
+            let pe = match name.as_str() {
+                "before" => Some(PseudoElement::Before),
+                "after" => Some(PseudoElement::After),
+                "first-line" => Some(PseudoElement::FirstLine),
+                "first-letter" => Some(PseudoElement::FirstLetter),
+                _ => None,
+            };
+            return Some((Simple::Element(pe), name == "selection" || name.starts_with("-webkit-")));
         }
+        let simple = self.pseudo_class(&name, functional)?;
+        Some((simple, false))
+    }
+
+    fn pseudo_class(&mut self, name: &str, functional: bool) -> Option<Simple> {
         if functional {
-            return Some(match name.as_str() {
+            return Some(match name {
+                // Pseudo-elements aren't taken inside: forgiving lists drop
+                // them, the others fail.
                 "is" | "matches" | "-webkit-any" | "any" => {
                     let list = self.list(true, false)?;
                     self.eat(')').then_some(())?;
-                    Simple::Is(list, true)
+                    Simple::Is(list.into_iter().filter(|c| !c.has_pseudo_element()).collect(), true)
                 }
                 "where" => {
                     let list = self.list(true, false)?;
                     self.eat(')').then_some(())?;
-                    Simple::Is(list, false)
+                    Simple::Is(list.into_iter().filter(|c| !c.has_pseudo_element()).collect(), false)
                 }
                 "not" => {
                     let list = self.list(false, false)?;
                     self.eat(')').then_some(())?;
+                    list.iter().all(|c| !c.has_pseudo_element()).then_some(())?;
                     Simple::Not(list)
                 }
                 "has" => {
                     let list = self.list(false, true)?;
                     self.eat(')').then_some(())?;
+                    list.iter().all(|c| !c.has_pseudo_element()).then_some(())?;
                     Simple::Has(list)
                 }
                 "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
                     let raw = self.raw_argument()?;
                     let (formula, of) = match raw.find(" of ") {
-                        Some(i) if name.ends_with("child") => (raw[..i].to_string(), Some(parse_list(&raw[i + 4..])?)),
+                        Some(i) if name.ends_with("child") => {
+                            let of = parse_list(&raw[i + 4..])?;
+                            of.iter().all(|c| !c.has_pseudo_element()).then_some(())?;
+                            (raw[..i].to_string(), Some(of))
+                        }
                         _ => (raw, None),
                     };
                     let (a, b) = an_b(&formula)?;
@@ -682,7 +762,7 @@ impl Parser<'_> {
                 _ => return None,
             });
         }
-        Some(match name.as_str() {
+        Some(match name {
             "first-child" => Simple::Nth { a: 0, b: 1, last: false, of_type: false, of: None },
             "last-child" => Simple::Nth { a: 0, b: 1, last: true, of_type: false, of: None },
             "only-child" => Simple::Is(
@@ -720,7 +800,10 @@ impl Parser<'_> {
             | "in-range" | "out-of-range" | "playing" | "paused" | "seeking" | "buffering" | "stalled" | "muted"
             | "volume-locked" | "target-within" | "picture-in-picture" | "first" | "left" | "right" | "blank"
             | "local-link" | "current" | "past" | "future" | "has-slotted" | "xr-overlay" | "-webkit-any-link"
-            | "-webkit-full-screen" | "host" => Simple::Never(CLASS),
+            | "-webkit-full-screen" | "host"
+            // After ::selection and the scroll bar's pseudo-elements.
+            | "window-inactive" | "horizontal" | "vertical" | "decrement" | "increment" | "start" | "end"
+            | "double-button" | "single-button" | "no-button" | "corner-present" => Simple::Never(CLASS),
             _ => return None,
         })
     }
@@ -810,5 +893,30 @@ mod tests {
         assert_eq!(s(":where(#x) .a"), CLASS);
         assert_eq!(s(":is(#x, .a) p"), ID + TYPE);
         assert_eq!(s("li:only-child"), CLASS + TYPE);
+    }
+
+    #[test]
+    fn pseudo_elements() {
+        let dom = tree(r##"[{"t":"div","a":{"className":"a"},"c":[{"t":"span"}]}]"##);
+        let t = Tree::new(&dom);
+        let one = |sel: &str| parse_list(sel).map(|l| l[0].clone());
+        // nodes: 0 html, 1 body, 2 div, 3 span
+        let before = one(".a::before").unwrap();
+        assert!(!before.matches(&t, 2));
+        assert!(before.matches_pseudo(&t, 2, PseudoElement::Before));
+        assert!(!before.matches_pseudo(&t, 2, PseudoElement::After));
+        assert!(one("div > span:after").unwrap().matches_pseudo(&t, 3, PseudoElement::After));
+        assert!(one("::BEFORE").unwrap().matches_pseudo(&t, 3, PseudoElement::Before));
+        assert_eq!(before.specificity(), CLASS + TYPE);
+        // Nothing may follow a pseudo-element (Chromium drops the rule)...
+        for bad in ["div::before:hover", "div::before.x", "div::before span", "div::before > span", "div::before::after", "a, div::before span", ":not(::before)", "::placeholder:hover"] {
+            assert!(parse_list(bad).is_none(), "{bad}");
+        }
+        // ...except pseudo-classes after these.
+        assert!(parse_list("div::-webkit-scrollbar:hover").is_some());
+        assert!(parse_list("div::selection:window-inactive").is_some());
+        // Inside :is(), it is dropped, and matches nothing.
+        let is = one(":is(::before)").unwrap();
+        assert!(!is.matches(&t, 2) && !is.matches_pseudo(&t, 2, PseudoElement::Before));
     }
 }

@@ -10,6 +10,7 @@
 //! work as in a page.
 
 pub mod css;
+mod generated;
 mod paint;
 pub mod select;
 pub mod sheet;
@@ -17,6 +18,7 @@ mod style;
 mod support;
 mod svg;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -50,6 +52,10 @@ pub struct Element {
     pub a: Map<String, Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub c: Vec<DomNode>,
+    /// For a `::before` or `::after`, made by `generated`: its style and
+    /// where it comes from.
+    #[serde(skip)]
+    pub pseudo: Option<Box<generated::Pseudo>>,
 }
 
 /// What ngm can't draw of an element as Chromium does, by what it is:
@@ -60,7 +66,6 @@ fn unsupported_element(el: &Element, style: &Computed, own: &[(String, String)])
         "input" | "textarea" | "select" | "progress" | "meter" => "ngm can't draw form controls yet; draw it with elements of your own",
         "details" => "ngm can't draw <details> yet (closed, it hides all but its <summary>)",
         "dialog" => "ngm can't draw an open <dialog> yet",
-        "q" => "ngm can't draw <q>'s quotation marks yet; write them in the text",
         "center" => "ngm can't do <center> yet; use text-align: center",
         "marquee" => "ngm can't draw <marquee>",
         "math" => "ngm can't lay out MathML yet",
@@ -101,6 +106,9 @@ fn fixed_size(style: &Computed, parent: &Computed) -> (bool, bool) {
 
 /// An element as an error names it: `<div id="x" class="a b">`.
 fn describe(el: &Element) -> String {
+    if let Some(p) = &el.pseudo {
+        return format!("{}{}", p.of, el.t);
+    }
     let mut s = format!("<{}", el.t);
     for (key, name) in [("id", "id"), ("className", "class"), ("class", "class")] {
         if let Some(v) = el.attr(key).filter(|v| !v.is_empty()) {
@@ -253,7 +261,7 @@ fn fluid(s: &Computed) -> bool {
 /// A child once `display: contents` is seen through: text with the style
 /// of the element around it, or an element with its own.
 enum Child<'d> {
-    Text(&'d str, Rc<Computed>),
+    Text(Cow<'d, str>, Rc<Computed>),
     Element(&'d Element, Rc<Computed>),
 }
 
@@ -302,6 +310,8 @@ fn valign(s: &Computed, viewport: (f32, f32)) -> display::VAlign {
 
 struct Builder<'d, 'a> {
     items: Vec<Item<'d>>,
+    /// The elements' `::before` and `::after`.
+    generated: &'d generated::Generated,
     taffy: TaffyTree<Measure>,
     assets: &'a Assets,
     viewport: (f32, f32),
@@ -330,6 +340,15 @@ impl<'d> Builder<'d, '_> {
     /// `el`'s computed style; an error for what ngm can't draw of it.
     fn style(&self, el: &Element, parent: &Computed) -> Result<Computed, String> {
         let mut own = Vec::new();
+        if let Some(p) = &el.pseudo {
+            own.extend(p.decls.iter().cloned());
+            let style = Computed::of(parent, &el.t, &own, self.viewport);
+            // With no content, no box: nothing to check.
+            if matches!(style.get("content").map(str::trim), None | Some("none" | "normal")) {
+                return Ok(Computed { display: Show::None, ..style });
+            }
+            return self.checked(el, style, &own, parent);
+        }
         // What the browser's sheet does by attribute, as the lowest-ranked
         // declarations.
         let hidden = el.attr("hidden").is_some_and(|v| v != "until-found")
@@ -358,8 +377,19 @@ impl<'d> Builder<'d, '_> {
         // A link is one with somewhere to go.
         let tag = if el.t == "a" && el.attr("href").is_none() { "span" } else { el.t.as_str() };
         let style = Computed::of(parent, tag, &own, self.viewport);
+        self.checked(el, style, &own, parent)
+    }
+
+    /// `style`, if ngm can draw it (or it isn't shown); an error naming
+    /// what it can't draw otherwise.
+    fn checked(&self, el: &Element, style: Computed, own: &[(String, String)], parent: &Computed) -> Result<Computed, String> {
         // What isn't shown can't be drawn wrong.
         if style.display != Show::None {
+            if let Some(which) = self.generated.firsts.get(&(el as *const Element))
+                && matches!(style.display, Show::Block | Show::InlineBlock)
+            {
+                return Err(format!("ngm can't draw `{which}` yet, on {}", describe(el)));
+            }
             unsupported_element(el, &style, &own).map_err(|e| format!("{e}, on {}", describe(el)))?;
             let mut decls: Vec<_> = style.decls.iter().collect();
             decls.sort();
@@ -372,15 +402,55 @@ impl<'d> Builder<'d, '_> {
         Ok(style)
     }
 
+    /// What `el` holds, in order: its `::before`, its children and its
+    /// `::after`; for a `::before` or `::after`, the text its `content`
+    /// gives.
+    fn kids(&self, el: &'d Element, style: &Rc<Computed>, out: &mut Vec<Child<'d>>) -> Result<(), String> {
+        if let Some(p) = &el.pseudo {
+            let text = generated::text(style.get("content").unwrap_or("normal"), style.quotes.as_deref(), p, &self.tree).map_err(|e| format!("{e}, on {}", describe(el)))?;
+            if let Some(t) = text.filter(|t| !t.is_empty()) {
+                out.push(Child::Text(Cow::Owned(t), style.clone()));
+            }
+            return Ok(());
+        }
+        self.with_generated(&el.c, self.generated.boxes.get(&(el as *const Element)), style, out)
+    }
+
+    /// `nodes`, after the `::before` of `pair` and before its `::after`.
+    fn with_generated(&self, nodes: &'d [DomNode], pair: Option<&'d [Option<Element>; 2]>, style: &Rc<Computed>, out: &mut Vec<Child<'d>>) -> Result<(), String> {
+        let [before, after] = match pair {
+            Some([b, a]) => [b.as_ref(), a.as_ref()],
+            None => [None, None],
+        };
+        if let Some(b) = before {
+            self.pseudo_child(b, style, out)?;
+        }
+        self.children(nodes, style, out)?;
+        if let Some(a) = after {
+            self.pseudo_child(a, style, out)?;
+        }
+        Ok(())
+    }
+
+    fn pseudo_child(&self, el: &'d Element, parent: &Rc<Computed>, out: &mut Vec<Child<'d>>) -> Result<(), String> {
+        let s = Rc::new(self.style(el, parent)?);
+        match s.display {
+            Show::None => {}
+            Show::Contents => self.kids(el, &s, out)?,
+            _ => out.push(Child::Element(el, s)),
+        }
+        Ok(())
+    }
+
     fn children(&self, nodes: &'d [DomNode], parent: &Rc<Computed>, out: &mut Vec<Child<'d>>) -> Result<(), String> {
         for n in nodes {
             match n {
-                DomNode::Text(t) => out.push(Child::Text(t, parent.clone())),
+                DomNode::Text(t) => out.push(Child::Text(Cow::Borrowed(t), parent.clone())),
                 DomNode::Element(el) => {
                     let s = Rc::new(self.style(el, parent)?);
                     match s.display {
                         Show::None => {}
-                        Show::Contents => self.children(&el.c, &s, out)?,
+                        Show::Contents => self.kids(el, &s, out)?,
                         _ => out.push(Child::Element(el, s)),
                     }
                 }
@@ -441,11 +511,11 @@ impl<'d> Builder<'d, '_> {
         };
         let alpha = alpha * style.opacity;
         let mut kids = Vec::new();
-        self.children(&el.c, style, &mut kids)?;
+        self.kids(el, style, &mut kids)?;
         for k in kids {
             let ok = match k {
                 Child::Text(t, s) => {
-                    let mut p = Piece::new(t.to_string(), s, &decos);
+                    let mut p = Piece::new(t.into_owned(), s, &decos);
                     p.valign = raised;
                     p.alpha = alpha;
                     pieces.push(p);
@@ -603,14 +673,14 @@ impl<'d> Builder<'d, '_> {
                 self.cbs.push((Some(i), fixed_cb));
             }
             let mut kids = Vec::new();
-            self.children(&el.c, &style, &mut kids)?;
+            self.kids(el, &style, &mut kids)?;
             let flow = matches!(style.display, Show::Block | Show::Inline | Show::InlineBlock);
             let mut pieces: Vec<Piece> = Vec::new();
             // Boxes out of the flow don't end a line of text around them.
             let mut out_of_flow = Vec::new();
             for k in kids {
                 match k {
-                    Child::Text(t, s) => pieces.push(Piece::new(t.to_string(), s, &Rc::default())),
+                    Child::Text(t, s) => pieces.push(Piece::new(t.into_owned(), s, &Rc::default())),
                     Child::Element(e, s) => {
                         if flow && self.inline(e, &s, &style, display::VAlign::Baseline, 1.0, i, &mut pieces, &Rc::default())? {
                             continue;
@@ -907,8 +977,10 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
     collect_style_elements(dom, &mut |css| inline_sheets.push(assets.sheet(css, env)));
     let styles = if inline_sheets.is_empty() { styles.clone() } else { styles.with(inline_sheets) };
     let tree = Tree::new(dom);
+    let generated = generated::generate(dom, &tree, &styles, describe)?;
     let mut b = Builder {
         items: Vec::new(),
+        generated: &generated,
         taffy: TaffyTree::new(),
         assets,
         viewport: (width, height),
@@ -936,7 +1008,7 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
     let html = page(&b, select::HTML, "html", &root_style)?;
     let body = Rc::new(page(&b, select::BODY, "body", &html)?);
     let mut kids = Vec::new();
-    b.children(dom, &body, &mut kids)?;
+    b.with_generated(dom, Some(&generated.body), &body, &mut kids)?;
     let mut top = Vec::new();
     for k in kids {
         if let Child::Element(e, s) = k {
@@ -1351,6 +1423,42 @@ mod tests {
             {"t":"div","s":{"position":"absolute","inset":0,"background":"red","transform":"rotateY(30deg)"}},
             {"t":"div","s":{"position":"absolute","inset":0,"background":"blue","transform":"rotateY(-30deg)"}}]}]"##).unwrap_err();
         assert!(e.contains("cut through each other"), "{e}");
+    }
+
+    #[test]
+    fn generated_content() {
+        let all = |json: &str| {
+            let mut text = Text::default();
+            let assets = Assets::new(PathBuf::from("/nonexistent"));
+            lower(&dom(json), &mut text, &assets, &Styles::default(), 400.0, 200.0).map(|nodes| {
+                fn walk(nodes: &[Node], out: &mut Vec<String>) {
+                    for n in nodes {
+                        match n {
+                            Node::Group(g) => walk(&g.children, out),
+                            Node::Text(t) => out.push(t.runs().iter().map(|r| r.text.as_str()).collect()),
+                            _ => {}
+                        }
+                    }
+                }
+                let mut out = Vec::new();
+                walk(&nodes, &mut out);
+                out.join("|")
+            })
+        };
+        let sheet = |css: &str, body: &str| format!(r##"[{{"t":"style","c":["{css}"]}},{body}]"##);
+        let el = r##"{"t":"div","a":{"className":"a","data-n":"7"},"c":["mid"]}"##;
+        assert_eq!(all(&sheet(".a::before{content:'<' attr(data-n)} .a::after{content:'>'}", el)).unwrap(), "<7mid>");
+        assert_eq!(all(&sheet(".a::before{content:'x'} .a::before{content:none} .a::after{content:'y';display:none}", el)).unwrap(), "mid");
+        // A <q> is quoted, nested ones with single marks.
+        assert_eq!(all(r##"[{"t":"q","c":["a ",{"t":"q","c":["b"]}," c"]}]"##).unwrap(), "\u{201c}a \u{2018}b\u{2019} c\u{201d}");
+        // A block ::before is a box of its own, before the text.
+        assert_eq!(all(&sheet(".a::before{content:'top';display:block}", el)).unwrap(), "top|mid");
+        // What ngm can't draw stops.
+        assert!(all(&sheet(".a::before{content:counter(x)}", el)).unwrap_err().contains("counters"));
+        assert!(all(&sheet(".a::first-letter{color:red}", el)).unwrap_err().contains("::first-letter"));
+        assert!(all(&sheet(".a::before{content:'';float:left}", el)).unwrap_err().contains("float"));
+        // ...but not what isn't a box.
+        assert!(all(&sheet(".a::before{content:none;float:left}", el)).is_ok());
     }
 
     #[test]
