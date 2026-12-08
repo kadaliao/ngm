@@ -175,6 +175,7 @@ until explained:
 | Pictures | bench/remotion | 0 | 0.33 |
 | Vectors | bench/remotion | 30 | 0.48 |
 | Lists | bench/remotion | 0 | 0.40 |
+| Patterns | bench/remotion | 0 | 0.32 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -565,7 +566,15 @@ are noise: look at `uptime` first.
   data: URLs draws nothing. Text stops the render (Chromium draws it
   without the page's web fonts), as does a picture with only a viewBox
   and no CSS size (it would fill its containing block). Read once per
-  file (`Assets::svg`, by what the file holds).
+  file (`Assets::svg`, by what the file holds), styled once a frame
+  (`Builder::svg_doc`). As a background or mask picture
+  (`Builder::svg_backgrounds`, `paint::Source`), its size is CSS's
+  default sizing (`tile_size`): `auto` is its width and height, what
+  it lacks from its proportions, and with proportions only it is
+  contained in the area; with nothing, the area's size. It is drawn at
+  that size once and copied (`background_image`), each copy cut to its
+  tile only when the drawing reaches out of it (`covered`): a pattern
+  of dots on the tile's corners shows a quarter of each.
 - **An SVG filter is read as what its primitives make** (`svg.rs`, `Fx`),
   then matched to the effects the renderer has (`effects_of`,
   `under_of`): a blur, a color matrix (rows that don't read alpha, alpha

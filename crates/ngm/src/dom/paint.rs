@@ -8,7 +8,9 @@ use vello::kurbo::{Affine, BezPath, Point, Rect as KRect, Shape};
 
 use super::css::{self, Direction, Image, Length, RadialSize, Rgba, Units};
 use super::style::{Computed, Display as Show};
-use super::{list, svg, Assets, Element, Item, Kind, Mark, Marker, Measure};
+use super::{list, svg, Assets, Element, Item, Kind, Mark, Marker, Measure, SvgDoc};
+use std::collections::HashMap;
+use std::rc::Rc;
 use crate::display::{Clip, Effect, Group, Node, Paint, Style as Look, TextNode};
 use crate::render::fold::compose;
 
@@ -853,7 +855,7 @@ fn grid_lengths(v: &str, u: &Units) -> String {
 
 /// One image of a `background-image` or `mask-image` list (`what`); None
 /// for `none`, an error for what ngm can't draw.
-fn image_of(v: &str, color: Rgba, what: &str) -> Result<Option<Image>, String> {
+pub(super) fn image_of(v: &str, color: Rgba, what: &str) -> Result<Option<Image>, String> {
     if v == "none" {
         return Ok(None);
     }
@@ -894,21 +896,29 @@ fn background_image(
     r: &Radii,
     u: &Units,
     out: &mut Vec<Node>,
-    picture: &mut dyn FnMut(&str) -> Result<(String, (u32, u32)), String>,
+    picture: &mut dyn FnMut(&str) -> Result<Source, String>,
+    text: &mut crate::text::Text,
     size: &str,
     position: &str,
     repeat: &str,
 ) -> Result<(), String> {
-    // A picture has a size of its own; a gradient takes the area's.
-    let natural = match image {
+    // A picture has a size of its own; an SVG file may have one, or only
+    // proportions; a gradient takes the area's.
+    let source = match image {
         Image::Url(src) => Some(picture(src)?),
         _ => None,
     };
-    let ratio = natural.as_ref().map(|(_, (w, h))| (*w as f64, *h as f64));
-    if ratio.is_some_and(|(w, h)| w <= 0.0 || h <= 0.0) {
-        return Ok(());
-    }
-    let (dw, dh) = tile_size(size, ratio, area.width(), area.height(), u);
+    let natural = match &source {
+        Some(Source::Raster(_, (w, h))) => {
+            if *w == 0 || *h == 0 {
+                return Ok(());
+            }
+            (Some(*w as f64), Some(*h as f64), Some(*w as f64 / *h as f64))
+        }
+        Some(Source::Svg(doc)) => doc.natural,
+        None => (None, None, None),
+    };
+    let (dw, dh) = tile_size(size, natural, area.width(), area.height(), u);
     if dw <= 0.0 || dh <= 0.0 {
         return Ok(());
     }
@@ -925,7 +935,7 @@ fn background_image(
     if cover.width() <= 0.0 || cover.height() <= 0.0 {
         return Ok(());
     }
-    if let Some((path, _)) = natural {
+    if let Some(Source::Raster(path, _)) = source {
         // One fill: the renderer repeats the picture itself.
         let copies = (rx || ry).then(|| [cover.x0, cover.y0, cover.width(), cover.height()]);
         let mut g = group(vec![Node::Image { src: path, x: tile.x0, y: tile.y0, width: dw, height: dh, opacity: 1.0, repeat: copies, pixelated: false }]);
@@ -933,7 +943,17 @@ fn background_image(
         out.push(Node::Group(g));
         return Ok(());
     }
-    if tile.contains(Point::new(paint.x0, paint.y0)) && tile.contains(Point::new(paint.x1 - 1e-6, paint.y1 - 1e-6)) {
+    let svg = match &source {
+        // The document drawn as big as a copy, in its viewport, which
+        // clips it: cut to each copy only if it reaches out of it.
+        Some(Source::Svg(doc)) => {
+            let one = svg::lower(&doc.svg, KRect::new(0.0, 0.0, dw, dh), doc.root.color, &doc.root.decls, doc.units, text).map_err(|e| format!("{e} in an SVG picture"))?;
+            let inside = covered(text, &one, Affine::IDENTITY).is_some_and(|b| b.x0 >= -1e-6 && b.y0 >= -1e-6 && b.x1 <= dw + 1e-6 && b.y1 <= dh + 1e-6);
+            Some((one, inside))
+        }
+        _ => None,
+    };
+    if svg.is_none() && tile.contains(Point::new(paint.x0, paint.y0)) && tile.contains(Point::new(paint.x1 - 1e-6, paint.y1 - 1e-6)) {
         // One copy covers it all: the gradient on the shape itself.
         return gradient(image, tile, paint, r, u, out);
     }
@@ -947,10 +967,8 @@ fn background_image(
     let xs = along(tile.x0, dw, cover.x0, cover.x1, rx);
     let ys = along(tile.y0, dh, cover.y0, cover.y1, ry);
     if xs.len() * ys.len() > MAX_TILES {
-        return Err(format!(
-            "background-size {size:?}: {} copies of a gradient to draw; ngm draws up to {MAX_TILES} (make the size larger)",
-            xs.len() * ys.len()
-        ));
+        let what = if svg.is_some() { "an SVG picture" } else { "a gradient" };
+        return Err(format!("background-size {size:?}: {} copies of {what} to draw; ngm draws up to {MAX_TILES} (make the size larger)", xs.len() * ys.len()));
     }
     let mut copies = Vec::new();
     let flat = [(0.0, 0.0); 4];
@@ -958,8 +976,19 @@ fn background_image(
         for &x in &xs {
             let one = KRect::from_origin_size((x, y), (dw, dh));
             let shown = one.intersect(paint);
-            if shown.width() > 0.0 && shown.height() > 0.0 {
-                gradient(image, one, shown, &flat, u, &mut copies)?;
+            if shown.width() <= 0.0 || shown.height() <= 0.0 {
+                continue;
+            }
+            match &svg {
+                Some((nodes, inside)) => {
+                    let mut g = group(nodes.clone());
+                    g.matrix = Some(Affine::translate((x, y)).as_coeffs());
+                    if !inside {
+                        g.clip = Some(clip(KRect::new(0.0, 0.0, dw, dh), &flat, false));
+                    }
+                    copies.push(Node::Group(g));
+                }
+                None => gradient(image, one, shown, &flat, u, &mut copies)?,
             }
         }
     }
@@ -969,32 +998,75 @@ fn background_image(
     Ok(())
 }
 
-/// `background-size`: the size of one copy of an image whose natural size
-/// is `natural` (none for a gradient), in an area `w` by `h`.
-fn tile_size(size: &str, natural: Option<(f64, f64)>, w: f64, h: f64, u: &Units) -> (f64, f64) {
+/// `background-size`: the size of one copy of an image whose natural
+/// width, height and proportions are `natural` (those it has: a gradient
+/// none, an SVG file maybe some), in an area `w` by `h` (CSS's default
+/// sizing: what isn't given or had comes from the proportions, else the
+/// area; with proportions only, as big as fits).
+fn tile_size(size: &str, natural: (Option<f64>, Option<f64>, Option<f64>), w: f64, h: f64, u: &Units) -> (f64, f64) {
     let sizes = css::split(size, ' ');
     let len = |s: &str, basis: f64| css::length(s).filter(|l| *l != Length::Auto).and_then(|l| l.px(u, basis as f32)).map(|v| v as f64);
-    match (sizes.as_slice(), natural) {
-        (["cover"], Some((nw, nh))) => {
-            let k = (w / nw).max(h / nh);
-            (nw * k, nh * k)
+    let (nw, nh, ratio) = natural;
+    let ratio = ratio.filter(|r| *r > 0.0 && r.is_finite());
+    let fit = |cover: bool| match ratio {
+        Some(r) => {
+            let k = if cover { (w / r).max(h) } else { (w / r).min(h) };
+            (k * r, k)
         }
-        (["contain"], Some((nw, nh))) => {
-            let k = (w / nw).min(h / nh);
-            (nw * k, nh * k)
-        }
-        (["cover" | "contain"], None) => (w, h),
-        ([a], _) | ([a, "auto"], _) if *a != "auto" => {
+        None => (w, h),
+    };
+    match sizes.as_slice() {
+        ["cover"] => fit(true),
+        ["contain"] => fit(false),
+        [a] | [a, "auto"] if *a != "auto" => {
             let x = len(a, w).unwrap_or(w);
-            (x, natural.map_or(h, |(nw, nh)| x * nh / nw))
+            (x, ratio.map(|r| x / r).or(nh).unwrap_or(h))
         }
-        (["auto", b], _) => {
+        ["auto", b] => {
             let y = len(b, h).unwrap_or(h);
-            (natural.map_or(w, |(nw, nh)| y * nw / nh), y)
+            (ratio.map(|r| y * r).or(nw).unwrap_or(w), y)
         }
-        ([a, b], _) => (len(a, w).unwrap_or(w), len(b, h).unwrap_or(h)),
-        _ => natural.unwrap_or((w, h)),
+        [a, b] => (len(a, w).unwrap_or(w), len(b, h).unwrap_or(h)),
+        _ => match (nw, nh) {
+            (Some(x), Some(y)) => (x, y),
+            (Some(x), None) => (x, ratio.map(|r| x / r).unwrap_or(h)),
+            (None, Some(y)) => (ratio.map(|r| y * r).unwrap_or(w), y),
+            (None, None) => fit(false),
+        },
     }
+}
+
+/// What `nodes` cover under `t`, if that can be told from their shapes
+/// (None if a group with effects or in perspective might reach further).
+fn covered(text: &mut crate::text::Text, nodes: &[Node], t: Affine) -> Option<KRect> {
+    let mut out = KRect::ZERO;
+    let mut add = |r: KRect| out = if out.area() == 0.0 && out.x0 == 0.0 && out.y0 == 0.0 { r } else { out.union(r) };
+    for node in nodes {
+        let pad = |s: &Look| if s.stroke.is_some() { s.stroke_width / 2.0 * if s.join.is_none() { 2.0 } else { 1.0 } } else { 0.0 };
+        match node {
+            Node::Rect { x, y, width, height, style, .. } => add(t.transform_rect_bbox(KRect::new(*x, *y, x + width, y + height).inflate(pad(style), pad(style)))),
+            Node::Circle { cx, cy, r, style } => add(t.transform_rect_bbox(KRect::new(cx - r, cy - r, cx + r, cy + r).inflate(pad(style), pad(style)))),
+            Node::Path { d, style } => add(t.transform_rect_bbox(BezPath::from_svg(d).ok()?.bounding_box().inflate(pad(style), pad(style)))),
+            Node::Text(n) => add(t.transform_rect_bbox(text.bounds(n))),
+            Node::Image { x, y, width, height, repeat, .. } => {
+                let [x, y, width, height] = repeat.unwrap_or([*x, *y, *width, *height]);
+                add(t.transform_rect_bbox(KRect::new(x, y, x + width, y + height)));
+            }
+            Node::Group(g) => {
+                if !g.effects.is_empty() || g.project.is_some() || g.bitmap.is_some() {
+                    return None;
+                }
+                let inner = t * g.transform();
+                let c = g.clip.as_ref().filter(|c| !c.exclude).map(|c| inner.transform_rect_bbox(KRect::new(c.x, c.y, c.x + c.width, c.y + c.height)));
+                let b = covered(text, &g.children, inner)?;
+                add(match c {
+                    Some(c) => b.intersect(c),
+                    None => b,
+                });
+            }
+        }
+    }
+    Some(out)
 }
 
 /// `background-repeat`: whether copies repeat across and down.
@@ -1565,6 +1637,25 @@ pub struct Lowering<'a, 'd> {
     /// Where each box lowered so far starts in the page, so: its left
     /// edge (for list markers outside it).
     pub lefts: Vec<f64>,
+    /// SVG files used as background and mask pictures, styled, by path.
+    pub svgs: &'a HashMap<String, Rc<SvgDoc>>,
+}
+
+/// A background or mask picture: a file of pixels and its size, or an
+/// SVG document.
+pub enum Source {
+    Raster(String, (u32, u32)),
+    Svg(Rc<SvgDoc>),
+}
+
+/// Where a picture named in a background or mask comes from.
+fn source(assets: &Assets, svgs: &HashMap<String, Rc<SvgDoc>>, src: &str) -> Result<Source, String> {
+    let path = assets.path(src)?;
+    if let Some(doc) = svgs.get(&path) {
+        return Ok(Source::Svg(doc.clone()));
+    }
+    let size = assets.size(src, &path)?;
+    Ok(Source::Raster(path, size))
 }
 
 /// Pictures in `nodes` drawn with their pixels as squares
@@ -1750,15 +1841,11 @@ impl Lowering<'_, '_> {
                     Some("content-box") => content_p,
                     _ => padding_p,
                 };
-                let assets = self.assets;
-                let mut picture = |src: &str| -> Result<(String, (u32, u32)), String> {
-                    let path = assets.path(src)?;
-                    let size = assets.size(src, &path)?;
-                    Ok((path, size))
-                };
+                let (assets, svgs) = (self.assets, self.svgs);
+                let mut picture = |src: &str| source(assets, svgs, src);
                 for (i, img) in images.iter().enumerate().rev() {
                     if let Some(image) = image_of(img, s.color, "background-image")? {
-                        background_image(&image, origin, paint_box, &paint_r, &u, &mut back, &mut picture, &pick(&sizes, i, "auto"), &pick(&positions, i, "0% 0%"), &pick(&repeats, i, "repeat"))?;
+                        background_image(&image, origin, paint_box, &paint_r, &u, &mut back, &mut picture, self.text, &pick(&sizes, i, "auto"), &pick(&positions, i, "0% 0%"), &pick(&repeats, i, "repeat"))?;
                     }
                 }
                 if s.pixelated {
@@ -1797,7 +1884,8 @@ impl Lowering<'_, '_> {
                     // Laid out as big as object-fit makes it, its own
                     // viewport, which clips; then cut to the box.
                     if let Some(at) = fitted(&s, &u, p.natural, content_p).map(|at| snapped(o, at)) {
-                        let nodes = svg::lower(&p.svg, at, p.root.color, &p.root.decls, p.units, self.text).map_err(|e| format!("{e} in an SVG picture"))?;
+                        let d = &p.doc;
+                        let nodes = svg::lower(&d.svg, at, d.root.color, &d.root.decls, d.units, self.text).map_err(|e| format!("{e} in an SVG picture"))?;
                         let mut g = group(nodes);
                         g.clip = Some(clip(at, &[(0.0, 0.0); 4], false));
                         content.push(clipped_to(Node::Group(g), at, content_p, &r_content));
@@ -1918,7 +2006,7 @@ impl Lowering<'_, '_> {
     /// The element's `mask-image` layers as the nodes of a mask (the
     /// bottom layer first), and whether it goes by luminance; None when
     /// it has none.
-    fn mask(&self, s: &Computed, u: &Units, bx: KRect, padding_box: KRect, content_box: KRect) -> Result<Option<(Vec<Node>, bool)>, String> {
+    fn mask(&mut self, s: &Computed, u: &Units, bx: KRect, padding_box: KRect, content_box: KRect) -> Result<Option<(Vec<Node>, bool)>, String> {
         let Some(list) = s.get("maskImage").filter(|v| *v != "none") else { return Ok(None) };
         let images = css::split(list, ',');
         let values = |k: &str| css::split(s.get(k).unwrap_or(""), ',').into_iter().map(str::to_string).collect::<Vec<_>>();
@@ -1934,12 +2022,8 @@ impl Lowering<'_, '_> {
             _ => bx,
         };
         let reach = (0..images.len()).fold(KRect::ZERO, |r, i| r.union(area(&pick(&clips, i, "border-box"))));
-        let assets = self.assets;
-        let mut picture = |src: &str| -> Result<(String, (u32, u32)), String> {
-            let path = assets.path(src)?;
-            let size = assets.size(src, &path)?;
-            Ok((path, size))
-        };
+        let (assets, svgs) = (self.assets, self.svgs);
+        let mut picture = |src: &str| source(assets, svgs, src);
         let mut out: Vec<Node> = Vec::new();
         let mut luminance = None;
         for (i, img) in images.iter().enumerate().rev() {
@@ -1952,7 +2036,7 @@ impl Lowering<'_, '_> {
                     _ => bx,
                 };
                 let flat = [(0.0, 0.0); 4];
-                background_image(&image, origin, clip, &flat, u, &mut nodes, &mut picture, &pick(&sizes, i, "auto"), &pick(&positions, i, "0% 0%"), &pick(&repeats, i, "repeat"))?;
+                background_image(&image, origin, clip, &flat, u, &mut nodes, &mut picture, self.text, &pick(&sizes, i, "auto"), &pick(&positions, i, "0% 0%"), &pick(&repeats, i, "repeat"))?;
             }
             let by_luminance = pick(&modes, i, "match-source") == "luminance";
             if *luminance.get_or_insert(by_luminance) != by_luminance {
@@ -2135,18 +2219,14 @@ impl Lowering<'_, '_> {
                 if let Some(list) = s.get("backgroundImage").filter(|v| *v != "none") {
                     // With the text clipped, one image runs across all lines.
                     let origin = if clip_text { KRect::new(area.x0 - bx.x0, area.y0 - bx.y0, area.x1 - bx.x0, area.y1 - bx.y0) } else { local };
-                    let assets = self.assets;
-                    let mut picture = |src: &str| -> Result<(String, (u32, u32)), String> {
-                        let path = assets.path(src)?;
-                        let size = assets.size(src, &path)?;
-                        Ok((path, size))
-                    };
+                    let (assets, svgs) = (self.assets, self.svgs);
+                    let mut picture = |src: &str| source(assets, svgs, src);
                     for img in css::split(list, ',').iter().rev() {
                         if let Some(image) = image_of(img, s.color, "background-image")? {
                             let size = s.get("backgroundSize").unwrap_or("auto").to_string();
                             let position = s.get("backgroundPosition").unwrap_or("0% 0%").to_string();
                             let repeat = s.get("backgroundRepeat").unwrap_or("repeat").to_string();
-                            background_image(&image, origin, local, &r, &u, &mut parts, &mut picture, &size, &position, &repeat)?;
+                            background_image(&image, origin, local, &r, &u, &mut parts, &mut picture, self.text, &size, &position, &repeat)?;
                         }
                     }
                 }
@@ -2485,19 +2565,28 @@ mod tests {
     #[test]
     fn background_tiles() {
         let u = Units { font_size: 16.0, root_font_size: 16.0, viewport: (100.0, 100.0) };
-        assert_eq!(tile_size("auto", None, 200.0, 100.0, &u), (200.0, 100.0));
-        assert_eq!(tile_size("20px 10px", None, 200.0, 100.0, &u), (20.0, 10.0));
-        assert_eq!(tile_size("50%", None, 200.0, 100.0, &u), (100.0, 100.0));
-        assert_eq!(tile_size("50%", Some((40.0, 20.0)), 200.0, 100.0, &u), (100.0, 50.0));
-        assert_eq!(tile_size("cover", Some((40.0, 20.0)), 200.0, 200.0, &u), (400.0, 200.0));
+        let none = (None, None, None);
+        let pic = (Some(40.0), Some(20.0), Some(2.0));
+        assert_eq!(tile_size("auto", none, 200.0, 100.0, &u), (200.0, 100.0));
+        assert_eq!(tile_size("20px 10px", none, 200.0, 100.0, &u), (20.0, 10.0));
+        assert_eq!(tile_size("50%", none, 200.0, 100.0, &u), (100.0, 100.0));
+        assert_eq!(tile_size("50%", pic, 200.0, 100.0, &u), (100.0, 50.0));
+        assert_eq!(tile_size("cover", pic, 200.0, 200.0, &u), (400.0, 200.0));
+        assert_eq!(tile_size("auto", pic, 200.0, 200.0, &u), (40.0, 20.0));
+        // An SVG file with proportions only is contained; with a width
+        // only, as tall as the area.
+        assert_eq!(tile_size("auto", (None, None, Some(4.0)), 200.0, 100.0, &u), (200.0, 50.0));
+        assert_eq!(tile_size("auto", (Some(30.0), None, None), 200.0, 100.0, &u), (30.0, 100.0));
+        assert_eq!(tile_size("auto 10px", (None, None, Some(4.0)), 200.0, 100.0, &u), (40.0, 10.0));
         assert_eq!(repeats("repeat-x"), (true, false));
         assert_eq!(repeats("no-repeat repeat"), (false, true));
         // A gradient 20 px square over 100 by 40: five by two copies.
         let image = css::image("radial-gradient(red, blue)").unwrap();
         let area = KRect::new(0.0, 0.0, 100.0, 40.0);
         let mut out = Vec::new();
-        let mut picture = |_: &str| -> Result<(String, (u32, u32)), String> { unreachable!() };
-        background_image(&image, area, area, &[(0.0, 0.0); 4], &u, &mut out, &mut picture, "20px 20px", "0 0", "repeat").unwrap();
+        let mut picture = |_: &str| -> Result<Source, String> { unreachable!() };
+        let mut text = crate::text::Text::default();
+        background_image(&image, area, area, &[(0.0, 0.0); 4], &u, &mut out, &mut picture, &mut text, "20px 20px", "0 0", "repeat").unwrap();
         let Node::Group(g) = &out[0] else { panic!() };
         assert_eq!(g.children.len(), 10);
     }

@@ -6,6 +6,7 @@ import { Borders } from "./Borders";
 import { Breaks } from "./Breaks";
 import { Generated } from "./Generated";
 import { Lists } from "./Lists";
+import { Patterns } from "./Patterns";
 import { Grids } from "./Grids";
 import { Leading } from "./Leading";
 import { Perspective } from "./Perspective";
@@ -35,6 +36,7 @@ export const Root = () => (
     <Composition id="Perspective" component={Perspective} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Generated" component={Generated} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Lists" component={Lists} durationInFrames={30} fps={30} width={1920} height={1080} />
+    <Composition id="Patterns" component={Patterns} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Leading" component={Leading} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Stage" component={Stage} durationInFrames={30} fps={30} width={640} height={360} />
     <Composition id="Canvas" component={Canvas} durationInFrames={60} fps={30} width={1920} height={1080} />

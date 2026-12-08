@@ -306,12 +306,19 @@ struct Numbering {
 }
 
 /// An SVG file as a picture: a document of its own, styled by its own
-/// sheets only (`Builder::svg_picture`).
-struct SvgPicture {
+/// sheets only (`Builder::svg_document`).
+struct SvgDoc {
     svg: Element,
     /// Its `<svg>`'s computed style, and what lengths there are relative to.
     root: Computed,
     units: css::Units,
+    /// Its natural width, height and proportions, those it has.
+    natural: (Option<f64>, Option<f64>, Option<f64>),
+}
+
+/// An SVG file in an `<img>` (`Builder::svg_picture`).
+struct SvgPicture {
+    doc: Rc<SvgDoc>,
     /// The size it is fitted by (`object-fit`), or just its proportions.
     natural: (f64, f64),
 }
@@ -488,6 +495,8 @@ struct Builder<'d, 'a> {
     /// (`inline`) doesn't number its items twice.
     lists: HashMap<usize, Numbering>,
     numbered: Vec<(usize, Option<Numbering>)>,
+    /// SVG files used as pictures, styled, by path.
+    svg_docs: HashMap<String, Rc<SvgDoc>>,
 }
 
 const REPLACED: &[&str] = &["img", "svg", "video", "canvas", "iframe"];
@@ -773,7 +782,38 @@ impl<'d> Builder<'d, '_> {
     /// An SVG file as an `<img>`'s picture (`style` the `<img>`'s): a
     /// document of its own, which nothing of the page's style reaches,
     /// styled by its own sheets.
-    fn svg_picture(&self, style: &Computed, file: &svg::File) -> Result<SvgPicture, String> {
+    /// The SVG files `style` paints as background or mask pictures,
+    /// styled for painting (`svg_docs`).
+    fn svg_backgrounds(&mut self, el: &Element, style: &Computed) -> Result<(), String> {
+        for key in ["backgroundImage", "maskImage"] {
+            let Some(list) = style.get(key).filter(|v| *v != "none") else { continue };
+            for layer in css::split(list, ',') {
+                // What isn't a picture's url() is seen to when painted.
+                let Ok(Some(css::Image::Url(src))) = paint::image_of(layer, style.color, "background-image") else { continue };
+                let path = self.assets.path(&src).map_err(|e| format!("{e}, on {}", describe(el)))?;
+                if let Some(file) = self.assets.svg(&path)? {
+                    let name = if src.len() > 60 { format!("{}…", &src[..src.floor_char_boundary(60)]) } else { src.clone() };
+                    self.svg_doc(&path, &file).map_err(|e| format!("{e}, in the SVG picture {name}, on {}", describe(el)))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The SVG file at `path`, styled (once a frame).
+    fn svg_doc(&mut self, path: &str, file: &svg::File) -> Result<Rc<SvgDoc>, String> {
+        if let Some(d) = self.svg_docs.get(path) {
+            return Ok(d.clone());
+        }
+        let doc = Rc::new(self.svg_document(file)?);
+        self.svg_docs.insert(path.to_string(), doc.clone());
+        Ok(doc)
+    }
+
+    /// An SVG file as a picture: its elements cascaded with its own
+    /// `<style>` sheets only (the page's rules, color and fonts don't reach
+    /// it).
+    fn svg_document(&self, file: &svg::File) -> Result<SvgDoc, String> {
         let env = Env { viewport: self.viewport };
         let styles = Styles::new(file.sheets.iter().map(|css| self.assets.sheet(css, env)).collect());
         let nodes = [DomNode::Element(file.root.clone())];
@@ -794,13 +834,21 @@ impl<'d> Builder<'d, '_> {
             }
         }
         let mut svg = self.svg_cascade(root, &root_style, &tree, &styles, true)?;
-        let (w, h, ratio) = file.natural();
+        let natural = file.natural();
         // With no viewBox but a width and height, Chromium makes one of
         // them, and fits it without keeping proportions.
-        if let (None, Some(w), Some(h)) = (svg.attr("viewBox"), w, h) {
+        if let (None, Some(w), Some(h)) = (svg.attr("viewBox"), natural.0, natural.1) {
             svg.a.insert("viewBox".into(), Value::String(format!("0 0 {w} {h}")));
             svg.a.insert("preserveAspectRatio".into(), Value::String("none".into()));
         }
+        let units = root_style.units(self.viewport);
+        Ok(SvgDoc { svg, root: root_style, units, natural })
+    }
+
+    /// An SVG document in an `<img>` styled `style`: the size it is laid
+    /// out at.
+    fn svg_picture(&self, style: &Computed, doc: Rc<SvgDoc>) -> Result<SvgPicture, String> {
+        let (w, h, ratio) = doc.natural;
         let auto = |k: &str| style.get(k).is_none_or(|v| v == "auto");
         let natural = match (w, h, ratio) {
             (Some(w), Some(h), _) => (w, h),
@@ -819,8 +867,7 @@ impl<'d> Builder<'d, '_> {
             }
             (None, None, None) => (300.0, 150.0),
         };
-        let units = root_style.units(self.viewport);
-        Ok(SvgPicture { svg, root: root_style, units, natural })
+        Ok(SvgPicture { doc, natural })
     }
 
     /// `style`, if ngm can draw it (or it isn't shown); an error naming
@@ -950,6 +997,7 @@ impl<'d> Builder<'d, '_> {
             self.raised.insert(d.id, raised);
         }
         let decos = if boxed {
+            self.svg_backgrounds(el, style)?;
             self.decos.push(style.clone());
             let mut d = (**decos).clone();
             d.push(self.decos.len() - 1);
@@ -1052,6 +1100,7 @@ impl<'d> Builder<'d, '_> {
             _ => None,
         }
         .filter(|cb| *cb != parent);
+        self.svg_backgrounds(el, &style)?;
         let mut layout = paint::layout_style(&style, &units, &self.calcs);
         let tag = el.t.as_str();
         let (kind, measure) = match tag {
@@ -1061,7 +1110,7 @@ impl<'d> Builder<'d, '_> {
                 match self.assets.svg(&path)? {
                     Some(file) => {
                         let name = if src.len() > 60 { format!("{}…", &src[..src.floor_char_boundary(60)]) } else { src.clone() };
-                        let picture = self.svg_picture(&style, &file).map_err(|e| format!("{e}, in the SVG picture {name}, on {}", describe(el)))?;
+                        let picture = self.svg_doc(&path, &file).and_then(|doc| self.svg_picture(&style, doc)).map_err(|e| format!("{e}, in the SVG picture {name}, on {}", describe(el)))?;
                         let (w, h) = picture.natural;
                         (Kind::Picture(Box::new(picture)), Some(Measure::Natural(w as f32, h as f32)))
                     }
@@ -1507,6 +1556,7 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
         markers: Vec::new(),
         lists: HashMap::new(),
         numbered: Vec::new(),
+        svg_docs: HashMap::new(),
     };
     b.taffy.disable_rounding();
     let root_style = Rc::new(Computed::root_with(b.styles.registered.clone()));
@@ -1652,7 +1702,7 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
     }
     let places = places(&b, &top, &boxes)?;
     let seq = sequence(&b.items);
-    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places, seq: &seq, contexts: Vec::new(), origin: (0.0, 0.0), lefts: vec![0.0; b.items.len()] };
+    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places, seq: &seq, contexts: Vec::new(), origin: (0.0, 0.0), lefts: vec![0.0; b.items.len()], svgs: &b.svg_docs };
     painter.page(&top)
 }
 
@@ -2005,6 +2055,30 @@ mod tests {
             {"t":"div","s":{"position":"absolute","inset":0,"background":"red","transform":"rotateY(30deg)"}},
             {"t":"div","s":{"position":"absolute","inset":0,"background":"blue","transform":"rotateY(-30deg)"}}]}]"##).unwrap_err();
         assert!(e.contains("cut through each other"), "{e}");
+    }
+
+    #[test]
+    fn svg_files_as_backgrounds() {
+        fn circles(nodes: &[Node], clipped: bool, out: &mut Vec<bool>) {
+            for n in nodes {
+                match n {
+                    Node::Group(g) => circles(&g.children, clipped || g.clip.as_ref().is_some_and(|c| c.width < 30.0), out),
+                    Node::Path { .. } => out.push(clipped),
+                    _ => {}
+                }
+            }
+        }
+        let tiles = |circle: &str| {
+            let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>{circle}</svg>").replace('<', "%3C").replace('>', "%3E");
+            let nodes = lowered(&format!(r##"[{{"t":"div","s":{{"width":40,"height":20,"backgroundImage":"url(\"data:image/svg+xml,{svg}\")"}}}}]"##));
+            let mut out = Vec::new();
+            circles(&nodes, false, &mut out);
+            out
+        };
+        // Four by two copies; cut to their tiles only when the drawing
+        // reaches out of them.
+        assert_eq!(tiles("<circle cx='5' cy='5' r='3'/>"), vec![false; 8]);
+        assert_eq!(tiles("<circle cx='0' cy='0' r='3'/>"), vec![true; 8]);
     }
 
     #[test]

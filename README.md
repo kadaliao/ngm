@@ -171,9 +171,11 @@ imported as files: `import logo from "./logo.png"` gives its path. An
 SVG file in an `<img>` is drawn as vectors, sharp at any size: a
 document of its own, styled only by its own `<style>` sheets, sized by
 its `width` and `height`, fitted by `object-fit` and its viewBox, as
-Chromium does. Text in one, and one with only a viewBox in an `<img>`
-given no size, stop the render; so does an SVG file as a CSS
-background.
+Chromium does. As a CSS background or mask picture (a file, or a
+`data:image/svg+xml` URL, as patterns and Iconify-style icons are) it is
+drawn the same way at the size `background-size` or `mask-size` gives,
+copy by copy. Text in one, and one with only a viewBox in an `<img>`
+given no size, stop the render.
 TypeScript and JSX are compiled when a file is loaded
 ([oxc](https://oxc.rs)).
 
@@ -254,6 +256,8 @@ in perspective and in `preserve-3d` (about 0.8/255);
 [`Clipping.tsx`](bench/remotion/src/Clipping.tsx) for `clip-path` (about
 0.3/255); [`Generated.tsx`](bench/remotion/src/Generated.tsx) for
 `::before` and `::after` (about 0.3/255);
+[`Patterns.tsx`](bench/remotion/src/Patterns.tsx) for SVG files as
+background and mask pictures (about 0.3/255);
 [`Lists.tsx`](bench/remotion/src/Lists.tsx) for list markers (about
 0.4/255);
 [`Leading.tsx`](bench/remotion/src/Leading.tsx) for the height of lines
