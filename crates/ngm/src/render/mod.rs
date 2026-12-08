@@ -151,6 +151,32 @@ fn stretch(m: &M3, r: Rect) -> f64 {
     most
 }
 
+/// The picture half as wide and high (rounded down, at least 1), each
+/// pixel the average of the 2×2 it covers (clamped at the edges), on
+/// premultiplied values, rounded down.
+fn halved(image: &ImageData) -> ImageData {
+    let (w, h) = (image.width as usize, image.height as usize);
+    let (w2, h2) = ((w / 2).max(1), (h / 2).max(1));
+    let src = image.data.data();
+    let straight = image.alpha_type == ImageAlphaType::Alpha;
+    let at = |x: usize, y: usize| -> [u32; 4] {
+        let i = (y.min(h - 1) * w + x.min(w - 1)) * 4;
+        let p = [src[i] as u32, src[i + 1] as u32, src[i + 2] as u32, src[i + 3] as u32];
+        if straight { [p[0] * p[3] / 255, p[1] * p[3] / 255, p[2] * p[3] / 255, p[3]] } else { p }
+    };
+    let mut out = vec![0u8; w2 * h2 * 4];
+    for y in 0..h2 {
+        for x in 0..w2 {
+            let (a, b, c, d) = (at(2 * x, 2 * y), at(2 * x + 1, 2 * y), at(2 * x, 2 * y + 1), at(2 * x + 1, 2 * y + 1));
+            let o = (y * w2 + x) * 4;
+            for k in 0..4 {
+                out[o + k] = ((a[k] + b[k] + c[k] + d[k]) / 4) as u8;
+            }
+        }
+    }
+    ImageData { data: Blob::new(Arc::new(out)), format: ImageFormat::Rgba8, alpha_type: ImageAlphaType::AlphaPremultiplied, width: w2 as u32, height: h2 as u32 }
+}
+
 /// Where `t` puts group `g` in the frame; a canvas that isn't turned,
 /// skewed or seen in perspective is put on whole pixels, as Chromium puts
 /// a picture's box (each edge rounded).
@@ -180,7 +206,8 @@ pub struct Painter {
     tiers: Vec<Option<Tier>>,
     /// The frame's scene, then the layers' by depth (see `emit`).
     scenes: Vec<Scene>,
-    images: HashMap<String, ImageBrush>,
+    /// Pictures by file and how many times halved (`image_level`).
+    images: HashMap<(String, u32), ImageBrush>,
     /// Videos being drawn, by file: readers (one for each place the file
     /// plays at once), each with its last frame as a brush.
     videos: HashMap<String, Vec<(crate::media::VideoReader, Option<(usize, ImageBrush)>)>>,
@@ -440,14 +467,32 @@ impl Painter {
             *last = Some((key, brush.clone()));
             return Ok(brush);
         }
-        if let Some(b) = self.images.get(src) {
+        if let Some(b) = self.images.get(&(src.to_string(), 0)) {
             return Ok(b.clone());
         }
         let decoded = image::open(src).map_err(|e| format!("{src}: {e}"))?.into_rgba8();
         let (width, height) = decoded.dimensions();
         let data = ImageData { data: Blob::new(Arc::new(decoded.into_raw())), format: ImageFormat::Rgba8, alpha_type: ImageAlphaType::Alpha, width, height };
         let brush = ImageBrush::new(data).with_quality(ImageQuality::Medium);
-        self.images.insert(src.to_string(), brush.clone());
+        self.images.insert((src.to_string(), 0), brush.clone());
+        Ok(brush)
+    }
+
+    /// The picture halved `level` times, each time a 2×2 average of its
+    /// premultiplied values, rounded down: what Chromium draws a picture
+    /// from when it is drawn at under half its size (its image cache keeps
+    /// such levels; measured: 1px stripes come out flat from half size,
+    /// 2px stripes from a quarter, never blended between levels).
+    fn image_level(&mut self, src: &str, level: u32) -> Result<ImageBrush, String> {
+        if level == 0 {
+            return self.image(src);
+        }
+        if let Some(b) = self.images.get(&(src.to_string(), level)) {
+            return Ok(b.clone());
+        }
+        let up = self.image_level(src, level - 1)?;
+        let brush = ImageBrush::new(halved(&up.image)).with_quality(ImageQuality::Medium);
+        self.images.insert((src.to_string(), level), brush.clone());
         Ok(brush)
     }
 
@@ -497,12 +542,23 @@ impl Painter {
                 self.text.draw(scene, t, transform, color, t.opacity.clamp(0.0, 1.0) as f32)
             }
             Node::Image { src, x, y, width, height, opacity, repeat, pixelated } => {
-                let brush = self.image(src)?;
-                let brush = if *pixelated { brush.with_quality(ImageQuality::Low) } else { brush };
+                let mut brush = self.image(src)?;
                 let (w, h) = (brush.image.width as f64, brush.image.height as f64);
                 if w == 0.0 || h == 0.0 || *width <= 0.0 || *height <= 0.0 {
                     return Ok(());
                 }
+                // Drawn at half its size or less (on the axis shrunk
+                // least), a picture is drawn from a copy halved as often as
+                // fits, as in Chromium; not a video's frame (a <video> in
+                // Chromium has no such copies).
+                let c = (transform * Affine::scale_non_uniform(width / w, height / h)).as_coeffs();
+                let shrink = 1.0 / c[0].hypot(c[1]).max(c[2].hypot(c[3]));
+                if shrink >= 2.0 && !*pixelated && !src.starts_with("ngm-video:") {
+                    let level = (shrink.log2().floor() as u32).min((w.min(h) as u32).max(1).ilog2());
+                    brush = self.image_level(src, level)?;
+                }
+                let brush = if *pixelated { brush.with_quality(ImageQuality::Low) } else { brush };
+                let (w, h) = (brush.image.width as f64, brush.image.height as f64);
                 let place = Affine::translate((*x, *y)) * Affine::scale_non_uniform(width / w, height / h);
                 let brush = if *opacity < 1.0 { brush.multiply_alpha(opacity.max(0.0) as f32) } else { brush };
                 let (brush, area) = match repeat {

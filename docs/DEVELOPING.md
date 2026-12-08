@@ -171,6 +171,7 @@ until explained:
 | Leading | bench/remotion | 0 | 0.75 |
 | Stage | bench/remotion | 0 | 1.01 |
 | Canvas | bench/remotion | 0 | 0.48 |
+| Pictures | bench/remotion | 0 | 0.23 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -500,7 +501,14 @@ are noise: look at `uptime` first.
   `image-rendering: pixelated` or `crisp-edges` (inherited;
   `-webkit-optimize-contrast` is `auto`), the nearest pixel: pictures and
   backgrounds through `ImageQuality::Low`, a canvas through the warp
-  kernel (`color.y`).
+  kernel (`color.y`). Shrunk to half or less (on the axis shrunk least,
+  through every transform), a picture is drawn from a copy halved as
+  often as fits (`Painter::image_level`, 2×2 averages of premultiplied
+  values, rounded down): measured in Chromium, 1px stripes come out flat
+  from half size and 2px stripes from a quarter. Drawn from the whole
+  picture, a photo at 1/2.5 shimmered (Pictures: 0.55 to 0.24). With
+  `--gl=angle` Chromium leaves a faint ripple (±16) at 1/2.56 that ngm
+  doesn't have. A `<video>`'s frames aren't halved (Chromium's aren't).
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma

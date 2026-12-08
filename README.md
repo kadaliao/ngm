@@ -276,6 +276,13 @@ its pixels back (`getImageData`, `toDataURL`), which ngm can't do: it draws
 on the GPU after the frame is made. WebGL is an error.
 [`Canvas.tsx`](bench/remotion/src/Canvas.tsx) is the test (about 0.5/255).
 
+Pictures are scaled as Chromium scales them: up, bilinearly; shrunk to
+half or less, from copies halved as often as fits, so a large photo
+shown small or zooming doesn't shimmer; with `image-rendering:
+pixelated` (or `crisp-edges`), each pixel a square.
+[`Pictures.tsx`](bench/remotion/src/Pictures.tsx) is the test (about
+0.2/255).
+
 CSS ngm can't draw yet stops the render with an error that names the
 property, the value and the element (`ngm can't do \`float: left\` yet (use
 flex or grid), on <div class="card">`), rather than leaving it out of the
