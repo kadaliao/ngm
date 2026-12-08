@@ -106,20 +106,38 @@ const config = {
 
 const reconciler = Reconciler(config);
 
-const report = (error) => {
-  throw error;
+// React hands a component's error to these and swallows what they throw
+// (it rethrows it in a setTimeout), so the error is kept and thrown once
+// the render is done: a frame never comes out blank for it.
+let failure = null;
+const uncaught = (error, info) => {
+  if (failure) return;
+  failure = error instanceof Error ? error : new Error(String(error));
+  const stack = info?.componentStack?.trim();
+  if (stack) failure.message += `\n  in the component tree:\n    ${stack.split("\n").slice(0, 8).map((l) => l.trim()).join("\n    ")}`;
+};
+// An error boundary caught it: the page shows the fallback; say so.
+const caught = (error) => console.warn(`an error boundary caught: ${error?.message ?? error}`);
+const recoverable = () => {};
+const raise = () => {
+  if (failure) {
+    const e = failure;
+    failure = null;
+    throw e;
+  }
 };
 
 /** A place to render into, kept across frames like a browser tab. */
 export function createRoot() {
   const container = { children: [] };
-  const root = reconciler.createContainer(container, LegacyRoot, null, false, null, "", report, report, report, null);
+  const root = reconciler.createContainer(container, LegacyRoot, null, false, null, "", uncaught, caught, recoverable, null);
   return {
     container,
     render(element) {
       reconciler.updateContainerSync(element, root, null, null);
       reconciler.flushSyncWork();
       reconciler.flushPassiveEffects();
+      raise();
     },
     // Updates made since (a state set when data arrived), committed.
     // React schedules them with the scheduler, which runs on timers: those
@@ -131,6 +149,7 @@ export function createRoot() {
         if (!globalThis.__ngm_run_timer?.(false)) break;
       }
       reconciler.flushSyncWork();
+      raise();
     },
   };
 }

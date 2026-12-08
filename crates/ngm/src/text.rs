@@ -87,10 +87,64 @@ pub struct Text {
     failed: Option<String>,
 }
 
+/// Chromium on macOS gives Times, Helvetica and Courier 15% more ascent
+/// than the fonts say, "to closely match the vertical metrics of their
+/// Microsoft counterparts" (Blink's font_metrics.cc): their lines are taller
+/// and the text sits lower. Copies of the three with that ascent in `hhea`
+/// join the system's families ahead of the originals (the generic serif,
+/// sans-serif and monospace are these families too).
+fn chromium_mac_fonts() -> &'static [Arc<Vec<u8>>] {
+    static FONTS: std::sync::OnceLock<Vec<Arc<Vec<u8>>>> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        ["Times", "Helvetica", "Courier"]
+            .iter()
+            .filter_map(|name| std::fs::read(format!("/System/Library/Fonts/{name}.ttc")).ok())
+            .filter_map(|mut data| raise_ascent(&mut data).then(|| Arc::new(data)))
+            .collect()
+    })
+}
+
+/// Adds 15% of ascent + descent to the ascent of every face in a font file
+/// (a collection or a single font); false if it isn't one.
+fn raise_ascent(data: &mut [u8]) -> bool {
+    let u16_at = |d: &[u8], i: usize| d.get(i..i + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
+    let u32_at = |d: &[u8], i: usize| d.get(i..i + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    let faces: Vec<usize> = if data.starts_with(b"ttcf") {
+        let n = u32_at(data, 8).unwrap_or(0) as usize;
+        (0..n).filter_map(|i| u32_at(data, 12 + 4 * i).map(|o| o as usize)).collect()
+    } else {
+        vec![0]
+    };
+    let mut done = HashSet::new();
+    for face in faces {
+        let Some(tables) = u16_at(data, face + 4) else { return false };
+        let hhea = (0..tables as usize)
+            .map(|i| face + 12 + 16 * i)
+            .find(|&r| data.get(r..r + 4) == Some(b"hhea"))
+            .and_then(|r| u32_at(data, r + 8));
+        let Some(at) = hhea.map(|o| o as usize) else { return false };
+        if !done.insert(at) || data.len() < at + 8 {
+            continue;
+        }
+        let ascent = i16::from_be_bytes([data[at + 4], data[at + 5]]) as f32;
+        let descent = i16::from_be_bytes([data[at + 6], data[at + 7]]) as f32;
+        let raised = (ascent + ((ascent - descent) * 0.15).round()).min(i16::MAX as f32) as i16;
+        data[at + 4..at + 6].copy_from_slice(&raised.to_be_bytes());
+    }
+    !done.is_empty()
+}
+
 impl Default for Text {
     fn default() -> Text {
+        let mut fonts = FontContext::new();
+        if cfg!(target_os = "macos") {
+            for data in chromium_mac_fonts() {
+                let data: Arc<dyn AsRef<[u8]> + Send + Sync> = data.clone();
+                fonts.collection.register_fonts(parley::fontique::Blob::new(data), None);
+            }
+        }
         Text {
-            fonts: FontContext::new(),
+            fonts,
             layouts: LayoutContext::new(),
             cache: HashMap::new(),
             registered: HashSet::new(),
@@ -417,5 +471,25 @@ impl Text {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ascent_raised_by_fifteen_percent() {
+        // A minimal font: an offset table with one table, hhea.
+        let mut f = vec![0u8; 12 + 16 + 36];
+        f[4..6].copy_from_slice(&1u16.to_be_bytes());
+        f[12..16].copy_from_slice(b"hhea");
+        f[20..24].copy_from_slice(&28u32.to_be_bytes());
+        f[28 + 4..28 + 6].copy_from_slice(&1577i16.to_be_bytes());
+        f[28 + 6..28 + 8].copy_from_slice(&(-471i16).to_be_bytes());
+        assert!(raise_ascent(&mut f));
+        assert_eq!(i16::from_be_bytes([f[32], f[33]]), 1577 + 307);
+        assert_eq!(i16::from_be_bytes([f[34], f[35]]), -471);
+        assert!(!raise_ascent(&mut [0u8; 4]));
     }
 }

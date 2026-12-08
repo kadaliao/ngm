@@ -1,5 +1,6 @@
 import { Composition, staticFile } from "remotion";
 import { Chart, type ChartProps } from "./Chart";
+import { Families } from "./Families";
 
 type Data = { title: string; seconds: number; bars: ChartProps["bars"] };
 
@@ -27,5 +28,6 @@ export const Root = () => (
       durationInFrames={30}
       defaultProps={{ title: "Lazy", bars: [{ label: "A", value: 30, color: "#888" }] }}
     />
+    <Composition id="Families" component={Families} width={1280} height={720} fps={30} durationInFrames={1} />
   </>
 );

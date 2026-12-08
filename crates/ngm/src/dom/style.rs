@@ -708,6 +708,15 @@ fn font_family(v: &str) -> String {
             let f = f.trim().trim_matches(|c| c == '"' || c == '\'');
             match f {
                 "-apple-system" | "BlinkMacSystemFont" => "system-ui",
+                // The generic families as the headless Chromium Remotion
+                // renders with has them: Blink's own defaults (Chrome's
+                // settings would say Times, Helvetica and Courier), and
+                // Menlo for monospace. "Script" for cursive isn't a font,
+                // so it is the standard one.
+                "serif" | "cursive" => "Times New Roman",
+                "sans-serif" => "Arial",
+                "monospace" => "Menlo",
+                "fantasy" => "Impact",
                 other => other,
             }
             .to_string()
@@ -719,6 +728,13 @@ fn font_family(v: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generic_families_as_headless_chromium() {
+        assert_eq!(font_family("'Inter', -apple-system, ui-sans-serif, sans-serif"), "Inter, system-ui, Arial");
+        assert_eq!(font_family("monospace"), "Menlo");
+        assert_eq!(font_family("Georgia, serif"), "Georgia, Times New Roman");
+    }
 
     fn decls(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
