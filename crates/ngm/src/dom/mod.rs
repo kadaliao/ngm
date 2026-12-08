@@ -474,7 +474,8 @@ impl<'d> Builder<'d, '_> {
     }
 
     /// A run of text as one block; None if it is only white space.
-    fn run(&mut self, pieces: Vec<Piece>, block: &Rc<Computed>) -> Result<Option<usize>, String> {
+    /// `first`: its first line is its block's (text-indent).
+    fn run(&mut self, pieces: Vec<Piece>, block: &Rc<Computed>, first: bool) -> Result<Option<usize>, String> {
         let (spans, span_decos, atomics) = spans(&pieces, &self.raised)?;
         if spans.iter().all(|s| s.text.trim().is_empty() && s.before == 0.0 && s.after == 0.0 && s.atomic.is_none()) {
             return Ok(None);
@@ -517,6 +518,8 @@ impl<'d> Builder<'d, '_> {
                 .filter(|n| *n >= 1.0)
                 .map(|n| n as u32),
             ellipsis: None,
+            indent: block.indent.filter(|_| first),
+            wrap: block.wrap_style,
         };
         let i = self.items.len();
         let taffy_node = self.taffy.new_leaf_with_context(Style::default(), Measure::Text(i)).map_err(|e| e.to_string())?;
@@ -606,7 +609,8 @@ impl<'d> Builder<'d, '_> {
                         }
                         // Flex and grid items each stand alone; so do blocks.
                         if !pieces.is_empty() {
-                            if let Some(t) = self.run(std::mem::take(&mut pieces), &style)? {
+                            let first = !flow || children.iter().all(|c: &usize| matches!(self.items[*c].style.get("position"), Some("absolute" | "fixed")));
+                            if let Some(t) = self.run(std::mem::take(&mut pieces), &style, first)? {
                                 children.push(t);
                             }
                         }
@@ -616,7 +620,8 @@ impl<'d> Builder<'d, '_> {
                 }
             }
             if !pieces.is_empty() {
-                if let Some(t) = self.run(pieces, &style)? {
+                let first = !flow || children.iter().all(|c: &usize| matches!(self.items[*c].style.get("position"), Some("absolute" | "fixed")));
+                if let Some(t) = self.run(pieces, &style, first)? {
                     children.push(t);
                 }
             }
@@ -750,6 +755,8 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
             // Room before an inline box ends a run of spaces like text does.
             after_space = false;
         }
+        // A soft hyphen is no place to break with `hyphens: none`.
+        let text = if s.hyphens { text } else { text.replace('\u{AD}', "") };
         let fill = s.text_fill.unwrap_or(s.color);
         out.push(display::Span {
             text,
@@ -759,6 +766,8 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
             color: Some(css::hex([fill[0], fill[1], fill[2], fill[3] * s.opacity])),
             italic: Some(s.italic),
             letter_spacing: Some(s.letter_spacing),
+            word_spacing: s.word_spacing,
+            breaks: display::Breaks { overflow: if s.break_word { display::OverflowWrap::Anywhere } else { s.breaks.overflow }, ..s.breaks },
             features: s.features()?,
             stroke: (s.stroke_width > 0.0).then(|| {
                 let c = s.stroke_color.unwrap_or(s.color);
@@ -1214,6 +1223,34 @@ mod tests {
         let e = lower(r##"[{"t":"div","s":{"textDecoration":"underline","textUnderlinePosition":"under"}}]"##).unwrap_err();
         assert!(e.contains("text-underline-position"), "{e}");
         assert!(lower(r##"[{"t":"div","s":{"float":"none","cursor":"pointer","transition":"all 1s"}}]"##).is_ok());
+        // Least and greatest sizes are lengths in Taffy; sizes take the
+        // keywords.
+        let e = lower(r##"[{"t":"div","s":{"minWidth":"min-content"}}]"##).unwrap_err();
+        assert!(e.contains("min-width: min-content"), "{e}");
+        assert!(lower(r##"[{"t":"div","s":{"width":"fit-content","height":"max-content","wordBreak":"break-all","textWrap":"balance","textIndent":"2em hanging"}}]"##).is_ok());
+        assert!(lower(r##"[{"t":"div","s":{"wordSpacing":"10%"},"c":["x"]}]"##).unwrap_err().contains("word-spacing"));
+    }
+
+    #[test]
+    fn text_indent_is_of_the_first_line() {
+        // An element's first line only: not the text after a block in it,
+        // which is a line of its own; but each of a flex box's runs, and a
+        // block inside that takes it on.
+        fn indents(nodes: &[Node], out: &mut Vec<(String, Option<f32>)>) {
+            for n in nodes {
+                match n {
+                    Node::Group(g) => indents(&g.children, out),
+                    Node::Text(t) => out.push((t.runs()[0].text.clone(), t.indent.map(|i| i.px))),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        indents(&lowered(r##"[{"t":"div","s":{"textIndent":30},"c":["A",{"t":"div","c":["B"]},"C"]},
+            {"t":"div","s":{"display":"flex","flexDirection":"column","textIndent":"2em","fontSize":10},"c":[{"t":"div","c":["D"]},"E"]},
+            {"t":"div","s":{"textIndent":30},"c":[{"t":"span","s":{"position":"absolute"},"c":["F"]},"G"]}]"##), &mut out);
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(out, [("A", Some(30.0)), ("B", Some(30.0)), ("C", None), ("D", Some(20.0)), ("E", Some(20.0)), ("F", Some(30.0)), ("G", Some(30.0))].map(|(t, i)| (t.to_string(), i)));
     }
 
     #[test]

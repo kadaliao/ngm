@@ -18,7 +18,7 @@ use crate::util::MaybeMath;
 use crate::util::debug::debug_log;
 use crate::util::sys::{Vec, f32_max, f32_min, new_vec_with_capacity};
 use crate::util::{MaybeResolve, ResolveOrZero};
-use crate::{BoxGenerationMode, BoxSizing, Dimension, Direction, RequestedAxis};
+use crate::{AbsoluteAxis, BoxGenerationMode, BoxSizing, Dimension, Direction, RequestedAxis};
 
 use super::common::alignment::apply_alignment_fallback;
 #[cfg(feature = "content_size")]
@@ -1091,6 +1091,46 @@ fn determine_flex_base_size(
             .maybe_add(box_sizing_adjustment);
 
         drop(child_style);
+
+        // ngm: a cross size that is a sizing keyword (min-content,
+        // max-content, fit-content, fit-content(...), stretch) is the item's
+        // cross size when its flex basis is measured: a column's item of
+        // `width: min-content` is as tall as its content at that width.
+        let mut child_known_dimensions = child_known_dimensions;
+        if child_known_dimensions.cross(dir).is_none() {
+            let cross_stretch_size = constants
+                .node_inner_size
+                .cross(dir)
+                .map(|val| constants.divided_cross_space(val))
+                .maybe_sub(child.margin.cross_axis_sum(dir))
+                .maybe_max(0.0);
+            match resolve_sizing_keyword(
+                child.size_style.cross(dir),
+                cross_stretch_size,
+                constants.node_inner_size.cross(dir),
+                |val, basis| tree.calc(val, basis),
+            ) {
+                Some(SizingKeywordResolution::Measure(available)) => {
+                    let available_space = if dir.is_row() {
+                        Size { width: AvailableSpace::MaxContent, height: available }
+                    } else {
+                        Size { width: available, height: AvailableSpace::MaxContent }
+                    };
+                    let size = tree.measure_child_size(
+                        child.node,
+                        Size::NONE,
+                        child_parent_size,
+                        available_space,
+                        SizingMode::InherentSize,
+                        if dir.is_row() { AbsoluteAxis::Vertical } else { AbsoluteAxis::Horizontal },
+                        Line::FALSE,
+                    );
+                    child_known_dimensions.set_cross(dir, Some(size));
+                }
+                Some(SizingKeywordResolution::Exact(size)) => child_known_dimensions.set_cross(dir, Some(size)),
+                None => {}
+            }
+        }
 
         child.flex_basis = 'flex_basis: {
             // A. If the item has a definite used flex basis, that’s the flex base size.

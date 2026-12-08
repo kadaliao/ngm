@@ -205,6 +205,81 @@ pub struct TextNode {
     /// Lines wider than this end in an ellipsis instead (text-overflow).
     #[serde(default)]
     pub ellipsis: Option<f32>,
+    /// text-indent, of the first line (or as `each_line` and `hanging`
+    /// say).
+    #[serde(default)]
+    pub indent: Option<Indent>,
+    /// text-wrap-style: where lines break when they wrap.
+    #[serde(default)]
+    pub wrap: WrapStyle,
+}
+
+/// text-indent: pixels and a fraction of the width the text wraps in.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Indent {
+    #[serde(default)]
+    pub px: f32,
+    #[serde(default)]
+    pub fraction: f32,
+    #[serde(default)]
+    pub each_line: bool,
+    #[serde(default)]
+    pub hanging: bool,
+}
+
+/// text-wrap-style, as Chromium does it: `balance` evens out a
+/// paragraph's lines, `pretty` keeps a word from standing alone on its
+/// last line.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum WrapStyle {
+    #[default]
+    Auto,
+    Balance,
+    Pretty,
+}
+
+/// Where a run's lines may break: word-break, overflow-wrap and
+/// line-break.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Breaks {
+    #[serde(default)]
+    pub word: WordBreak,
+    #[serde(default)]
+    pub overflow: OverflowWrap,
+    #[serde(default)]
+    pub line: LineBreak,
+}
+
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum WordBreak {
+    #[default]
+    Normal,
+    BreakAll,
+    KeepAll,
+}
+
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum OverflowWrap {
+    #[default]
+    Normal,
+    BreakWord,
+    Anywhere,
+}
+
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum LineBreak {
+    #[default]
+    Auto,
+    Loose,
+    Normal,
+    Strict,
+    Anywhere,
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -223,6 +298,12 @@ pub struct Span {
     pub italic: Option<bool>,
     #[serde(default)]
     pub letter_spacing: Option<f32>,
+    /// word-spacing: room added to each space, in pixels.
+    #[serde(default)]
+    pub word_spacing: f32,
+    /// Where its lines may break.
+    #[serde(default)]
+    pub breaks: Breaks,
     /// OpenType features, as CSS writes them: `"tnum" 1, "liga" 0`.
     #[serde(default)]
     pub features: Option<String>,

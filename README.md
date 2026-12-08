@@ -201,9 +201,9 @@ styles:
 
 | | |
 |---|---|
-| Layout | block, flexbox and grid ([Taffy](https://github.com/DioxusLabs/taffy)); `position` relative, absolute and fixed, each placed in its containing block as in a browser; margins, padding, borders, `box-sizing`, `min-`/`max-` sizes, `aspect-ratio`, `display: none`/`contents`; `inline-block`, `inline-flex` and pictures standing in lines of text, with `vertical-align`; `z-index` and stacking contexts, painted in a browser's order |
+| Layout | block, flexbox and grid ([Taffy](https://github.com/DioxusLabs/taffy)); `position` relative, absolute and fixed, each placed in its containing block as in a browser; margins, padding, borders, `box-sizing`, sizes by content (`min-content`, `max-content`, `fit-content`, `stretch`), `min-`/`max-` sizes, `aspect-ratio`, `display: none`/`contents`; `inline-block`, `inline-flex` and pictures standing in lines of text, with `vertical-align`; `z-index` and stacking contexts, painted in a browser's order |
 | Boxes | background colors, gradients (linear, radial and conic, repeating or not, with transition hints) and pictures, sized, placed and tiled (`background-size`, `-position`, `-repeat`); borders of every style (solid, dashed, dotted, double, groove, ridge, inset, outset, shaded as Chromium shades them), per-side colors and styles, widths in whole pixels as Chromium has them; `border-radius` (elliptical too); `box-shadow` (inset too); `outline` (every style) and `outline-offset`; `overflow: hidden` |
-| Text | runs of text with inline elements (`<b>`, `<span style>`…) in one paragraph, those with backgrounds, borders or padding too; font family, size, weight, style; `line-height`, `letter-spacing`, `text-align`, `text-transform`, `white-space`, `text-decoration` (underline, overline and line-through; solid, double, dotted, dashed and wavy; color, thickness and `text-underline-offset`; drawn across what an element holds, and broken around descenders, as Chromium places them), `text-shadow`, `-webkit-text-stroke` (with `paint-order`); `text-overflow: ellipsis` and `-webkit-line-clamp`; `background-clip: text`; OpenType features: `font-variant-numeric` (`tabular-nums`…), `font-variant-ligatures`, `font-kerning`, `font-feature-settings` |
+| Text | runs of text with inline elements (`<b>`, `<span style>`…) in one paragraph, those with backgrounds, borders or padding too; font family, size, weight, style; `line-height`, `letter-spacing`, `word-spacing`, `text-align`, `text-indent`, `text-transform`, `white-space`; lines broken where Chromium breaks them (not after the `/` of a URL), with `word-break`, `overflow-wrap`, `line-break` and `text-wrap: balance` or `pretty` (as Chromium evens them out); `text-decoration` (underline, overline and line-through; solid, double, dotted, dashed and wavy; color, thickness and `text-underline-offset`; drawn across what an element holds, and broken around descenders, as Chromium places them), `text-shadow`, `-webkit-text-stroke` (with `paint-order`); `text-overflow: ellipsis` and `-webkit-line-clamp`; `background-clip: text`; OpenType features: `font-variant-numeric` (`tabular-nums`…), `font-variant-ligatures`, `font-kerning`, `font-feature-settings` |
 | Effects | `opacity`, `transform` (3D functions too, flattened onto the page as Chromium does without perspective; `translate`, `rotate` and `scale` too, with their axes) with `transform-origin`; `backface-visibility`; `filter`: `blur`, `drop-shadow`, `brightness`, `contrast`, `saturate`, `grayscale`, `sepia`, `invert`, `hue-rotate`, `opacity`; `mix-blend-mode` (every mode) and `isolation`; `clip-path` with `inset()`, `rect()`, `xywh()`, `circle()`, `ellipse()`, `polygon()`, `path()` and boxes; masks: `mask-image` with gradients or pictures, `mask-size`, `-position`, `-repeat`, `-origin`, `-clip`, `-composite` and `-mode`, the `mask` shorthand, and the `-webkit-` names |
 | Other | `<img>` with `object-fit` and `object-position`; inline `<svg>` (shapes, paths, groups, transforms, strokes with caps, joins and dashes, gradients); CSS colors including `hsl()`, `oklch()`, `color-mix()` and names; gradients in any color space (`in oklab`); `calc()`, `min()`, `max()`, `clamp()`; custom properties and `var()` |
 
@@ -221,7 +221,9 @@ for containing blocks, z-index and clipping (about 0.4/255);
 [`Borders.tsx`](bench/remotion/src/Borders.tsx) for border and outline
 styles (about 0.5/255);
 [`Decorations.tsx`](bench/remotion/src/Decorations.tsx) for text
-decorations (about 3.7/255, nearly all of it the text itself);
+decorations (about 3.4/255, nearly all of it the text itself);
+[`Breaks.tsx`](bench/remotion/src/Breaks.tsx) for where lines break
+(about 2.8/255);
 [`Clipping.tsx`](bench/remotion/src/Clipping.tsx) for `clip-path` (about
 0.3/255). A background or mask image ngm can't draw, such as
 `image-set()` or `cross-fade()`, stops the render with an error saying so;
@@ -259,7 +261,7 @@ same way and never an error: a project that renders in Remotion renders
 in ngm. Which values Chromium takes is checked against Chromium itself
 (`crates/ngm/src/dom/css-data.mjs`).
 
-Not yet: perspective (`perspective` and `perspective()` with 3D turns), floats, writing modes, multi-column layout, and
+Not yet: perspective (`perspective` and `perspective()` with 3D turns), floats, writing modes, multi-column layout, hyphenation (a line broken at a soft hyphen, `hyphens: auto`), and
 `:hover`-style states (a video has none).
 
 The drawing API, `"ngm/draw"`, is a function from time to shapes, for when

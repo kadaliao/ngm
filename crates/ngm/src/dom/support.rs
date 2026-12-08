@@ -145,7 +145,6 @@ const NOT_DONE: &[(&str, &[&str], &str)] = &[
     ("imageOrientation", &["from-image"], ""),
     ("imageRendering", &["auto", "smooth", "high-quality"], ""),
     ("initialLetter", &["normal"], ""),
-    ("lineBreak", &["auto", "loose", "normal", "strict"], ""),
     ("marginTrim", &["none"], ""),
     ("objectViewBox", &["none"], ""),
     ("offset", &["none", "auto"], ""),
@@ -153,7 +152,6 @@ const NOT_DONE: &[(&str, &[&str], &str)] = &[
     ("order", &["0"], "put the elements in the order they are to be shown"),
     ("webkitOrder", &["0"], "put the elements in the order they are to be shown"),
     ("overflowClipMargin", &["0", "0px", "padding-box"], ""),
-    ("overflowWrap", &["normal"], ""),
     ("positionArea", &["none"], ""),
     ("textAlignLast", &["auto"], ""),
     ("textBox", &["normal", "none"], ""),
@@ -163,9 +161,7 @@ const NOT_DONE: &[(&str, &[&str], &str)] = &[
     ("textEmphasis", &["none"], ""),
     ("textEmphasisStyle", &["none"], ""),
     ("textFit", &["none"], ""),
-    ("textIndent", &["0", "0px"], "use padding or margin"),
     ("textUnderlinePosition", &["auto"], ""),
-    ("textWrapStyle", &["auto", "stable"], ""),
     ("transformBox", &["view-box", "border-box"], ""),
     ("transformStyle", &["flat"], ""),
     ("webkitTransformOriginX", &["50%"], "use transform-origin"),
@@ -183,8 +179,7 @@ const NOT_DONE: &[(&str, &[&str], &str)] = &[
     ("webkitMaskPositionX", &["0%", "0", "0px", "left"], "use mask-position"),
     ("webkitMaskPositionY", &["0%", "0", "0px", "top"], "use mask-position"),
     ("webkitTextSecurity", &["none"], ""),
-    ("wordBreak", &["normal"], ""),
-    ("wordSpacing", &["normal", "0", "0px"], ""),
+    ("wordBreak", &["normal", "break-all", "keep-all", "break-word"], ""),
     ("writingMode", &["horizontal-tb", "lr", "lr-tb", "rl", "rl-tb"], ""),
     ("webkitWritingMode", &["horizontal-tb"], ""),
     ("zoom", &["1", "normal", "100%"], "use transform: scale()"),
@@ -310,6 +305,23 @@ pub fn check(name: &str, value: &str, cx: &Context) -> Result<(), String> {
                 Ok(())
             } else {
                 cant("")
+            }
+        }
+        // Taffy's least and greatest sizes are lengths: not sized by
+        // what the box holds.
+        "minWidth" | "minHeight" | "maxWidth" | "maxHeight" | "minInlineSize" | "minBlockSize" | "maxInlineSize" | "maxBlockSize" => {
+            if words.iter().any(|w| w.contains("content") || matches!(*w, "stretch" | "-webkit-fill-available")) {
+                cant("give it as a length")
+            } else {
+                Ok(())
+            }
+        }
+        // A percentage is of the space's own width.
+        "wordSpacing" => {
+            if lower.contains('%') && !matches!(lower.as_str(), "0%" | "-0%") {
+                cant("give it in px or em")
+            } else {
+                Ok(())
             }
         }
         "backgroundAttachment" => {

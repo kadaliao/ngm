@@ -6,9 +6,9 @@ use std::ops::Range;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use parley::{Alignment, AlignmentOptions, FontContext, FontFamily, FontFeatures, FontStyle, FontVariations, FontWeight, InlineBox, VerticalAlign, Layout, LayoutContext, LineHeight, PositionedLayoutItem, StyleProperty};
+use parley::{Alignment, AlignmentOptions, BreakReason, FontContext, FontFamily, FontFeatures, FontStyle, FontVariations, FontWeight, IndentOptions, InlineBox, Layout, LayoutContext, LineHeight, PositionedLayoutItem, StyleProperty, VerticalAlign, YieldData};
 
-use crate::display::{Atomic, Decoration, LineStyle, Thickness, VAlign};
+use crate::display::{Atomic, Breaks, Decoration, LineBreak, LineStyle, OverflowWrap, Thickness, VAlign, WordBreak, WrapStyle};
 use vello::kurbo::{Affine, BezPath, Circle, Join, PathEl, Point, Rect, Shape, Stroke};
 use vello::peniko::{Color, Fill, StyleRef};
 use vello::{Glyph, Scene};
@@ -33,6 +33,8 @@ struct RunKey {
     after: u32,
     atomic: Option<[u32; 3]>,
     valign: (u8, u32),
+    word_spacing: u32,
+    breaks: Breaks,
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -46,6 +48,9 @@ struct Key {
     /// Cut short: -webkit-line-clamp, text-overflow's width.
     clamp: Option<u32>,
     ellipsis: Option<u32>,
+    /// text-indent: pixels, fraction, each-line, hanging.
+    indent: Option<(u32, u32, bool, bool)>,
+    wrap: WrapStyle,
 }
 
 /// A run with the node's defaults filled in.
@@ -62,6 +67,8 @@ struct Run {
     after: f32,
     atomic: Option<Atomic>,
     valign: VAlign,
+    word_spacing: f32,
+    breaks: Breaks,
 }
 
 /// The character an inline box stands on in the text.
@@ -116,6 +123,8 @@ fn runs(node: &TextNode) -> Vec<Run> {
             after: s.after,
             atomic: s.atomic,
             valign: s.valign,
+            word_spacing: s.word_spacing,
+            breaks: s.breaks,
         })
         .collect()
 }
@@ -149,6 +158,9 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
         ranges.push(start..text.len());
     }
     let mut builder = layouts.ranged_builder(fonts, &text, 1.0, true);
+    // Where Chromium breaks between ASCII punctuation (not after the
+    // `/` in a URL), and after any run of spaces.
+    builder.set_line_break_override(Some(CHROMIUM_BREAKS));
     // None is CSS's `normal`: the font's own ascent, descent and gap.
     let line_height = node.line_height.map_or(LineHeight::MetricsRelative(1.0), LineHeight::FontSizeRelative);
     builder.push_default(StyleProperty::LineHeight(line_height));
@@ -180,6 +192,36 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
         if r.atomic.is_none() && r.valign != VAlign::Baseline {
             builder.push(StyleProperty::VerticalAlign(vertical(r.valign)), range.clone());
         }
+        if r.word_spacing != 0.0 {
+            builder.push(StyleProperty::WordSpacing(r.word_spacing), range.clone());
+        }
+        builder.push(
+            StyleProperty::WordBreak(match r.breaks.word {
+                WordBreak::Normal => parley::WordBreak::Normal,
+                WordBreak::BreakAll => parley::WordBreak::BreakAll,
+                WordBreak::KeepAll => parley::WordBreak::KeepAll,
+            }),
+            range.clone(),
+        );
+        builder.push(
+            StyleProperty::OverflowWrap(match r.breaks.overflow {
+                OverflowWrap::Normal => parley::OverflowWrap::Normal,
+                OverflowWrap::BreakWord => parley::OverflowWrap::BreakWord,
+                OverflowWrap::Anywhere => parley::OverflowWrap::Anywhere,
+            }),
+            range.clone(),
+        );
+        // Chromium's `auto` lets small kana and the like start a line, as
+        // `normal` does.
+        builder.push(
+            StyleProperty::LineBreak(match r.breaks.line {
+                LineBreak::Auto | LineBreak::Normal => parley::LineBreak::Normal,
+                LineBreak::Loose => parley::LineBreak::Loose,
+                LineBreak::Strict => parley::LineBreak::Strict,
+                LineBreak::Anywhere => parley::LineBreak::Anywhere,
+            }),
+            range.clone(),
+        );
     }
     let mut layout = builder.build(&text);
     let alignment = match align {
@@ -189,8 +231,242 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
         _ => Alignment::Start,
     };
     layout.set_alignment(alignment, AlignmentOptions::default());
-    layout.break_all_lines(max_width);
+    // A percentage of the width the text wraps in; of none, when sized
+    // by its content.
+    let indent = node.indent.map_or(0.0, |i| i.px + i.fraction * max_width.unwrap_or(0.0));
+    let options = node.indent.map_or(IndentOptions::default(), |i| IndentOptions { each_line: i.each_line, hanging: i.hanging });
+    layout.set_text_indent(indent, options);
+    break_lines(&mut layout, max_width, node.wrap, node.indent.is_some_and(|i| i.hanging).then_some(indent).unwrap_or(0.0));
     (layout, ranges)
+}
+
+/// Chromium's breaks between ASCII characters (parley's table of them),
+/// except between letters and digits, where the line breaker decides:
+/// there the table only says what `word-break: normal` does anyway, and
+/// would keep `break-all` from breaking words.
+static CHROMIUM_BREAKS: &parley::LineBreakOverrideFn = &(chromium_breaks as fn(parley::LineBreakContext) -> Option<bool>);
+
+fn chromium_breaks(cx: parley::LineBreakContext) -> Option<bool> {
+    if cx.before.is_ascii_alphanumeric() && cx.after.is_ascii_alphanumeric() {
+        return None;
+    }
+    (parley::CHROMIUM_LINE_BREAK_OVERRIDE)(cx)
+}
+
+/// The text parley lays out for `runs`: a box, and the room before and
+/// after one, on a U+FFFC.
+fn text_of(runs: &[Run]) -> String {
+    let mut text = String::new();
+    for r in runs {
+        if r.before > 0.0 {
+            text.push(BOX);
+        }
+        match r.atomic {
+            Some(_) => text.push(BOX),
+            None => text.push_str(&r.text),
+        }
+        if r.after > 0.0 {
+            text.push(BOX);
+        }
+    }
+    text
+}
+
+/// Lines `balance` evens out: Chromium's limit.
+const MAX_BALANCED_LINES: usize = 6;
+/// The lines at a paragraph's end `pretty` breaks again.
+const PRETTY_LINES: usize = 4;
+
+/// Breaks the layout's lines within `width` as text-wrap-style has it,
+/// as Chromium does (measured from its render). `auto` fills each line
+/// in turn. `balance` breaks the first paragraph (up to a forced break)
+/// of at most 6 lines into as many lines, as even as can be: the least
+/// sum of the squares of the room left on each. `pretty` takes a
+/// paragraph whose last line is one word on less than a third of the
+/// width, and breaks its last 4 lines leaving the least sum of squares
+/// of the room on all but the last, a last line of one word costing more
+/// than any of that. Neither touches a paragraph a line of which
+/// overflows or breaks inside a word. `soft_indent` is that of lines
+/// after the first (`hanging`).
+fn break_lines(layout: &mut Layout<u32>, width: Option<f32>, wrap: WrapStyle, soft_indent: f32) {
+    let Some(width) = width.filter(|w| *w > 0.0 && wrap != WrapStyle::Auto) else {
+        layout.break_all_lines(width);
+        return;
+    };
+    layout.break_all_lines(Some(width));
+    struct Greedy {
+        content: f32,
+        indent: f32,
+        reason: BreakReason,
+    }
+    let lines: Vec<Greedy> = layout
+        .lines()
+        .map(|l| {
+            let m = l.metrics();
+            Greedy { content: m.advance - m.hanging_advance, indent: m.indent, reason: l.break_reason() }
+        })
+        .collect();
+    // The windows to break again: their first line, how many lines, and
+    // how many they may become (None: any number).
+    let mut windows: Vec<(usize, usize, Option<usize>)> = Vec::new();
+    let mut start = 0;
+    for (i, l) in lines.iter().enumerate() {
+        let end = matches!(l.reason, BreakReason::Explicit | BreakReason::None) || i + 1 == lines.len();
+        if !end {
+            continue;
+        }
+        let paragraph = &lines[start..=i];
+        let n = paragraph.len();
+        let clean = paragraph.iter().all(|l| l.content <= width - l.indent + 0.01 && l.reason != BreakReason::Emergency);
+        match wrap {
+            WrapStyle::Balance if start == 0 && (2..=MAX_BALANCED_LINES).contains(&n) && clean => windows.push((0, n, Some(n))),
+            WrapStyle::Pretty if n >= 2 && clean => {
+                let last = &paragraph[n - 1];
+                if last.content < (width - last.indent) / 3.0 {
+                    let k = n.min(PRETTY_LINES);
+                    windows.push((start + n - k, k, None));
+                }
+            }
+            _ => {}
+        }
+        if wrap == WrapStyle::Balance {
+            break;
+        }
+        start = i + 1;
+    }
+    if windows.is_empty() {
+        return;
+    }
+    // Each line's widest: None fills it as far as the width goes.
+    let mut plan: Vec<Option<f32>> = vec![None; lines.len()];
+    let mut breaker = layout.break_lines();
+    breaker.state_mut().set_layout_max_advance(width);
+    let mut at = 0;
+    let mut changed = false;
+    for (first, _, fixed) in windows {
+        // Up to the window as before.
+        breaker.state_mut().set_line_max_advance(width);
+        while at < first {
+            breaker.break_next();
+            at += 1;
+        }
+        let saved = breaker.state().clone();
+        // Where its lines could end: the advance up to each place a line
+        // may break, and the content (without the space hanging there).
+        let first_indent = lines[first].indent;
+        let mut places: Vec<(f32, f32)> = Vec::new();
+        let mut room = f32::INFINITY;
+        loop {
+            breaker.revert_to(saved.clone());
+            breaker.state_mut().set_layout_max_advance(f32::INFINITY);
+            breaker.state_mut().set_line_max_advance(room);
+            let Some(YieldData::LineBreak(line)) = breaker.break_next() else { break };
+            let content = line.metrics.advance - line.metrics.hanging_advance;
+            if line.reason == BreakReason::Emergency || content > room - first_indent + 0.01 || places.last().is_some_and(|p| p.0 <= line.metrics.advance + 0.01) {
+                break;
+            }
+            places.push((line.metrics.advance, content));
+            room = content + first_indent - 0.25;
+            if content <= 0.0 {
+                break;
+            }
+        }
+        places.reverse();
+        breaker.revert_to(saved.clone());
+        breaker.state_mut().set_layout_max_advance(width);
+        let chosen = choose(&places, fixed, width, first_indent, soft_indent, wrap);
+        // Its lines as chosen.
+        let Some(chosen) = chosen else { continue };
+        for (i, content) in chosen.iter().enumerate() {
+            let indent = if i == 0 { first_indent } else { soft_indent };
+            plan.resize(plan.len().max(first + i + 1), None);
+            plan[first + i] = Some(content + indent + 0.25);
+        }
+        changed = true;
+        at = first;
+    }
+    drop(breaker);
+    if !changed {
+        return;
+    }
+    let mut breaker = layout.break_lines();
+    breaker.state_mut().set_layout_max_advance(width);
+    let mut i = 0;
+    loop {
+        let room = plan.get(i).copied().flatten();
+        breaker.state_mut().set_line_max_advance(room.unwrap_or(width));
+        if breaker.break_next().is_none() {
+            break;
+        }
+        if room.is_some() {
+            // Aligned in the whole width, as the other lines are.
+            breaker.set_prior_line_width(width);
+        }
+        i += 1;
+    }
+    breaker.finish();
+}
+
+/// The lines a window of text is broken into for `balance` or `pretty`
+/// (see `break_lines`): their content widths. `places`: the advance and
+/// content width from the window's start to each place a line may end,
+/// the last the window's end. None if there is nothing to choose.
+fn choose(places: &[(f32, f32)], fixed: Option<usize>, width: f32, first_indent: f32, soft_indent: f32, wrap: WrapStyle) -> Option<Vec<f32>> {
+    let n = places.len();
+    if n < 2 {
+        return None;
+    }
+    // From place p (0 the start, i the end of places[i - 1]) to place q.
+    let content = |p: usize, q: usize| places[q - 1].1 - if p == 0 { 0.0 } else { places[p - 1].0 };
+    let room = |line: usize| width - if line == 0 { first_indent } else { soft_indent };
+    let lines = fixed.unwrap_or(n);
+    const ALONE: f64 = 1e12;
+    // best[k][q]: the least cost of k lines ending at place q.
+    let mut best = vec![vec![f64::INFINITY; n + 1]; lines + 1];
+    let mut back = vec![vec![0usize; n + 1]; lines + 1];
+    best[0][0] = 0.0;
+    for k in 1..=lines {
+        for q in 1..=n {
+            for p in 0..q {
+                if !best[k - 1][p].is_finite() {
+                    continue;
+                }
+                let w = content(p, q);
+                let r = room(k - 1);
+                if w > r + 0.01 {
+                    continue;
+                }
+                let slack = (r - w) as f64;
+                let cost = match wrap {
+                    WrapStyle::Pretty if q == n => {
+                        if q - p == 1 { ALONE } else { 0.0 }
+                    }
+                    _ => slack * slack,
+                };
+                let c = best[k - 1][p] + cost;
+                if c < best[k][q] {
+                    best[k][q] = c;
+                    back[k][q] = p;
+                }
+            }
+        }
+    }
+    let k = match fixed {
+        Some(k) => k,
+        None => (1..=lines).min_by(|a, b| best[*a][n].total_cmp(&best[*b][n]))?,
+    };
+    if !best[k][n].is_finite() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(k);
+    let mut q = n;
+    for k in (1..=k).rev() {
+        let p = back[k][q];
+        out.push(content(p, q));
+        q = p;
+    }
+    out.reverse();
+    Some(out)
 }
 
 const ELLIPSIS: &str = "\u{2026}";
@@ -544,6 +820,8 @@ impl Text {
                     after: r.after.to_bits(),
                     atomic: r.atomic.map(|a| [a.width.to_bits(), a.height.to_bits(), a.baseline.map_or(u32::MAX, f32::to_bits)]),
                     valign: valign_key(r.valign),
+                    word_spacing: r.word_spacing.to_bits(),
+                    breaks: r.breaks,
                 })
                 .collect(),
             max_width: max_width.map(f32::to_bits),
@@ -552,6 +830,8 @@ impl Text {
             strut: (node.size.to_bits(), node.weight.to_bits(), node.font.clone()),
             clamp: node.clamp,
             ellipsis: node.ellipsis.map(f32::to_bits),
+            indent: node.indent.map(|i| (i.px.to_bits(), i.fraction.to_bits(), i.each_line, i.hanging)),
+            wrap: node.wrap,
         };
         if self.cache.len() >= CACHE_LIMIT && !self.cache.contains_key(&key) {
             self.cache.clear();
@@ -564,7 +844,7 @@ impl Text {
                 return layout;
             }
             // The ellipsis, in the block's font.
-            let dots = [Run { text: ELLIPSIS.into(), size: node.size, weight: node.weight, font: node.font.clone().unwrap_or_else(|| DEFAULT_FONT.to_string()), italic: node.italic, spacing: 0.0, features: None, before: 0.0, after: 0.0, atomic: None, valign: VAlign::Baseline }];
+            let dots = [Run { text: ELLIPSIS.into(), size: node.size, weight: node.weight, font: node.font.clone().unwrap_or_else(|| DEFAULT_FONT.to_string()), italic: node.italic, spacing: 0.0, features: None, before: 0.0, after: 0.0, atomic: None, valign: VAlign::Baseline, word_spacing: 0.0, breaks: Breaks::default() }];
             let room = build(fonts, layouts, &dots, node, None, 0).0.width();
             match truncate(&layout, &runs, &ranges, node.clamp.map(|n| n as usize), node.ellipsis, max_width, room) {
                 Some(cut) => build(fonts, layouts, &cut, node, max_width, align).0,
@@ -706,6 +986,8 @@ impl Text {
             spans: Vec::new(),
             clamp: None,
             ellipsis: None,
+            indent: None,
+            wrap: WrapStyle::Auto,
         };
         let layout = self.layout(&node);
         let m = layout
@@ -747,9 +1029,17 @@ impl Text {
             [a, b, c, d, tx, ty] if a == 1.0 && b == 0.0 && c == 0.0 && d == 1.0 => Some((tx, ty)),
             _ => None,
         };
+        let text = text_of(&runs(node));
         let layout = self.layout(node);
         for line in layout.lines() {
             let lm = line.metrics();
+            // Chromium ends a line broken at a soft hyphen with a hyphen,
+            // and makes room for it.
+            let end = line.text_range().end;
+            if line.break_reason() == parley::BreakReason::Regular && end >= 2 && text.get(end - 2..end) == Some("\u{AD}") {
+                let words: String = text[line.text_range()].chars().filter(|c| *c != BOX && *c != '\u{AD}').collect();
+                return Err(format!("ngm can't break a line at a soft hyphen (U+00AD) yet, after \"{}\": Chromium ends the line with a hyphen (`hyphens: none` keeps the word whole)", words.trim()));
+            }
             // Where each box's lines start on the line: its waves run on
             // across its runs.
             let mut starts: HashMap<u32, f64> = HashMap::new();
@@ -1182,6 +1472,37 @@ mod tests {
             }
         }
         out
+    }
+
+    /// The text of each line of `json` laid out within `width`.
+    fn lines_of(text: &mut Text, json: &str, width: f32) -> Vec<String> {
+        let mut node: TextNode = serde_json::from_str(json).unwrap();
+        node.max_width = Some(width);
+        let all = text_of(&runs(&node));
+        text.layout(&node).lines().map(|l| all[l.text_range()].trim_end().to_string()).collect()
+    }
+
+    #[test]
+    fn lines_break_where_chromium_breaks_them() {
+        let mut text = Text::default();
+        let node = |s: &str, extra: &str| format!(r#"{{"text":"","size":20,"font":"Arial","spans":[{{"text":"{s}"{extra}}}]{}}}"#, "");
+        let wrap = |s: &str, w: &str| format!(r#"{{"text":"","size":20,"font":"Arial","wrap":"{w}","spans":[{{"text":"{s}"}}]}}"#);
+        // Not after the slashes of a URL (Chromium's table for ASCII).
+        let url = "See https://example.com/a/very/long";
+        assert_eq!(lines_of(&mut text, &node(url, ""), 200.0), ["See", "https://example.com/a/very/long"]);
+        // break-all breaks inside words all the same.
+        let long = r#","breaks":{"word":"break-all"}"#;
+        assert_eq!(lines_of(&mut text, &node("Pneumonoultramicroscopic", long), 150.0).len(), 2);
+        // balance and pretty, as Chromium broke these.
+        let fox = "the quick brown fox jumps over the lazy dog";
+        assert_eq!(lines_of(&mut text, &wrap(fox, "auto"), 200.0), ["the quick brown fox", "jumps over the lazy", "dog"]);
+        assert_eq!(lines_of(&mut text, &wrap(fox, "balance"), 200.0), ["the quick brown", "fox jumps over", "the lazy dog"]);
+        assert_eq!(lines_of(&mut text, &wrap("the quick brown fox jumps over the lazy dogs", "pretty"), 200.0), ["the quick brown", "fox jumps over the", "lazy dogs"]);
+        // A last line of a third of the width or more stays.
+        assert_eq!(lines_of(&mut text, &wrap("the quick brown fox jumps over the lazy dogs and the extraordinarily", "pretty"), 200.0).last().unwrap(), "extraordinarily");
+        // Balanced with the first line indented.
+        let indented = format!(r#"{{"text":"","size":20,"font":"Arial","wrap":"balance","indent":{{"px":40}},"spans":[{{"text":"{fox}"}}]}}"#);
+        assert_eq!(lines_of(&mut text, &indented, 200.0), ["the quick", "brown fox jumps", "over the lazy dog"]);
     }
 
     #[test]

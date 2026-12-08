@@ -9,7 +9,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use super::css::{self, Length, Rgba, Shadow, Units};
-use crate::display::{LineStyle, Thickness};
+use crate::display::{Breaks, Indent, LineBreak, LineStyle, OverflowWrap, Thickness, WordBreak, WrapStyle};
 use super::sheet::Registered;
 
 /// Properties React writes as bare numbers, without "px".
@@ -916,6 +916,19 @@ pub struct Computed {
     /// A multiple of the font size; None is `normal`.
     pub line_height: Option<f32>,
     pub letter_spacing: f32,
+    /// word-spacing, in pixels.
+    pub word_spacing: f32,
+    /// word-break, overflow-wrap and line-break; `word-break:
+    /// break-word` is overflow-wrap: anywhere whatever that says.
+    pub breaks: Breaks,
+    pub break_word: bool,
+    /// text-indent; None is 0.
+    pub indent: Option<Indent>,
+    /// text-wrap-style.
+    pub wrap_style: WrapStyle,
+    /// hyphens isn't `none`: a soft hyphen is a place to break, shown as
+    /// a hyphen when the line breaks there.
+    pub hyphens: bool,
     pub text_align: Rc<str>,
     pub text_transform: Rc<str>,
     pub white_space: WhiteSpace,
@@ -1000,6 +1013,12 @@ impl Computed {
             italic: false,
             line_height: None,
             letter_spacing: 0.0,
+            word_spacing: 0.0,
+            breaks: Breaks::default(),
+            break_word: false,
+            indent: None,
+            wrap_style: WrapStyle::Auto,
+            hyphens: true,
             text_align: "start".into(),
             text_transform: "none".into(),
             white_space: WhiteSpace::Normal,
@@ -1091,6 +1110,13 @@ impl Computed {
                     "color" => p.color = initial.color,
                     "lineHeight" => p.line_height = None,
                     "letterSpacing" => p.letter_spacing = 0.0,
+                    "wordSpacing" => p.word_spacing = 0.0,
+                    "wordBreak" => (p.breaks.word, p.break_word) = (WordBreak::Normal, false),
+                    "overflowWrap" => p.breaks.overflow = OverflowWrap::Normal,
+                    "lineBreak" => p.breaks.line = LineBreak::Auto,
+                    "textIndent" => p.indent = None,
+                    "textWrapStyle" => p.wrap_style = WrapStyle::Auto,
+                    "hyphens" => p.hyphens = true,
                     "textAlign" => p.text_align = initial.text_align.clone(),
                     "textTransform" => p.text_transform = initial.text_transform.clone(),
                     "whiteSpace" => p.white_space = WhiteSpace::Normal,
@@ -1144,6 +1170,63 @@ impl Computed {
             Some("normal") => 0.0,
             Some(v) => css::length(v).and_then(|l| l.px(&units, font_size)).unwrap_or(0.0),
         };
+        let word_spacing = match get("wordSpacing") {
+            None => parent.word_spacing,
+            Some("normal") => 0.0,
+            Some(v) => css::length(v).and_then(|l| l.px(&units, 0.0)).unwrap_or(0.0),
+        };
+        let mut breaks = parent.breaks;
+        let mut break_word = parent.break_word;
+        match get("wordBreak") {
+            Some("break-all") => (breaks.word, break_word) = (WordBreak::BreakAll, false),
+            Some("keep-all") => (breaks.word, break_word) = (WordBreak::KeepAll, false),
+            Some("break-word") => (breaks.word, break_word) = (WordBreak::Normal, true),
+            Some(_) => (breaks.word, break_word) = (WordBreak::Normal, false),
+            None => {}
+        }
+        match get("overflowWrap") {
+            Some("anywhere") => breaks.overflow = OverflowWrap::Anywhere,
+            Some("break-word") => breaks.overflow = OverflowWrap::BreakWord,
+            Some(_) => breaks.overflow = OverflowWrap::Normal,
+            None => {}
+        }
+        match get("lineBreak") {
+            Some("loose") => breaks.line = LineBreak::Loose,
+            Some("normal") => breaks.line = LineBreak::Normal,
+            Some("strict") => breaks.line = LineBreak::Strict,
+            Some("anywhere") => breaks.line = LineBreak::Anywhere,
+            Some(_) => breaks.line = LineBreak::Auto,
+            None => {}
+        }
+        // A length or percentage (of the width the text wraps in), with
+        // each-line and hanging.
+        let indent = match get("textIndent") {
+            None => parent.indent,
+            Some(v) => {
+                let mut indent = Indent::default();
+                for w in css::split(v, ' ') {
+                    match w {
+                        "each-line" => indent.each_line = true,
+                        "hanging" => indent.hanging = true,
+                        _ => {
+                            if let Some(l) = css::length(w) {
+                                let px = l.px(&units, 0.0).unwrap_or(0.0);
+                                indent.px = px;
+                                indent.fraction = (l.px(&units, 100.0).unwrap_or(px) - px) / 100.0;
+                            }
+                        }
+                    }
+                }
+                (indent.px != 0.0 || indent.fraction != 0.0).then_some(indent)
+            }
+        };
+        let wrap_style = match get("textWrapStyle") {
+            None => parent.wrap_style,
+            Some("balance") => WrapStyle::Balance,
+            Some("pretty") => WrapStyle::Pretty,
+            Some(_) => WrapStyle::Auto,
+        };
+        let hyphens = get("hyphens").map_or(parent.hyphens, |v| v != "none");
         let font_weight = match get("fontWeight") {
             None => parent.font_weight,
             Some("normal") => 400.0,
@@ -1241,6 +1324,12 @@ impl Computed {
             },
             line_height,
             letter_spacing,
+            word_spacing,
+            breaks,
+            break_word,
+            indent,
+            wrap_style,
+            hyphens,
             text_align: get("textAlign").map_or_else(|| parent.text_align.clone(), Rc::from),
             text_transform: get("textTransform").map_or_else(|| parent.text_transform.clone(), Rc::from),
             white_space,

@@ -24,5 +24,11 @@ published on crates.io, with these changes:
   items (`src/compute/flexbox.rs`, `generate_anonymous_flex_items`) and
   block children (`src/compute/block.rs`,
   `determine_content_based_container_width`) are sized.
+- A flex item whose cross size is a sizing keyword (`width: min-content`
+  in a column, `height: fit-content` in a row…) is measured at that size
+  when its flex basis is found (`src/compute/flexbox.rs`,
+  `determine_flex_base_size`). As published, the keyword was resolved only
+  for the cross size afterwards, so a column's `width: min-content` item
+  was as narrow as its narrowest word but only one line tall.
 
 Benches, tests and examples are left out.

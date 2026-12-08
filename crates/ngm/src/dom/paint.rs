@@ -76,6 +76,14 @@ fn lpa(v: Option<&str>, u: &Units, calcs: &Calcs, missing: LengthPercentageAuto)
 }
 
 fn dim(v: Option<&str>, u: &Units, calcs: &Calcs) -> Dimension {
+    // Sized by what the box holds, or stretched to fill its container.
+    match v.map(str::trim) {
+        Some("min-content" | "-webkit-min-content") => return Dimension::min_content(),
+        Some("max-content" | "-webkit-max-content") => return Dimension::max_content(),
+        Some("fit-content" | "-webkit-fit-content") => return Dimension::fit_content(),
+        Some("stretch" | "-webkit-fill-available") => return Dimension::stretch(),
+        _ => {}
+    }
     match laid(v, u, calcs) {
         None | Some(Laid::Auto) => Dimension::auto(),
         Some(Laid::Percent(p)) => Dimension::percent(p),
@@ -314,7 +322,7 @@ pub fn layout_style(c: &Computed, u: &Units, calcs: &Calcs) -> Style {
         s.flex_shrink = v;
     }
     if let Some(v) = get("flexBasis") {
-        s.flex_basis = if v == "content" { Dimension::auto() } else { dim(Some(v), u, calcs) };
+        s.flex_basis = if v == "content" { Dimension::max_content() } else { dim(Some(v), u, calcs) };
     }
     if let Some(v) = get("alignItems").and_then(|v| v.parse().ok()) {
         s.align_items = v;

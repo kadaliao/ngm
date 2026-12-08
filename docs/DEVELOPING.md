@@ -158,10 +158,11 @@ until explained:
 | Compositing | bench/remotion | 30 | 1.36 |
 | Positioning | bench/remotion | 30 | 0.35 |
 | Clipping | bench/remotion | 30 | 0.32 |
-| Typography | bench/remotion | 60 | stops: `overflow-wrap: anywhere` |
+| Typography | bench/remotion | 60 | 1.51 |
 | Transforms | bench/remotion | 60 | 0.40 |
 | Borders | bench/remotion | 0 | 0.50 |
 | Decorations | bench/remotion | 0 | 3.39 |
+| Breaks | bench/remotion | 0 | 2.78 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -326,6 +327,31 @@ are noise: look at `uptime` first.
   the line. Underlines and overlines break around glyphs (from their
   outlines, skrifa) by min(thickness, 13) either side, and go under the
   text; line-throughs over it.
+- **Lines break where Chromium breaks them.** parley's
+  `CHROMIUM_LINE_BREAK_OVERRIDE` is Chromium's table for ASCII pairs (no
+  break after the `/` of a URL, always after a run of spaces); between
+  two letters or digits `text.rs` leaves it to the line breaker, whose
+  `break-all` the table would undo. Chromium's `line-break: auto` lets
+  small kana start a line, as parley's `Normal` does (parley's default is
+  `Strict`).
+- **text-wrap, measured from Chromium** (`text.rs`, `break_lines`).
+  `balance`: only the first paragraph (up to a forced break), only if
+  it is 2 to 6 lines, none of which overflows or breaks inside a word;
+  as many lines, chosen for the least sum of the squares of the room
+  left on each, the last too. `pretty`: each paragraph whose last line
+  is one word on less than a third of the width; its last 4 lines,
+  chosen for the least sum of squares on all but the last, a one-word
+  last line costing more than any of that, ties to the earlier break.
+  Balanced lines are aligned in the whole width, and the box is as wide
+  as it would be otherwise. Where a line can break is found by asking
+  parley's line breaker (one long line, then shorter ones), so the
+  choice sees the same opportunities parley does.
+- **text-indent is an element's first line**: the first run of text in
+  a block (not one after a block in it, even an empty one; positioned
+  boxes don't count), every run in a flex or grid box, and every block
+  that inherits it. A percentage is of the width the text wraps in, and
+  counts as 0 when the box is sized by its content. Centered text is
+  centered in what the indent leaves; right-aligned text doesn't move.
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma
@@ -336,6 +362,11 @@ are noise: look at `uptime` first.
 ## Not done yet
 
 - `<canvas>` 2D (including `measureText`, which some layout code uses).
+- A line broken at a soft hyphen (Chromium adds the hyphen and makes room
+  for it), `hyphens: auto`; `min-content` and the other keywords in
+  `min-`/`max-` sizes (Taffy takes lengths there). All stop the render.
+- `word-break: keep-all` in Japanese: ICU4X breaks between 々 and a
+  small kana, Chromium doesn't.
 - Chromium's 13px default size for `font-family: monospace` alone.
 - Perspective, floats (see README "Not yet").
 - In a stacking context, the flow is painted box by box (background, then
