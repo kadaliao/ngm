@@ -165,9 +165,11 @@ Thai numbers, with their common regions. A locale, option or time zone that
 isn't there stops the render and says so, rather than writing the number
 some other way.
 
-Pictures (PNG, JPEG, WebP, GIF, AVIF) can also be imported as files:
-`import logo from "./logo.png"` gives its path. TypeScript and JSX are
-compiled when a file is loaded ([oxc](https://oxc.rs)).
+Pictures (PNG, JPEG, WebP, GIF, AVIF) come from `staticFile()`, from
+URLs (downloaded once and kept, as fonts are), from `data:` URLs, or
+imported as files: `import logo from "./logo.png"` gives its path.
+TypeScript and JSX are compiled when a file is loaded
+([oxc](https://oxc.rs)).
 
 npm packages in the project's `node_modules` are imported as a bundler for
 the browser would: `exports` conditions, then `browser`, `module`, `main`.

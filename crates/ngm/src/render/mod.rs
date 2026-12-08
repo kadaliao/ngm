@@ -470,7 +470,12 @@ impl Painter {
         if let Some(b) = self.images.get(&(src.to_string(), 0)) {
             return Ok(b.clone());
         }
-        let decoded = image::open(src).map_err(|e| format!("{src}: {e}"))?.into_rgba8();
+        let decoded = image::ImageReader::open(src)
+            .and_then(|r| r.with_guessed_format())
+            .map_err(|e| format!("{src}: {e}"))?
+            .decode()
+            .map_err(|e| format!("{src}: {e}"))?
+            .into_rgba8();
         let (width, height) = decoded.dimensions();
         let data = ImageData { data: Blob::new(Arc::new(decoded.into_raw())), format: ImageFormat::Rgba8, alpha_type: ImageAlphaType::Alpha, width, height };
         let brush = ImageBrush::new(data).with_quality(ImageQuality::Medium);

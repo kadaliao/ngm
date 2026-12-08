@@ -1733,7 +1733,7 @@ impl Lowering<'_, '_> {
                 let assets = self.assets;
                 let mut picture = |src: &str| -> Result<(String, (u32, u32)), String> {
                     let path = assets.path(src)?;
-                    let size = assets.size(&path)?;
+                    let size = assets.size(src, &path)?;
                     Ok((path, size))
                 };
                 for (i, img) in images.iter().enumerate().rev() {
@@ -1905,7 +1905,7 @@ impl Lowering<'_, '_> {
         let assets = self.assets;
         let mut picture = |src: &str| -> Result<(String, (u32, u32)), String> {
             let path = assets.path(src)?;
-            let size = assets.size(&path)?;
+            let size = assets.size(src, &path)?;
             Ok((path, size))
         };
         let mut out: Vec<Node> = Vec::new();
@@ -2066,7 +2066,7 @@ impl Lowering<'_, '_> {
                     let assets = self.assets;
                     let mut picture = |src: &str| -> Result<(String, (u32, u32)), String> {
                         let path = assets.path(src)?;
-                        let size = assets.size(&path)?;
+                        let size = assets.size(src, &path)?;
                         Ok((path, size))
                     };
                     for img in css::split(list, ',').iter().rev() {

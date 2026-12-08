@@ -183,8 +183,12 @@ impl Assets {
         if let Some(name) = src.strip_prefix("ngm-static:") {
             return Ok(self.public.join(name.trim_start_matches('/')).to_string_lossy().into_owned());
         }
-        if src.starts_with("http://") || src.starts_with("https://") || src.starts_with("data:") {
-            return Err(format!("{src}: pictures from the network or data: URLs aren't supported yet; use staticFile() or import the file"));
+        // From the network, downloaded once and kept; a data: URL, as a file.
+        if src.starts_with("http://") || src.starts_with("https://") {
+            return crate::fetch::get(src).map(|p| p.to_string_lossy().into_owned());
+        }
+        if src.starts_with("data:") {
+            return crate::fetch::data_file(src).map(|p| p.to_string_lossy().into_owned());
         }
         let path = Path::new(src);
         if path.is_absolute() && path.is_file() {
@@ -198,11 +202,20 @@ impl Assets {
         Err(format!("{src}: no such file"))
     }
 
-    fn size(&self, path: &str) -> Result<(u32, u32), String> {
+    /// The picture's size; errors name it by `src` (a data: URL cut short).
+    pub fn size(&self, src: &str, path: &str) -> Result<(u32, u32), String> {
         if let Some(s) = self.sizes.lock().unwrap().get(path) {
             return Ok(*s);
         }
-        let size = image::image_dimensions(path).map_err(|e| format!("{path}: {e}"))?;
+        // Read by what is in it: a download or a data: URL has no extension.
+        let size = image::ImageReader::open(path)
+            .and_then(|r| r.with_guessed_format())
+            .map_err(|e| format!("{path}: {e}"))?
+            .into_dimensions()
+            .map_err(|e| {
+                let name = if src.len() > 60 { format!("{}…", &src[..src.floor_char_boundary(60)]) } else { src.to_string() };
+                format!("{name}: {e} (ngm draws PNG, JPEG, WebP, GIF and AVIF pictures)")
+            })?;
         self.sizes.lock().unwrap().insert(path.to_string(), size);
         Ok(size)
     }
@@ -655,7 +668,7 @@ impl<'d> Builder<'d, '_> {
             "img" => {
                 let src = el.attr("src").ok_or("<img> without src")?;
                 let path = self.assets.path(&src)?;
-                let (w, h) = self.assets.size(&path)?;
+                let (w, h) = self.assets.size(&src, &path)?;
                 (Kind::Image(el, path, (w, h)), Some(Measure::Natural(w as f32, h as f32)))
             }
             "video" => {

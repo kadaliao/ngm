@@ -68,8 +68,15 @@ pub fn get(url: &str) -> Result<PathBuf, String> {
     Ok(get_all(&[url.to_string()])?.remove(0))
 }
 
+/// A name no other download (in this process or another) is writing to.
+fn part(path: &Path) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    path.with_extension(format!("part{}-{n}", std::process::id()))
+}
+
 fn download(url: &str, path: &Path) -> Result<(), String> {
-    let tmp = path.with_extension(format!("part{}", std::process::id()));
+    let tmp = part(path);
     let out = Command::new("curl")
         .args(["-fsSL", "--compressed", "--retry", "2", "--connect-timeout", "20", "--max-time", "120", "-A", USER_AGENT, "-o"])
         .arg(&tmp)
@@ -81,12 +88,27 @@ fn download(url: &str, path: &Path) -> Result<(), String> {
     if !out.status.success() || !tmp.is_file() {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!(
-            "{url}: download failed ({}); ngm downloads web fonts once, then keeps them in {}",
+            "{url}: download failed ({}); ngm downloads each file once, then keeps it in {}",
             String::from_utf8_lossy(&out.stderr).trim(),
             cache_dir().display()
         ));
     }
     std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// A file holding what a `data:` URL holds (written once, kept with the
+/// downloads), for what reads files.
+pub fn data_file(url: &str) -> Result<PathBuf, String> {
+    let path = cache_dir().join("data").join(hash(url));
+    if path.is_file() {
+        return Ok(path);
+    }
+    let bytes = data_url(url).ok_or_else(|| format!("{}…: a data: URL that can't be read", &url[..url.len().min(40)]))?;
+    std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| format!("{}: {e}", path.display()))?;
+    let tmp = part(&path);
+    std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
 }
 
 /// The bytes of a `data:` URL.
