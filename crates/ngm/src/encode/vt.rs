@@ -9,7 +9,8 @@ use super::ffi::*;
 pub struct Settings {
     pub width: u32,
     pub height: u32,
-    pub fps: i32,
+    /// Frames a second, as a ratio.
+    pub rate: (u32, u32),
     /// Bits per second.
     pub bitrate: i64,
     /// Frames between keyframes at most.
@@ -38,7 +39,7 @@ pub struct Session {
     raw: VTCompressionSessionRef,
     pool: CVPixelBufferPoolRef,
     output: Box<Mutex<Output>>,
-    fps: i32,
+    rate: (u32, u32),
 }
 
 // The session and its pool are thread-safe CF objects; the output is behind a mutex.
@@ -86,7 +87,7 @@ impl Session {
             set(kVTCompressionPropertyKey_RealTime, boolean(false), "RealTime")?;
             set(kVTCompressionPropertyKey_AllowFrameReordering, boolean(false), "AllowFrameReordering")?;
             set(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel, "ProfileLevel")?;
-            let n = number_i64(settings.fps as i64);
+            let n = number_i64((settings.rate.0 as f64 / settings.rate.1 as f64).round() as i64);
             // Advisory: some encoders ignore it.
             let _ = VTSessionSetProperty(raw, kVTCompressionPropertyKey_ExpectedFrameRate, n);
             CFRelease(n);
@@ -111,7 +112,7 @@ impl Session {
         if status != 0 || pool.is_null() {
             return Err(format!("CVPixelBufferPoolCreate failed: {status}"));
         }
-        Ok(Session { raw, pool, output, fps: settings.fps })
+        Ok(Session { raw, pool, output, rate: settings.rate })
     }
 
     /// A pixel buffer from the session's own pool, retained by the caller.
@@ -159,8 +160,8 @@ impl Session {
             VTCompressionSessionEncodeFrame(
                 self.raw,
                 buffer,
-                CMTimeMake(index, self.fps),
-                CMTimeMake(1, self.fps),
+                CMTimeMake(index * self.rate.1 as i64, self.rate.0 as i32),
+                CMTimeMake(self.rate.1 as i64, self.rate.0 as i32),
                 options.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),

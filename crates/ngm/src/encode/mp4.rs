@@ -51,7 +51,9 @@ pub struct Writer {
     mdat_start: u64,
     width: u32,
     height: u32,
-    fps: u32,
+    /// Frames a second as a ratio: the track's time scale is the first,
+    /// a frame lasts the second.
+    rate: (u32, u32),
     chunks: Vec<Option<Chunk>>,
     descriptions: Vec<(Vec<u8>, Vec<u8>)>,
     audio: Option<Audio>,
@@ -68,7 +70,7 @@ struct Audio {
 }
 
 impl Writer {
-    pub fn create(path: &Path, width: u32, height: u32, fps: u32, chunks: usize) -> Result<Writer, String> {
+    pub fn create(path: &Path, width: u32, height: u32, rate: (u32, u32), chunks: usize) -> Result<Writer, String> {
         let file = File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut w = Writer {
             file: BufWriter::with_capacity(8 << 20, file),
@@ -76,7 +78,7 @@ impl Writer {
             mdat_start: 0,
             width,
             height,
-            fps,
+            rate,
             chunks: (0..chunks).map(|_| None).collect(),
             descriptions: Vec::new(),
             audio: None,
@@ -178,7 +180,8 @@ impl Writer {
         // list hides the shift.
         let shift = pts.iter().enumerate().map(|(k, &p)| k as i64 - p).max().unwrap_or(0).max(0);
         let movie_scale = 1000u64;
-        let duration_ms = (n as u64 * movie_scale).div_ceil(self.fps as u64);
+        let (scale, tick) = (self.rate.0 as u64, self.rate.1 as u64);
+        let duration_ms = (n as u64 * tick * movie_scale).div_ceil(scale);
 
         let mut stbl = Vec::new();
         let mut stsd = u32be(self.descriptions.len() as u32);
@@ -188,9 +191,9 @@ impl Writer {
         stbl.extend(full(b"stsd", 0, 0, &stsd));
         let mut stts = u32be(1);
         stts.extend(u32be(n as u32));
-        stts.extend(u32be(1));
+        stts.extend(u32be(tick as u32));
         stbl.extend(full(b"stts", 0, 0, &stts));
-        let offsets: Vec<u32> = pts.iter().enumerate().map(|(k, &p)| (p + shift - k as i64) as u32).collect();
+        let offsets: Vec<u32> = pts.iter().enumerate().map(|(k, &p)| ((p + shift - k as i64) as u64 * tick) as u32).collect();
         if offsets.iter().any(|&o| o != 0) {
             let mut runs: Vec<(u32, u32)> = Vec::new();
             for &o in &offsets {
@@ -245,8 +248,8 @@ impl Writer {
         minf.extend(boxed(b"stbl", &stbl));
 
         let mut mdhd = vec![0; 8];
-        mdhd.extend(u32be(self.fps));
-        mdhd.extend(u32be(n as u32));
+        mdhd.extend(u32be(scale as u32));
+        mdhd.extend(u32be((n as u64 * tick) as u32));
         mdhd.extend([0x55, 0xc4, 0, 0]);
         let mut hdlr = vec![0; 4];
         hdlr.extend_from_slice(b"vide");
@@ -258,7 +261,7 @@ impl Writer {
 
         let mut elst = u32be(1);
         elst.extend(u32be(duration_ms as u32));
-        elst.extend(u32be(shift as u32));
+        elst.extend(u32be((shift as u64 * tick) as u32));
         elst.extend(u32be(0x0001_0000));
         let mut tkhd = vec![0; 8];
         tkhd.extend(u32be(1));

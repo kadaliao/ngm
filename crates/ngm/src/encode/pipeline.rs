@@ -133,7 +133,7 @@ impl Drawer {
         Ok(())
     }
 
-    fn draw(&mut self, frame: u64, fps: u32) -> Result<(), String> {
+    fn draw(&mut self, frame: u64, fps: f64) -> Result<(), String> {
         let result = self.instance.frame(frame)?;
         let faces = self.instance.take_fonts()?;
         self.add_fonts(&faces)?;
@@ -271,7 +271,7 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
     let chunk = settings.chunk.max(1);
     let n_chunks = frames.div_ceil(chunk) as usize;
     let gpu = Gpu::new()?;
-    let mp4 = Arc::new(Mutex::new(Writer::create(&settings.out, w, h, fps, n_chunks)?));
+    let mp4 = Arc::new(Mutex::new(Writer::create(&settings.out, w, h, meta.rate(), n_chunks)?));
     let placements = [Arc::new(Mutex::new(Vec::<Placement>::new())), Arc::new(Mutex::new(Vec::<Placement>::new()))];
     let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let cues: Arc<Mutex<Vec<Cue>>> = Arc::default();
@@ -292,7 +292,7 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
 
     // VideoToolbox: each frame it returns frees a slot.
     let session = if settings.vt {
-        let s = Session::new(&VtSettings { width: w, height: h, fps: fps as i32, bitrate: settings.vt_bitrate, keyframe_interval: chunk as i32 })?;
+        let s = Session::new(&VtSettings { width: w, height: h, rate: meta.rate(), bitrate: settings.vt_bitrate, keyframe_interval: chunk as i32 })?;
         Some(Arc::new(s))
     } else {
         None
@@ -323,7 +323,7 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
     let (free_tx, free_rx) = channel::<usize>();
     #[cfg(feature = "x264")]
     let (x_tx, x_thread) = if settings.x264 {
-        let mut encoder = super::x264::Encoder::new(w, h, Output::i420_stride(w), fps, &settings.preset, settings.crf, settings.x264_threads)?;
+        let mut encoder = super::x264::Encoder::new(w, h, Output::i420_stride(w), meta.rate(), &settings.preset, settings.crf, settings.x264_threads)?;
         let params = encoder.parameter_sets()?;
         let mut collector = Collector::new(placements[X264].clone(), mp4.clone(), Some(params));
         for slot in 0..X264_SLOTS {

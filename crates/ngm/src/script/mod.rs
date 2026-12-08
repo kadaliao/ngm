@@ -298,7 +298,15 @@ impl Script {
             out.push_str(&line);
             out.push('\n');
         }
-        let mut out = out.trim_end().to_string();
+        // A heading whose lines were all ngm's own goes too.
+        let lines: Vec<&str> = out.lines().collect();
+        let kept: Vec<&str> = lines
+            .iter()
+            .enumerate()
+            .filter(|(i, l)| l.trim() != "in the component tree:" || lines.get(i + 1).is_some_and(|n| n.starts_with("    ")))
+            .map(|(_, l)| *l)
+            .collect();
+        let mut out = kept.join("\n").trim_end().to_string();
         if let Some((path, l, c)) = first {
             if let Ok(text) = std::fs::read_to_string(&path) {
                 let lines: Vec<&str> = text.lines().collect();

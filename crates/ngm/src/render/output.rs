@@ -286,10 +286,10 @@ impl Output {
 
     /// Sets the finish for frame `index` (its grain changes 24 times a second).
     /// Takes effect at the next submission.
-    pub fn prepare(&self, queue: &wgpu::Queue, index: u64, fps: u32) {
+    pub fn prepare(&self, queue: &wgpu::Queue, index: u64, fps: f64) {
         let f = self.finish;
         let active = f.contrast != 1.0 || f.saturation != 1.0 || f.vignette != 0.0 || f.grain != 0.0;
-        let seed = (index as f64 * 24.0 / fps as f64).floor() as f32;
+        let seed = (index as f64 * 24.0 / fps).floor() as f32;
         let values = [f.contrast, f.saturation, f.vignette, f.grain, self.width as f32, self.height as f32, seed, if active { 1.0 } else { 0.0 }];
         queue.write_buffer(&self.look, 0, &values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
     }

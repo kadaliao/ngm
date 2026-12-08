@@ -487,6 +487,13 @@ are noise: look at `uptime` first.
   up to a multiple of 8 (`Output::i420_stride`, the last column repeated)
   and x264 is given the stride; VideoToolbox's NV12 surfaces take any even
   width. An odd size stops the render: H.264's 4:2:0 can't hold it.
+- **A frame rate is the number the composition gives** (`Meta::fps`,
+  29.97 too); the container and encoders take it as a ratio
+  (`Meta::rate`: 2997/100, 30000/1001 kept as that), the track's time
+  scale its first number and each frame lasting the second. A
+  composition is checked when it is the one picked, so one with a wrong
+  value (a width of `"1080"`, `fps: 0`) names itself and doesn't stop
+  the others.
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma

@@ -32,11 +32,21 @@ function frameCount(spec) {
 }
 
 function check(spec) {
+  const name = `composition ${spec.id ?? ""}`;
   for (const key of ["width", "height", "fps"]) {
-    if (spec[key] === undefined) throw new Error(`composition ${spec.id ?? ""}: ${key} is required`);
+    if (spec[key] === undefined) throw new Error(`${name}: ${key} is required`);
   }
-  if (!spec.component && !spec.render) throw new Error(`composition ${spec.id ?? ""}: give component (React) or render (ngm/draw)`);
-  frameCount(spec);
+  if (!spec.component && !spec.render) throw new Error(`${name}: give component (React) or render (ngm/draw)`);
+  // Whole numbers of pixels and frames; any rate above 0 (29.97 too).
+  const positive = (key, value, whole) => {
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || (whole && !Number.isInteger(value))) {
+      throw new Error(`${name}: ${key} must be a ${whole ? "whole number" : "number"} above 0, not ${typeof value === "string" ? JSON.stringify(value) : String(value)}`);
+    }
+  };
+  positive("width", spec.width, true);
+  positive("height", spec.height, true);
+  positive("fps", spec.fps, false);
+  positive(spec.durationInFrames === undefined ? "duration" : "durationInFrames", frameCount(spec), true);
 }
 
 /**
@@ -62,8 +72,8 @@ function collect(spec) {
   const { id, component, lazyComponent, durationInFrames, fps, width, height, defaultProps, calculateMetadata, schema } = spec;
   if (!component && !lazyComponent) throw new Error(`composition ${id}: give component or lazyComponent`);
   const c = { id, component, lazyComponent, durationInFrames, fps, width, height, defaultProps, calculateMetadata, schema };
-  // calculateMetadata may supply what's missing; it is checked once known.
-  if (!calculateMetadata && !lazyComponent) check(c);
+  // Checked when it is the one picked (calculateMetadata may supply what
+  // is missing): one that is wrong doesn't keep the others from rendering.
   compositions.push(c);
   return null;
 }

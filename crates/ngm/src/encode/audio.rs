@@ -19,12 +19,12 @@ pub struct Cue {
 
 /// Mixes `cues` over `frames` frames at `fps`: interleaved stereo at 48 kHz,
 /// or None if nothing plays.
-pub fn mix(cues: &mut [Cue], frames: u64, fps: u32) -> Result<Option<Vec<f32>>, String> {
+pub fn mix(cues: &mut [Cue], frames: u64, fps: f64) -> Result<Option<Vec<f32>>, String> {
     if cues.iter().all(|c| c.volume <= 0.0) {
         return Ok(None);
     }
     cues.sort_by(|a, b| (a.frame, &a.path).cmp(&(b.frame, &b.path)).then(a.time.total_cmp(&b.time)));
-    let at = |f: u64| (f as f64 * RATE as f64 / fps as f64).round() as usize;
+    let at = |f: u64| (f as f64 * RATE as f64 / fps).round() as usize;
     let total = at(frames);
     let mut out = vec![0f32; total * 2];
     let mut any = false;
@@ -73,16 +73,16 @@ pub fn mix(cues: &mut [Cue], frames: u64, fps: u32) -> Result<Option<Vec<f32>>, 
 
 /// The cue that carries `cues[i]` on into the next frame: same file, at
 /// the time it reaches.
-fn continuation(cues: &[Cue], i: usize, fps: u32) -> Option<&Cue> {
+fn continuation(cues: &[Cue], i: usize, fps: f64) -> Option<&Cue> {
     let c = &cues[i];
-    let expect = c.time + c.rate / fps as f64;
+    let expect = c.time + c.rate / fps;
     cues[i + 1..]
         .iter()
         .take_while(|n| n.frame <= c.frame + 1)
         .find(|n| n.frame == c.frame + 1 && n.path == c.path && (n.time - expect).abs() < 1e-3)
 }
 
-fn next_louder(cues: &[Cue], i: usize, fps: u32) -> bool {
+fn next_louder(cues: &[Cue], i: usize, fps: f64) -> bool {
     continuation(cues, i, fps).is_some_and(|n| n.volume > 0.0)
 }
 
@@ -93,7 +93,7 @@ mod tests {
     #[test]
     fn silence_is_none() {
         let mut cues = vec![Cue { frame: 0, path: PathBuf::from("/nonexistent"), time: 0.0, volume: 0.0, rate: 1.0 }];
-        assert!(mix(&mut cues, 1, 30).unwrap().is_none());
+        assert!(mix(&mut cues, 1, 30.0).unwrap().is_none());
     }
 }
 
@@ -131,7 +131,7 @@ mod mixing {
         std::fs::write(&path, b).unwrap();
         let cue = |frame: u64, volume: f32| Cue { frame, path: path.clone(), time: frame as f64 / 30.0, volume, rate: 1.0 };
         let mut cues = vec![cue(0, 0.0), cue(1, 1.0), cue(2, 1.0)];
-        let out = mix(&mut cues, 3, 30).unwrap().unwrap();
+        let out = mix(&mut cues, 3, 30.0).unwrap().unwrap();
         let level = 0.5 * std::f32::consts::FRAC_1_SQRT_2;
         // Frame 0 ramps from 0 to 1; frames 1 and 2 hold.
         assert!(out[0].abs() < 1e-3);

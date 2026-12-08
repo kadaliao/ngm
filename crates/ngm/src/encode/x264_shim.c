@@ -12,16 +12,17 @@ typedef struct {
 // Opens an encoder for I420 frames: CRF rate control, Rec. 709 limited range,
 // keyframes only where the caller forces them, NALs length-prefixed (4 bytes),
 // parameter sets only from shim_headers.
-shim_t *shim_open(int width, int height, int stride, int fps, const char *preset, float crf, int threads) {
+// Frames a second are fps_num / fps_den; a timestamp counts frames.
+shim_t *shim_open(int width, int height, int stride, int fps_num, int fps_den, const char *preset, float crf, int threads) {
     x264_param_t p;
     if (x264_param_default_preset(&p, preset, NULL) < 0) return NULL;
     p.i_width = width;
     p.i_height = height;
     p.i_csp = X264_CSP_I420;
-    p.i_fps_num = fps;
-    p.i_fps_den = 1;
-    p.i_timebase_num = 1;
-    p.i_timebase_den = fps;
+    p.i_fps_num = fps_num;
+    p.i_fps_den = fps_den;
+    p.i_timebase_num = fps_den;
+    p.i_timebase_den = fps_num;
     p.b_vfr_input = 0;
     p.rc.i_rc_method = X264_RC_CRF;
     p.rc.f_rf_constant = crf;

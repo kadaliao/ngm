@@ -23,7 +23,8 @@ pub struct Meta {
     pub props: Option<String>,
     pub width: u32,
     pub height: u32,
-    pub fps: u32,
+    /// Frames a second, as the composition gives it (29.97 too).
+    pub fps: f64,
     pub frames: u64,
     #[serde(default)]
     pub background: Option<String>,
@@ -33,6 +34,26 @@ pub struct Meta {
     /// as far as JSON can say them.
     #[serde(default, rename = "resolvedProps")]
     pub resolved_props: Option<serde_json::Value>,
+}
+
+impl Meta {
+    /// The frame rate as whole numbers, frames a second being the first
+    /// over the second: exactly what the composition gives where a
+    /// denominator up to 1001 can say it (29.97 is 2997/100, 30000/1001
+    /// stays that), else to a millionth of a frame.
+    pub fn rate(&self) -> (u32, u32) {
+        rate(self.fps)
+    }
+}
+
+pub fn rate(fps: f64) -> (u32, u32) {
+    for den in 1..=1001u32 {
+        let num = (fps * den as f64).round();
+        if num >= 1.0 && (num / den as f64 - fps).abs() <= fps * 1e-9 {
+            return (num as u32, den);
+        }
+    }
+    ((fps * 1e6).round().max(1.0) as u32, 1_000_000)
 }
 
 /// A grade applied to the whole picture as it is converted for the encoder,
@@ -731,6 +752,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn frame_rates_as_ratios() {
+        assert_eq!(rate(30.0), (30, 1));
+        assert_eq!(rate(29.97), (2997, 100));
+        assert_eq!(rate(23.976), (2997, 125));
+        assert_eq!(rate(30000.0 / 1001.0), (30000, 1001));
+        assert_eq!(rate(1.0 / 3.0), (1, 3));
+        assert_eq!(rate(0.5), (1, 2));
+    }
+
+    #[test]
     fn colors() {
         assert_eq!(color("#fff").unwrap().to_rgba8().to_u8_array(), [255, 255, 255, 255]);
         assert_eq!(color("#11223380").unwrap().to_rgba8().to_u8_array(), [0x11, 0x22, 0x33, 0x80]);
@@ -748,3 +779,4 @@ mod tests {
         assert_eq!(g.effects[0].reach(), 36.0 * 1.5 + 18.0);
     }
 }
+
