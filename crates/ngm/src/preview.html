@@ -232,7 +232,8 @@ function renderStatus(r) {
   }
   $("render").disabled = !r.done;
   note.classList.toggle("bad", !!r.error);
-  note.textContent = !r.done ? `Rendering ${r.id}… ${r.seconds.toFixed(1)} s` : r.error ? `${r.id}: ${r.error}` : `${r.out} — ${r.ok}`;
+  const how = r.encoded ? `${r.encoded} of ${r.frames} frames (${Math.floor((r.encoded * 100) / r.frames)}%)` : "starting";
+  note.textContent = !r.done ? `Rendering ${r.id}: ${how}, ${r.seconds.toFixed(1)} s` : r.error ? `${r.id}: ${r.error}` : `${r.out} — ${r.ok}`;
 }
 
 // Playing: the frame the clock is at, as fast as frames come.

@@ -35,8 +35,8 @@ registerRoot(() => <Composition id="Hello" component={Hello} width={1920} height
 ```sh
 ngm render hello.tsx -o hello.mp4            # the whole video
 ngm still hello.tsx --time 1.5 -o a.png      # one frame, as a PNG
-ngm render src/index.ts Cards -o cards.mp4   # an existing Remotion project's entry and composition
-ngm preview src/index.ts                     # a page to look at it while writing it
+ngm render Cards                             # in a Remotion project: src/index.ts, to out/Cards.mp4
+ngm preview                                  # a page to look at it while writing it
 ```
 
 "remotion" is an alias of "ngm", so components written for Remotion run
@@ -112,11 +112,17 @@ decoded by macOS.
 
 An entry file either registers compositions, as a Remotion project's does
 (`registerRoot` with `<Composition>`, `<Still>`, `<Folder>`), or exports
-one. `ngm render <entry> [id]` renders the composition with that id (the
-first without one); `--props '{"title": "Hi"}'` (or a JSON file) overrides
-its `defaultProps`.
+one. `ngm render [entry] [id] [out.mp4]` renders the composition with that
+id (the first without one) to `out/<id>.mp4` unless told where (or `-o`);
+without an entry, it is the project's `src/index.ts` (or `.tsx`, `.js`,
+`.jsx`; or in `src/remotion/` or `remotion/`), where Remotion looks, so a
+Remotion command line works with `ngm` for `npx remotion`.
+`--props '{"title": "Hi"}'` (or a JSON file) overrides its `defaultProps`;
+options take `--name value` or `--name=value`. On a terminal, it shows how
+many frames are done and how long is left. Any even size works (1080×1920
+too), and any frame rate (29.97 too).
 
-`ngm preview <entry>` opens a page in the browser (on 127.0.0.1, port 3100
+`ngm preview [entry]` opens a page in the browser (on 127.0.0.1, port 3100
 or the next free one; `--open no` to only print the address) with the
 entry's compositions: pick one, scrub or step through its frames (arrow
 keys, Shift for ten), play it (Space), edit its props as JSON, and render

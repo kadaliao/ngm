@@ -463,11 +463,13 @@ pub struct Collector {
     parameter_sets: Option<(Vec<u8>, Vec<u8>)>,
     mp4: Arc<Mutex<Writer>>,
     pub chunks_written: usize,
+    /// Frames encoded so far, by every encoder: the render's progress.
+    pub encoded: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Collector {
     pub fn new(placements: Arc<Mutex<Vec<Placement>>>, mp4: Arc<Mutex<Writer>>, parameter_sets: Option<(Vec<u8>, Vec<u8>)>) -> Collector {
-        Collector { placements, pending: HashMap::new(), parameter_sets, mp4, chunks_written: 0 }
+        Collector { placements, pending: HashMap::new(), parameter_sets, mp4, chunks_written: 0, encoded: Arc::default() }
     }
 
     /// Takes one frame in decode order; `local` is its lane-local presentation time.
@@ -484,6 +486,7 @@ impl Collector {
             .ok_or(format!("no chunk holds lane frame {local}"))?;
         let samples = self.pending.entry(place.chunk).or_default();
         samples.push(Sample { data: data.to_vec(), pts: place.start as i64 + (local - place.local), sync });
+        self.encoded.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if samples.len() as u64 == place.len {
             let samples = self.pending.remove(&place.chunk).unwrap();
             if !samples[0].sync {

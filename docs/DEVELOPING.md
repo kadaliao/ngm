@@ -524,7 +524,6 @@ are noise: look at `uptime` first.
 - In a stacking context, the flow is painted box by box (background, then
   its text); Chromium paints all block backgrounds first, then all text.
   They differ only where a later block overlaps earlier text.
-- Preview: a render started from the page reports time, not progress.
 - Effect layers of a kind aren't batched into one dispatch; each Vello
   renderer reserves about 165 MB whatever the scene.
 - Other platforms.

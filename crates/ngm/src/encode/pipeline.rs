@@ -40,6 +40,8 @@ pub struct Settings {
     pub preset: String,
     pub crf: f32,
     pub x264_threads: Option<u32>,
+    /// Counts the frames as they are encoded.
+    pub progress: Arc<std::sync::atomic::AtomicU64>,
 }
 
 pub struct Report {
@@ -297,7 +299,9 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
     } else {
         None
     };
-    let vt_collector = Arc::new(Mutex::new(Collector::new(placements[VT].clone(), mp4.clone(), None)));
+    let mut vt_collector = Collector::new(placements[VT].clone(), mp4.clone(), None);
+    vt_collector.encoded = settings.progress.clone();
+    let vt_collector = Arc::new(Mutex::new(vt_collector));
     let (vt_tx, vt_thread) = match &session {
         Some(s) => {
             let collector = vt_collector.clone();
@@ -326,6 +330,7 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
         let mut encoder = super::x264::Encoder::new(w, h, Output::i420_stride(w), meta.rate(), &settings.preset, settings.crf, settings.x264_threads)?;
         let params = encoder.parameter_sets()?;
         let mut collector = Collector::new(placements[X264].clone(), mp4.clone(), Some(params));
+        collector.encoded = settings.progress.clone();
         for slot in 0..X264_SLOTS {
             free_tx.send(slot).unwrap();
             ready_tx.send(X264).unwrap();

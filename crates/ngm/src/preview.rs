@@ -30,6 +30,9 @@ struct Job {
     id: String,
     out: PathBuf,
     started: Option<Instant>,
+    /// Frames encoded so far, of `frames`.
+    progress: Arc<std::sync::atomic::AtomicU64>,
+    frames: u64,
     seconds: f64,
     done: bool,
     result: Option<Result<String, String>>,
@@ -189,6 +192,7 @@ impl State {
                     serde_json::json!({
                         "id": job.id, "out": job.out, "done": job.done,
                         "seconds": if job.done { job.seconds } else { t.elapsed().as_secs_f64() },
+                        "encoded": job.progress.load(std::sync::atomic::Ordering::Relaxed).min(job.frames), "frames": job.frames,
                         "ok": job.result.as_ref().and_then(|r| r.as_ref().ok()),
                         "error": job.result.as_ref().and_then(|r| r.as_ref().err()),
                     })
@@ -244,7 +248,8 @@ impl State {
                 }
                 let out = script.project.join("out").join(format!("{id}.mp4"));
                 std::fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
-                *job = Job { id, out: out.clone(), started: Some(Instant::now()), ..Job::default() };
+                *job = Job { id, out: out.clone(), started: Some(Instant::now()), frames: meta.frames, ..Job::default() };
+                let progress = job.progress.clone();
                 drop(job);
                 let job = self.job.clone();
                 std::thread::spawn(move || {
@@ -259,6 +264,7 @@ impl State {
                         preset: "veryfast".into(),
                         crf: 18.0,
                         x264_threads: None,
+                        progress,
                     };
                     let started = Instant::now();
                     let result = pipeline::render(&script, &meta, &settings).map(|r| {

@@ -7,14 +7,17 @@ const USAGE: &str = "\
 ngm: code-driven video, drawn on the GPU
 
 usage:
-  ngm render <entry.tsx> [composition-id] [-o out.mp4] [options]
-  ngm still <entry.tsx> [composition-id] [--frame N | --time SECONDS] [-o out.png]
-  ngm preview <entry.tsx> [composition-id] [--port N] [--open no]
+  ngm render [entry.tsx] [composition-id] [out.mp4] [options]
+  ngm still [entry.tsx] [composition-id] [out.png] [--frame N | --time SECONDS]
+  ngm preview [entry.tsx] [composition-id] [--port N] [--open no]
 
 The entry is a file that registers compositions (registerRoot, as in
-Remotion) or exports one; without an id, the first is used.
+Remotion) or exports one; without one, src/index.ts (or .tsx, .js, .jsx,
+or src/remotion/, remotion/) is used. Without an id, the first
+composition is. A video goes to out/<id>.mp4, a still to out/<id>.png,
+unless given (or -o PATH).
 
-options:
+options (--name value or --name=value):
   --props JSON|FILE  input props, over the composition's defaultProps
 
 render options:
@@ -41,27 +44,64 @@ struct Options {
     flags: Vec<(String, String)>,
 }
 
-fn parse(args: &[String]) -> Result<Options, String> {
-    let mut input = None;
-    let mut composition = None;
+/// Where a Remotion project's entry usually is, first found first.
+const ENTRIES: &[&str] = &["src/index", "src/remotion/index", "remotion/index", "app/remotion/index"];
+const SCRIPT_EXTENSIONS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "mts"];
+
+/// `outputs`: how many places to write the command takes after the id
+/// (a video or a still: one; the preview: none).
+fn parse(args: &[String], outputs: usize) -> Result<Options, String> {
+    let mut words = Vec::new();
     let mut out = None;
     let mut flags = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        if a == "-o" || a == "--out" {
+        if a == "-o" || a == "--out" || a == "--output" {
             out = Some(PathBuf::from(it.next().ok_or("-o needs a path")?));
         } else if let Some(name) = a.strip_prefix("--") {
-            let value = it.next().ok_or(format!("--{name} needs a value"))?;
-            flags.push((name.to_string(), value.clone()));
-        } else if input.is_none() {
-            input = Some(PathBuf::from(a));
-        } else if composition.is_none() {
-            composition = Some(a.clone());
+            let (name, value) = match name.split_once('=') {
+                Some((n, v)) => (n.to_string(), v.to_string()),
+                None => (name.to_string(), it.next().ok_or(format!("--{name} needs a value"))?.clone()),
+            };
+            if matches!(name.as_str(), "out" | "output") {
+                out = Some(PathBuf::from(value));
+            } else {
+                flags.push((name, value));
+            }
         } else {
-            return Err(format!("unexpected argument {a}\n\n{USAGE}"));
+            words.push(a.clone());
         }
     }
-    Ok(Options { input: input.ok_or(format!("no composition given\n\n{USAGE}"))?, composition, out, flags })
+    // The entry, if the first word is a file (or names a script); else
+    // the project's usual one, and the word is the composition's id.
+    let script = |w: &str| Path::new(w).extension().and_then(|e| e.to_str()).is_some_and(|e| SCRIPT_EXTENSIONS.contains(&e));
+    let first = words.first().cloned();
+    let mut words = words.into_iter();
+    let input = match first {
+        Some(w) if Path::new(&w).is_file() => PathBuf::from(words.next().unwrap()),
+        Some(w) if script(&w) => return Err(format!("{w}: no such file")),
+        _ => entry().ok_or(format!(
+            "which entry file? There's no src/index.ts (nor .tsx, .js, .jsx; nor in src/remotion/ or remotion/) here: give it, as in `ngm render src/index.ts`\n\n{USAGE}"
+        ))?,
+    };
+    let composition = words.next();
+    for _ in 0..outputs {
+        if let Some(w) = words.next() {
+            if out.is_some() {
+                return Err(format!("two places to write to: {w} and -o {}", out.unwrap().display()));
+            }
+            out = Some(PathBuf::from(w));
+        }
+    }
+    if let Some(w) = words.next() {
+        return Err(format!("unexpected argument {w}\n\n{USAGE}"));
+    }
+    Ok(Options { input, composition, out, flags })
+}
+
+/// The project's entry in the working directory, where Remotion keeps it.
+fn entry() -> Option<PathBuf> {
+    ENTRIES.iter().flat_map(|base| SCRIPT_EXTENSIONS.iter().map(move |ext| PathBuf::from(format!("{base}.{ext}")))).find(|p| p.is_file())
 }
 
 impl Options {
@@ -97,8 +137,52 @@ impl Options {
     }
 }
 
-fn with_extension(input: &Path, ext: &str) -> PathBuf {
-    input.with_extension(ext).file_name().map(PathBuf::from).unwrap_or_else(|| PathBuf::from(format!("out.{ext}")))
+/// Where a render goes: the path given, or out/<id>.<ext>; the folder is
+/// made if it isn't there. A path given must end in .<ext> (or `also`).
+fn output(o: &Options, meta: &ngm::display::Meta, ext: &str, also: &[&str], what: &str) -> Result<PathBuf, String> {
+    let path = match &o.out {
+        Some(p) => {
+            let given = p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+            if !given.as_deref().is_some_and(|e| e == ext || also.contains(&e)) {
+                return Err(format!("{}: ngm writes {what}; give a path ending in .{ext}", p.display()));
+            }
+            p.clone()
+        }
+        None => PathBuf::from("out").join(format!("{}.{ext}", meta.id.as_deref().unwrap_or("main"))),
+    };
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    Ok(path)
+}
+
+/// Shows how far a render is, on one line of the terminal, until `stop`.
+fn progress(count: std::sync::Arc<std::sync::atomic::AtomicU64>, total: u64, stop: std::sync::mpsc::Receiver<()>) -> std::thread::JoinHandle<()> {
+    use std::io::Write;
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let mut first: Option<(std::time::Instant, u64)> = None;
+        let mut shown = false;
+        while stop.recv_timeout(std::time::Duration::from_millis(250)).is_err() {
+            let done = count.load(std::sync::atomic::Ordering::Relaxed).min(total);
+            let line = if done == 0 {
+                format!("starting… {:.1} s", started.elapsed().as_secs_f64())
+            } else {
+                // The rate from the first frame out, so setup doesn't count.
+                let (t0, d0) = *first.get_or_insert((std::time::Instant::now(), done));
+                let rate = (done - d0) as f64 / t0.elapsed().as_secs_f64().max(1e-3);
+                let left = if rate > 0.0 { format!(", {:.0} s left", (total - done) as f64 / rate) } else { String::new() };
+                format!("{done}/{total} frames ({:.0}%){}{left}", done as f64 * 100.0 / total as f64, if rate > 0.0 { format!(", {rate:.0} fps") } else { String::new() })
+            };
+            eprint!("\r\x1b[2K{line}");
+            let _ = std::io::stderr().flush();
+            shown = true;
+        }
+        if shown {
+            eprint!("\r\x1b[2K");
+            let _ = std::io::stderr().flush();
+        }
+    })
 }
 
 fn run(args: &[String]) -> Result<(), String> {
@@ -112,9 +196,9 @@ fn run(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     match command.as_str() {
-        "render" => render(&parse(&args[1..])?),
-        "still" => still(&parse(&args[1..])?),
-        "preview" => preview(&parse(&args[1..])?),
+        "render" => render(&parse(&args[1..], 1)?),
+        "still" => still(&parse(&args[1..], 1)?),
+        "preview" => preview(&parse(&args[1..], 0)?),
         "help" => {
             print!("{USAGE}");
             Ok(())
@@ -128,7 +212,10 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 fn render(o: &Options) -> Result<(), String> {
-    o.check(&["encoder", "workers", "preset", "crf", "bitrate", "chunk", "props", "composition"])?;
+    o.check(&["encoder", "workers", "preset", "crf", "bitrate", "chunk", "props", "composition", "codec"])?;
+    if let Some(c) = o.get("codec").filter(|c| *c != "h264") {
+        return Err(format!("--codec {c}: ngm makes H.264 videos only (--codec h264)"));
+    }
     let script = Script::load(&o.input)?;
     let meta = o.meta(&script)?;
     let (vt, x264) = match o.get("encoder").unwrap_or(if cfg!(feature = "x264") { "hybrid" } else { "hardware" }) {
@@ -140,7 +227,7 @@ fn render(o: &Options) -> Result<(), String> {
     let scale = (meta.width * meta.height) as f64 * meta.fps as f64 / (1920.0 * 1080.0 * 30.0);
     let bitrate: f64 = o.number("bitrate", 12.0 * scale)?;
     let settings = Settings {
-        out: o.out.clone().unwrap_or_else(|| with_extension(&o.input, "mp4")),
+        out: output(o, &meta, "mp4", &["m4v"], "MP4 (H.264 and AAC)")?,
         workers: o.number("workers", 2)?,
         vt,
         x264,
@@ -149,8 +236,17 @@ fn render(o: &Options) -> Result<(), String> {
         preset: o.get("preset").unwrap_or("veryfast").to_string(),
         crf: o.number("crf", 18.0)?,
         x264_threads: None,
+        progress: Default::default(),
     };
-    let r = pipeline::render(&script, &meta, &settings)?;
+    use std::io::IsTerminal;
+    let (stop, shown) = std::sync::mpsc::channel();
+    let shown = std::io::stderr().is_terminal().then(|| progress(settings.progress.clone(), meta.frames, shown));
+    let r = pipeline::render(&script, &meta, &settings);
+    let _ = stop.send(());
+    if let Some(t) = shown {
+        let _ = t.join();
+    }
+    let r = r?;
     let share = |n: u64| n as f64 * 100.0 / r.frames as f64;
     println!(
         "{}: {} frames {}x{} in {:.2} s ({:.0} fps; setup {:.2} s), {:.1} MB; hardware {:.0}%, x264 {:.0}%",
@@ -197,8 +293,8 @@ fn still(o: &Options) -> Result<(), String> {
     if frame >= meta.frames {
         return Err(format!("frame {frame} is past the end ({} frames)", meta.frames));
     }
+    let out = output(o, &meta, "png", &[], "PNG stills")?;
     let rgba = pipeline::still(&script, &meta, frame)?;
-    let out = o.out.clone().unwrap_or_else(|| with_extension(&o.input, "png"));
     let file = std::fs::File::create(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), meta.width, meta.height);
     encoder.set_color(png::ColorType::Rgba);
