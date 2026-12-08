@@ -1,0 +1,176 @@
+# Developing ngm
+
+How the code is laid out, how to build and check it, and what has been
+learned the hard way. The README is for people using ngm; this is for
+people changing it.
+
+## Principles
+
+- **Existing Remotion projects should render unchanged**, and look the same
+  as Remotion's own render (headless Chromium). Differences are measured
+  against it (`bench/compare.py`), not guessed.
+- **Being good to use comes first.** Matching every `@remotion/*` package
+  is not a goal; clear errors, a fast preview and fast renders are.
+- **No Remotion-licensed code runs.** `remotion`, `remotion/*` and
+  `@remotion/*` resolve only to ngm's own implementations, written from
+  Remotion's public documentation. One that isn't written is an error, even
+  when the package is installed. There is no switch to run the originals.
+- **Nothing is quietly substituted.** A font that can't be had (download
+  failed, file missing), a `delayRender()` never continued, a component
+  that throws: each stops the render with an error saying what and where.
+  A wrong video is worse than no video.
+- macOS on Apple silicon only, for now.
+
+## Layout
+
+```
+crates/ngm/src/
+  main.rs            CLI: render, still, preview
+  script/            JavaScript side
+    mod.rs           Script (compiles TS/JSX with oxc, keeps source maps,
+                     maps errors back), Instance (a QuickJS runtime: PRELUDE,
+                     web.js, the runtime, the entry), the settle loop that
+                     waits on promises/timers/delayRender, natives (__ngm_*)
+    web.js           timers (virtual time), TextEncoder/Decoder, atob/btoa,
+                     fetch/Headers/Response, console; include_str!'d
+    runtime.js       BUILT from runtime/ (committed; do not edit by hand)
+    npm.rs           package resolution (exports, browser, module, main),
+                     CommonJS detection, path cleaning
+    styles.rs        CSS imports, remote sheets
+    tailwind.rs      runs the project's own tailwindcss
+  dom/               the browser part
+    mod.rs           lowering the serialized React tree to boxes; <video>,
+                     media cues
+    sheet.rs select.rs  style sheets, selectors, the cascade
+    style.rs         computed style; UA defaults; font-family mapping
+    css.rs           values: lengths, colors, gradients, calc()
+    paint.rs         Taffy layout -> display list; inline boxes
+    svg.rs           inline <svg>
+  text.rs            parley layout; web font registration and lazy loading;
+                     Chromium's macOS font metric quirks
+  fonts.rs google.rs fetch.rs   @font-face, Google Fonts, downloads (curl)
+  media.rs           video/audio decoding: AVFoundation (objc2), ffmpeg
+  render/            Vello painter, effect layers (compute), output (YUV)
+  encode/            pipeline.rs (threads, chunks, hybrid VT+x264,
+                     Preview), vt.rs, x264.rs, mp4.rs (mux), audio.rs (mix),
+                     aac.rs (AudioToolbox)
+  preview.rs .html   `ngm preview`: std-only HTTP server and the page
+runtime/src/         the embedded JS: host.js (React reconciler host),
+                     index.js (compositions, frames), video.js (Remotion API),
+                     fonts.js, draw.js
+vendor/taffy         Taffy 0.16 with calc() (see vendor/README.md)
+bench/               comparison projects (each a Remotion project) and tools
+```
+
+### A frame, end to end
+
+1. `Script::load` compiles the entry (more files as they are imported).
+2. `Instance::new` evaluates the runtime and the entry in QuickJS;
+   `meta()` calls `__ngm_meta` (calculateMetadata, lazyComponent).
+3. `frame(i)` calls `__ngm_frame`: React renders into plain objects, which
+   are serialized to JSON. If a `delayRender()` is open, `settle()` runs
+   promise jobs and timers until it isn't.
+4. `dom::lower`: cascade, Taffy layout, text, paint -> a display list.
+5. `render::Painter` draws it with Vello (effects as compute passes);
+   `render/output.rs` converts to YUV for VideoToolbox and/or x264.
+6. After the last frame: `encode/audio.rs` mixes the sounds each frame
+   listed, `aac.rs` encodes, `mp4.rs` writes both tracks.
+
+## Building
+
+```sh
+brew install x264            # default build links it statically (GPL)
+cargo build --release
+cargo test --release -p ngm
+```
+
+After changing anything in `runtime/src/`, rebuild the bundle, then cargo:
+
+```sh
+(cd runtime && npm install && npm run build)   # writes crates/ngm/src/script/runtime.js
+cargo build --release
+```
+
+`crates/ngm/src/script/web.js` and `src/preview.html` are included by
+cargo directly; no npm step.
+
+objc2 checks `msg_send!` type encodings only in debug builds. After
+touching `media.rs` (AVFoundation), also run its tests in debug:
+`cargo test -p ngm --lib media`.
+
+## Checking against Remotion
+
+Each `bench/*` folder with a `package.json` is a Remotion project
+(`npm install` in it once). `compare.py` renders frames with both and
+reports the mean difference (/255) and the share of pixels more than 16
+apart; images go to `out/compare/<id>/` (`pair-N.png`: Remotion on top).
+
+```sh
+python3 bench/compare.py Features --frames 60
+python3 bench/compare.py Showcase --project bench/tailwind --frames 60
+```
+
+Pass the composition and `--project` as separate arguments (quoting them
+together makes a folder named after the whole string).
+
+Current numbers (December 2026); a change that raises one is a regression
+until explained:
+
+| Composition | Project | Frame | Mean diff |
+|---|---|---|---|
+| Features | bench/remotion | 60 | 2.06 |
+| Cards | bench/remotion | 30 | 1.35 |
+| Dense | bench/remotion | 30 | 3.28 |
+| Showcase | bench/tailwind (v4) | 60 | 2.44 |
+| Showcase | bench/tailwind3 | 60 | 2.44 |
+| Type | bench/fonts | 60 | 3.62 |
+| Media | bench/media | 60 | 4.86 |
+| Chart | bench/data | 80 | 2.19 |
+| Families | bench/data | 0 | 1.31 |
+
+Most of what remains is text anti-aliasing. `bench/media` needs its files
+made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
+(Remotion tuned: `--concurrency=8 --gl=angle`). Timings on a busy machine
+are noise: look at `uptime` first.
+
+## Things learned the hard way
+
+- **React 19's reconciler has no synchronous legacy roots.** A state set in
+  a promise callback goes to the scheduler, which runs on `setTimeout`.
+  `host.js` `flush()` runs the timers that are due before a waiting frame
+  is read.
+- **React swallows what `onUncaughtError` throws** (it rethrows it in a
+  `setTimeout`). `host.js` keeps the error and throws it after the render;
+  without that, a throwing component gives a blank frame and no error.
+- **Timers are virtual.** `web.js` keeps its own clock; the settle loop in
+  `script/mod.rs` advances it only while a frame waits (30 s real-time cap).
+- **Remotion renders with headless Chromium, whose generic fonts are not
+  Chrome's:** serif and cursive are Times New Roman, sans-serif Arial,
+  monospace Menlo, fantasy Impact (`dom/style.rs`). Blink on macOS also
+  adds 15% ascent to Times, Helvetica and Courier (`text.rs`, by patching
+  `hhea` in copies of the fonts; it can be 1 px off Chromium at some sizes).
+- **Chromium rounds with `roundf`** (halves away from zero); Python's
+  `round` doesn't. Check font metric arithmetic with that in mind.
+- **Sound as Remotion's render has it:** mono goes to both sides at -3 dB;
+  AAC priming and MP3 encoder delay/padding (LAME header) are cut.
+- **A file playing in two places at once** needs a decoder for each, or
+  every frame seeks (`render/mod.rs` keeps up to four per file).
+- **Module paths are cleaned** (`npm::clean`) so a file imported two ways
+  is one module.
+- **Remotion's chrome-headless-shell has no `--screenshot`.** To look at
+  the preview page headlessly, use the DevTools protocol
+  (`--remote-debugging-port`, `Page.captureScreenshot`).
+- A browser opens connections ahead and sends nothing on them: the preview
+  server reads each on its own thread.
+
+## Not done yet
+
+- `<canvas>` 2D (including `measureText`, which some layout code uses).
+- Chromium's 13px default size for `font-family: monospace` alone.
+- 3D transforms, `mix-blend-mode`, masks, `position: absolute` against an
+  ancestor further up than the parent (see README "Not yet").
+- Preview: frames are shown without the `finish` grade; a render started
+  from the page reports time, not progress.
+- Effect layers of a kind aren't batched into one dispatch; each Vello
+  renderer reserves about 165 MB whatever the scene.
+- Other platforms.
