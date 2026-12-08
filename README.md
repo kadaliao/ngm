@@ -42,8 +42,17 @@ with their imports unchanged, as long as they keep to what ngm supports
 from time to shapes.
 
 **Status:** early. macOS on Apple silicon only, H.264 MP4 only, no audio
-or video yet, no web fonts yet. Stylesheets, Tailwind and npm packages
-work. The API will change.
+or video yet. Stylesheets, Tailwind, npm packages and web fonts work. The
+API will change.
+
+**ngm and Remotion's code.** ngm never runs Remotion's code. Remotion and
+its `@remotion/*` packages are under the Remotion License, not an open
+source one, so running them would bring that license along. ngm has its own
+versions instead, written from Remotion's public documentation:
+`"remotion"` itself, `@remotion/google-fonts` and `@remotion/fonts`. An
+import of any other `remotion/…` or `@remotion/…` package is an error,
+even when the package is installed. ngm aims to be good to use in its own
+right rather than to cover every Remotion package.
 
 ## Why
 
@@ -128,6 +137,21 @@ specificity, `@layer`, `!important`, nesting, `@media` (against the
 video's size), `@supports`, `@import`, `@property`; `<style>` elements
 count too.
 
+Fonts load the way a browser loads them: `@font-face` in a sheet (files
+next to it, in `public/`, or on the network), `FontFace` and
+`document.fonts.add()` in code, Google Fonts' CSS `@import`ed in a sheet,
+and ngm's versions of `@remotion/google-fonts/<Name>` (`loadFont`,
+`loadVariableFont`, `fontFamily`, `getInfo`, `getAvailableFonts`) and
+`@remotion/fonts` (`loadFont`). WOFF2, WOFF, TTF and OTF; `unicode-range`
+too, and a face for only part of Unicode is downloaded only once text
+uses a character in it (Chinese from Google Fonts: a few files, not a
+hundred). The first render that uses a font from the network needs the
+network; after that the files are kept in `~/Library/Caches/ngm` (or
+`$NGM_CACHE`), and rendering works offline. A font that can't be had
+stops the render with an error, rather than letting the video come out in
+another font.
+[`bench/fonts`](bench/fonts) is the test: about 3.6/255 from Chromium.
+
 What the layout and drawing understand, from stylesheets and inline
 styles:
 
@@ -147,7 +171,7 @@ a Tailwind 4 project set up as Remotion's template does, with lucide-react,
 clsx and tailwind-merge: `python3 bench/compare.py Showcase --project
 bench/tailwind` (also about 2/255).
 
-Not yet: `<Audio>`, `<Video>`, web fonts, 3D transforms, `mix-blend-mode`,
+Not yet: `<Audio>`, `<Video>`, 3D transforms, `mix-blend-mode`,
 masks, `:hover`-style states (a video has none), and `position: absolute`
 relative to an ancestor further up than the parent.
 
@@ -326,8 +350,9 @@ ffmpeg), on the dense scene:
   to three people; larger for-profit companies need a paid company license.
 
 What Remotion has that ngm doesn't: the whole web platform (all of CSS,
-packages that need the DOM, video, audio, web fonts, Lottie, WebGL), a
-preview studio, cloud rendering, and years of use in production. ngm draws the part of CSS listed under "Using it", and nothing
+packages that need the DOM, video, audio, Lottie, WebGL), its other
+`@remotion/*` packages, a preview studio, cloud rendering, and years of use
+in production. ngm draws the part of CSS listed under "Using it", and nothing
 else yet.
 
 ## License

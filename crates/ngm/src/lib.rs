@@ -3,6 +3,9 @@
 pub mod display;
 pub mod dom;
 pub mod encode;
+pub mod fetch;
+pub mod fonts;
+pub mod google;
 pub mod gpu;
 pub mod render;
 pub mod script;

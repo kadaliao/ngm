@@ -31,6 +31,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size", "parse", "calc"] }
 vello = "0.12.1"
+wuff = "0.2.10"
+base64 = "0.23"
 
 [build-dependencies]
 cc = "1"

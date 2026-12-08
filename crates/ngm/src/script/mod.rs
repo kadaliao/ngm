@@ -71,12 +71,31 @@ fn builtin(name: &str) -> Option<String> {
         }
         "react-dom" => "import { reactDom } from \"ngm:runtime\";\nexport default reactDom;\nexport const { createPortal, flushSync, unstable_batchedUpdates, findDOMNode, preload, preconnect, prefetchDNS, preinit, version } = reactDom;".to_string(),
         "ngm:boot" => "import \"ngm:runtime\";".to_string(),
-        _ => return None,
+        "@remotion/fonts" => "import { loadFontFile } from \"ngm:runtime\";\nexport const loadFont = loadFontFile;".to_string(),
+        "@remotion/google-fonts" => "export { getAvailableFonts } from \"ngm:runtime\";".to_string(),
+        _ => {
+            let family = name.strip_prefix("@remotion/google-fonts/")?;
+            format!(
+                "import {{ googleFont }} from \"ngm:runtime\";\nconst f = googleFont({});\nexport const {{ fontFamily, loadFont, loadVariableFont, getInfo }} = f;",
+                serde_json::to_string(family).unwrap()
+            )
+        }
     })
 }
 
+/// The Remotion packages ngm has its own version of, besides "remotion".
+const REMOTION_PACKAGES: &[&str] = &["@remotion/fonts", "@remotion/google-fonts"];
+
 /// The names a builtin can be imported by.
-fn builtin_name(name: &str) -> Option<&'static str> {
+fn builtin_name(name: &str) -> Option<String> {
+    if REMOTION_PACKAGES.contains(&name) {
+        return Some(name.to_string());
+    }
+    if let Some(family) = name.strip_prefix("@remotion/google-fonts/") {
+        if !family.is_empty() && family.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Some(name.to_string());
+        }
+    }
     Some(match name {
         "ngm:runtime" => "ngm:runtime",
         "ngm" | "remotion" => "ngm",
@@ -88,7 +107,15 @@ fn builtin_name(name: &str) -> Option<&'static str> {
         "react-dom" | "react-dom/client" => "react-dom",
         "ngm:boot" => "ngm:boot",
         _ => return None,
-    })
+    }
+    .to_string())
+}
+
+/// Whether `name` is one of Remotion's packages. ngm never runs their code
+/// (it is under the Remotion License, not an open source one): it uses its
+/// own versions, and those it doesn't have are an error.
+fn is_remotion(name: &str) -> bool {
+    name == "remotion" || name.starts_with("remotion/") || name.starts_with("@remotion/")
 }
 
 /// Files imported for their path, as a bundler would give their URL.
@@ -111,7 +138,14 @@ fn find_file(base: &Path, name: &str) -> Option<PathBuf> {
 /// builtin's name or a file's path.
 fn resolve_name(base: &str, name: &str, kind: npm::Kind) -> Result<String, String> {
     if let Some(b) = builtin_name(name) {
-        return Ok(b.to_string());
+        return Ok(b);
+    }
+    if is_remotion(name) {
+        return Err(format!(
+            "{name} is a Remotion package that ngm has no version of yet. ngm doesn't run Remotion's own code (it is under the Remotion License); \
+             it has its own \"remotion\", {}",
+            REMOTION_PACKAGES.join(", ")
+        ));
     }
     if name.starts_with("./") || name.starts_with("../") || name.starts_with('/') || name == "." || name == ".." {
         let name = if name == "." || name == ".." { format!("{name}/") } else { name.to_string() };
@@ -360,6 +394,8 @@ pub struct Instance {
     context: Context,
     /// The CSS files the composition imported, in the order it did.
     pub stylesheets: Vec<PathBuf>,
+    /// Fonts the code handed over as bytes, by number.
+    font_bytes: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
 }
 
 fn js_error(ctx: &rquickjs::Ctx, e: rquickjs::Error) -> String {
@@ -375,6 +411,8 @@ impl Instance {
         let context = Context::full(&runtime).map_err(|e| e.to_string())?;
         let entry = script.entry.to_string_lossy().into_owned();
         let source = script.source(&script.entry)?;
+        let font_bytes: Arc<Mutex<Vec<Arc<Vec<u8>>>>> = Arc::default();
+        let bytes = font_bytes.clone();
         let stylesheets = context.with(|ctx| -> Result<Vec<PathBuf>, String> {
             let globals = ctx.globals();
             let resolve = Function::new(ctx.clone(), |ctx: Ctx<'_>, spec: String, from: String| -> rquickjs::Result<String> {
@@ -395,6 +433,7 @@ impl Instance {
             })
             .map_err(|e| e.to_string())?;
             globals.set("__ngm_cjs_source", cjs).map_err(|e| e.to_string())?;
+            fonts_natives(&ctx, &bytes).map_err(|e| e.to_string())?;
             // React's scheduler looks for timers when it loads; frames never wait on them.
             ctx.eval::<(), _>(PRELUDE).map_err(|e| js_error(&ctx, e))?;
             // The runtime first, so require() can hand out React.
@@ -404,10 +443,11 @@ impl Instance {
             ctx.eval::<(), _>("{ const b = __ngm_builtin; globalThis.__ngm_builtin = (n) => (n === \"node\" ? {} : b(n)); }").map_err(|e| js_error(&ctx, e))?;
             let promise = Module::evaluate(ctx.clone(), entry, source).map_err(|e| js_error(&ctx, e))?;
             promise.finish::<()>().map_err(|e| js_error(&ctx, e))?;
+            drain(&ctx)?;
             let files: Vec<String> = ctx.eval("__ngm_css_files").map_err(|e| js_error(&ctx, e))?;
             Ok(files.into_iter().map(PathBuf::from).collect())
         })?;
-        Ok(Instance { _runtime: runtime, context, stylesheets })
+        Ok(Instance { _runtime: runtime, context, stylesheets, font_bytes })
     }
 
     /// Picks the composition (by id, or the first), gives it `props` (a
@@ -428,10 +468,90 @@ impl Instance {
             .context
             .with(|ctx| {
                 let f: Function = ctx.globals().get("__ngm_frame").map_err(|e| js_error(&ctx, e))?;
-                f.call((index as f64,)).map_err(|e| js_error(&ctx, e))
+                let json = f.call((index as f64,)).map_err(|e| js_error(&ctx, e))?;
+                drain(&ctx)?;
+                Ok::<String, String>(json)
             })
             .map_err(|e| format!("frame {index}: {e}"))?;
         serde_json::from_str(&json).map_err(|e| format!("frame {index}: {e}"))
+    }
+}
+
+/// Runs the promise callbacks waiting: what code started (a font loading)
+/// is done before the frame is drawn.
+fn drain(ctx: &Ctx) -> Result<(), String> {
+    ctx.drain_jobs().map_err(|e| format!("in a promise callback: {e:?}"))
+}
+
+/// What fonts.js asks of the host: Google Fonts' families and faces, and a
+/// place for fonts handed over as bytes.
+fn fonts_natives(ctx: &Ctx, bytes: &Arc<Mutex<Vec<Arc<Vec<u8>>>>>) -> rquickjs::Result<()> {
+    let globals = ctx.globals();
+    let throw = |ctx: &Ctx, e: String| rquickjs::Exception::throw_message(ctx, &e);
+    globals.set(
+        "__ngm_google_family",
+        Function::new(ctx.clone(), move |ctx: Ctx<'_>, name: String| -> rquickjs::Result<String> {
+            crate::google::family(&name).map(|f| f.family).map_err(|e| throw(&ctx, e))
+        })?,
+    )?;
+    globals.set(
+        "__ngm_google_font",
+        Function::new(ctx.clone(), move |ctx: Ctx<'_>, name: String, style: String, options: String, variable: bool, load: bool| -> rquickjs::Result<String> {
+            let run = || -> Result<String, String> {
+                let family = crate::google::family(&name)?;
+                let options: crate::google::Options = serde_json::from_str(&options).map_err(|e| e.to_string())?;
+                let mut out = crate::google::load(&family, (!style.is_empty()).then_some(style.as_str()), &options, variable)?;
+                if !load {
+                    out.faces.clear();
+                }
+                serde_json::to_string(&out).map_err(|e| e.to_string())
+            };
+            run().map_err(|e| throw(&ctx, format!("{name}: {e}")))
+        })?,
+    )?;
+    globals.set(
+        "__ngm_google_list",
+        Function::new(ctx.clone(), move |ctx: Ctx<'_>| -> rquickjs::Result<String> {
+            let list = crate::google::families().map_err(|e| throw(&ctx, e))?;
+            let out: Vec<serde_json::Value> = list
+                .iter()
+                .map(|f| serde_json::json!({ "fontFamily": f.family, "importName": crate::google::import_name(&f.family) }))
+                .collect();
+            Ok(serde_json::Value::Array(out).to_string())
+        })?,
+    )?;
+    let store = bytes.clone();
+    globals.set(
+        "__ngm_font_bytes",
+        Function::new(ctx.clone(), move |buffer: rquickjs::ArrayBuffer<'_>| -> String {
+            // Copied before any JavaScript runs again.
+            let data = unsafe { buffer.as_bytes() }.map(<[u8]>::to_vec).unwrap_or_default();
+            let mut s = store.lock().unwrap();
+            s.push(Arc::new(data));
+            format!("ngm-bytes:{}", s.len() - 1)
+        })?,
+    )?;
+    Ok(())
+}
+
+impl Instance {
+    /// The font faces the code added since the last call.
+    pub fn take_fonts(&self) -> Result<Vec<crate::fonts::Face>, String> {
+        let json: String = self.context.with(|ctx| {
+            ctx.eval::<String, _>("(() => { const f = globalThis.__ngm_fonts; if (!f || !f.length) return \"\"; const s = JSON.stringify(f); f.length = 0; return s; })()")
+                .map_err(|e| js_error(&ctx, e))
+        })?;
+        if json.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut faces: Vec<crate::fonts::Face> = serde_json::from_str(&json).map_err(|e| format!("fonts: {e}"))?;
+        let bytes = self.font_bytes.lock().unwrap();
+        for f in &mut faces {
+            if let Some(n) = f.src.split("ngm-bytes:").nth(1).and_then(|r| r.trim_end_matches(['"', ')', '\'']).parse::<usize>().ok()) {
+                f.data = bytes.get(n).cloned();
+            }
+        }
+        Ok(faces)
     }
 }
 

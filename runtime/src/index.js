@@ -14,10 +14,12 @@ import { createRoot, serialize } from "./host.js";
 import { flat } from "./draw.js";
 import { TimelineContext, setInputProps } from "./video.js";
 import * as video from "./video.js";
+import { loadFontFile, googleFont, getAvailableFonts } from "./fonts.js";
 
 export { React, jsx, jsxs, Fragment };
 export * from "./video.js";
 export * as draw from "./draw.js";
+export * from "./fonts.js";
 
 // ---------------------------------------------------------------- compositions
 
@@ -155,7 +157,12 @@ globalThis.__ngm_builtin = (name) => {
       return reactDom;
     case "ngm":
       return api();
+    case "@remotion/fonts":
+      return { loadFont: loadFontFile };
+    case "@remotion/google-fonts":
+      return { getAvailableFonts };
     default:
+      if (name.startsWith("@remotion/google-fonts/")) return googleFont(name.slice("@remotion/google-fonts/".length));
       throw new Error(`no builtin ${name}`);
   }
 };

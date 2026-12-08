@@ -713,6 +713,17 @@ pub struct Styles {
 }
 
 impl Styles {
+    /// The `@font-face` rules of every sheet, in order.
+    pub fn font_faces(&self) -> Vec<crate::fonts::Face> {
+        self.sheets
+            .iter()
+            .flat_map(|sheet| sheet.font_faces.iter())
+            .filter_map(|decls| crate::fonts::Face::from_decls(decls.iter().map(|d| (d.name.as_str(), d.value.as_str())), None))
+            .collect()
+    }
+}
+
+impl Styles {
     pub fn new(sheets: Vec<Arc<Sheet>>) -> Styles {
         let mut names: Vec<String> = Vec::new();
         let mut rank = |n: &String| -> u32 {

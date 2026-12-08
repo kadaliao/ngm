@@ -1,0 +1,17 @@
+{
+  "name": "ngm-bench-fonts",
+  "private": true,
+  "description": "Web fonts as Remotion projects load them: @remotion/google-fonts (with Chinese, split in chunks), @remotion/fonts with a file in public/, and Google Fonts' CSS imported in a sheet. Remotion renders the reference with its packages; ngm uses its own versions of them",
+  "dependencies": {
+    "@remotion/cli": "4.0.549",
+    "@remotion/fonts": "4.0.549",
+    "@remotion/google-fonts": "4.0.549",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.549"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.3",
+    "typescript": "^5.9.3"
+  }
+}

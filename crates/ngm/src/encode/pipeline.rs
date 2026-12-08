@@ -114,16 +114,34 @@ impl Drawer {
         let output = Output::new(&painter.gpu.device, &painter.frame_view, meta.width, meta.height, meta.finish);
         let assets = Assets::new(script.public.clone());
         let styles = script.styles(&instance.stylesheets, (meta.width as f32, meta.height as f32))?;
-        Ok(Drawer { instance, assets, styles, size: (meta.width as f32, meta.height as f32), painter, output, planes: HashMap::new() })
+        let mut d = Drawer { instance, assets, styles, size: (meta.width as f32, meta.height as f32), painter, output, planes: HashMap::new() };
+        let mut faces = d.styles.font_faces();
+        faces.extend(d.instance.take_fonts()?);
+        d.add_fonts(&faces)?;
+        Ok(d)
+    }
+
+    fn add_fonts(&mut self, faces: &[crate::fonts::Face]) -> Result<(), String> {
+        if !faces.is_empty() {
+            self.painter.text.add_faces(faces.to_vec(), &self.assets.public)?;
+        }
+        Ok(())
     }
 
     fn draw(&mut self, frame: u64, fps: u32) -> Result<(), String> {
-        let nodes = match self.instance.frame(frame)? {
+        let result = self.instance.frame(frame)?;
+        let faces = self.instance.take_fonts()?;
+        self.add_fonts(&faces)?;
+        let nodes = match result {
             Frame::Nodes(nodes) => nodes,
             Frame::Dom(dom) => dom::lower(&dom, &mut self.painter.text, &self.assets, &self.styles, self.size.0, self.size.1).map_err(|e| format!("frame {frame}: {e}"))?,
         };
         self.output.prepare(&self.painter.gpu.queue, frame, fps);
-        self.painter.draw(&nodes)
+        self.painter.draw(&nodes)?;
+        match self.painter.text.take_error() {
+            Some(e) => Err(format!("frame {frame}: {e}")),
+            None => Ok(()),
+        }
     }
 
     fn planes(&mut self, buffer: ffi::CVPixelBufferRef, w: u32, h: u32) -> Result<u32, String> {

@@ -2,7 +2,8 @@
 //! changes the shape, so a title held on screen is shaped once.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use parley::{Alignment, AlignmentOptions, FontContext, FontFamily, FontStyle, FontVariations, FontWeight, InlineBox, VerticalAlign, Layout, LayoutContext, LineHeight, PositionedLayoutItem, StyleProperty};
 use vello::kurbo::{Affine, Rect};
@@ -73,11 +74,31 @@ pub struct Text {
     fonts: FontContext,
     layouts: LayoutContext<u32>,
     cache: HashMap<Key, Layout<u32>>,
+    /// The web fonts added, by key.
+    registered: HashSet<String>,
+    /// Faces fetched only once text needs them: those for a part of
+    /// Unicode, as a browser does (a CJK font comes in a hundred pieces).
+    pending: Vec<crate::fonts::Face>,
+    public: std::path::PathBuf,
+    /// Runs (font and text) already checked against `pending`.
+    checked: HashSet<(String, String)>,
+    /// A font that text needed and that couldn't be had: the frame fails
+    /// rather than come out in another font.
+    failed: Option<String>,
 }
 
 impl Default for Text {
     fn default() -> Text {
-        Text { fonts: FontContext::new(), layouts: LayoutContext::new(), cache: HashMap::new() }
+        Text {
+            fonts: FontContext::new(),
+            layouts: LayoutContext::new(),
+            cache: HashMap::new(),
+            registered: HashSet::new(),
+            pending: Vec::new(),
+            public: std::path::PathBuf::new(),
+            checked: HashSet::new(),
+            failed: None,
+        }
     }
 }
 
@@ -91,10 +112,105 @@ fn align_code(align: Option<&str>) -> u8 {
 }
 
 impl Text {
+    /// Adds the faces of `@font-face` rules and `FontFace`s: those for a
+    /// part of Unicode wait until text has a character in it; the others
+    /// are fetched now. `public` is where `staticFile()` names files.
+    pub fn add_faces(&mut self, faces: Vec<crate::fonts::Face>, public: &std::path::Path) -> Result<(), String> {
+        self.public = public.to_path_buf();
+        let (lazy, now): (Vec<_>, Vec<_>) = faces.into_iter().partition(|f| crate::fonts::unicode_ranges(&f.unicode_range).is_some_and(|r| r != [(0, 0x10FFFF)]));
+        self.pending.extend(lazy);
+        self.checked.clear();
+        if !now.is_empty() {
+            let loaded = crate::fonts::load(&now, public)?;
+            self.register(&loaded);
+        }
+        Ok(())
+    }
+
+    /// Fetches the waiting faces `runs` need: of a family they name, for a
+    /// character they have.
+    fn fetch_needed(&mut self, runs: &[Run]) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let new: Vec<&Run> = runs.iter().filter(|r| !self.checked.contains(&(r.font.clone(), r.text.clone()))).collect();
+        if new.is_empty() {
+            return;
+        }
+        if self.checked.len() > CACHE_LIMIT {
+            self.checked.clear();
+        }
+        for r in &new {
+            self.checked.insert((r.font.clone(), r.text.clone()));
+        }
+        let runs = new;
+        let mut needed = Vec::new();
+        self.pending.retain(|f| {
+            let ranges = crate::fonts::unicode_ranges(&f.unicode_range).unwrap_or_default();
+            let wanted = runs.iter().any(|r| {
+                r.font.split(',').any(|name| name.trim().trim_matches(|c| c == '"' || c == '\'').eq_ignore_ascii_case(&f.family))
+                    && r.text.chars().any(|c| ranges.iter().any(|(a, b)| (*a..=*b).contains(&(c as u32))))
+            });
+            if wanted {
+                needed.push(f.clone());
+            }
+            !wanted
+        });
+        if needed.is_empty() {
+            return;
+        }
+        match crate::fonts::load(&needed, &self.public) {
+            Ok(loaded) => self.register(&loaded),
+            Err(e) => {
+                self.failed.get_or_insert(e);
+            }
+        }
+    }
+
+    /// The font that text needed and couldn't get since the last call.
+    pub fn take_error(&mut self) -> Option<String> {
+        self.failed.take()
+    }
+
+    /// Adds web fonts, as `@font-face` would: each joins its family (one
+    /// the system has too), ahead of the faces already there.
+    pub fn register(&mut self, faces: &[crate::fonts::Loaded]) {
+        use parley::fontique::{Blob, FontInfoOverride, UnicodeRangeSet};
+        let mut added = false;
+        for f in faces {
+            if !self.registered.insert(f.key.clone()) {
+                continue;
+            }
+            let ranges = f.ranges.as_ref().map(|r| UnicodeRangeSet::new(r.iter().map(|(a, b)| *a..=*b)));
+            let style = f.style.map(|s| match s {
+                1 => FontStyle::Italic,
+                2 => FontStyle::Oblique(None),
+                _ => FontStyle::Normal,
+            });
+            let data: Arc<dyn AsRef<[u8]> + Send + Sync> = f.data.clone();
+            self.fonts.collection.register_fonts(
+                Blob::new(data),
+                Some(FontInfoOverride {
+                    family_name: Some(&f.family),
+                    weight: f.weight.map(FontWeight::new),
+                    style,
+                    unicode_range: ranges.as_ref(),
+                    ..Default::default()
+                }),
+            );
+            added = true;
+        }
+        if added {
+            // Text laid out before may now be in another font.
+            self.cache.clear();
+        }
+    }
+
     /// The layout of `node` within `max_width` (None: lines break only
     /// where the text says).
     fn layout_within(&mut self, node: &TextNode, max_width: Option<f32>) -> &Layout<u32> {
         let runs = runs(node);
+        self.fetch_needed(&runs);
         let key = Key {
             runs: runs
                 .iter()
