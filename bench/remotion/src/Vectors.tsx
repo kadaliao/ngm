@@ -4,7 +4,9 @@
 // gradients that inherit from others and have a focal point, dashes in
 // percentages, lengths in em, a radial gradient stretched over an
 // ellipse; text, anchored and on its baselines, with tspans; clip paths,
-// masks, <use>, <symbol> and <image>.
+// masks, <use>, <symbol> and <image>; filters: blurs, glows, shadows
+// (feDropShadow, of primitives, Figma's), color matrices, CSS's filter
+// functions on SVG elements.
 
 import { AbsoluteFill, interpolate, staticFile, useCurrentFrame } from "remotion";
 
@@ -159,6 +161,63 @@ export const Vectors: React.FC = () => {
           <use href="#vec-dot" x={0} y={10} width={50} height={50} fill="#22d3ee" />
           <use href="#vec-dot" x={0} y={65} width={30} height={30} fill="#fbbf24" />
           <image href={staticFile("photo.jpg")} x={60} y={10} width={135} height={100} preserveAspectRatio="xMidYMid slice" />
+        </svg>
+      </Pad>
+      <Pad title="filters: blur, glow">
+        <svg width={200} height={120}>
+          <defs>
+            <filter id="vec-blur"><feGaussianBlur stdDeviation={5} /></filter>
+            <filter id="vec-glow" x="-50%" y="-50%" width="200%" height="200%">
+              <feGaussianBlur stdDeviation={4} result="b" />
+              <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
+            </filter>
+          </defs>
+          <g filter="url(#vec-blur)">
+            <rect x={15} y={20} width={35} height={80} fill="#ef4444" />
+            <rect x={50} y={20} width={35} height={80} fill="#22c55e" />
+          </g>
+          <circle cx={150} cy={60} r={30} fill="#22d3ee" filter="url(#vec-glow)" />
+        </svg>
+      </Pad>
+      <Pad title="filters: shadows">
+        <svg width={200} height={120}>
+          <defs>
+            <filter id="vec-drop"><feDropShadow dx={4} dy={6} stdDeviation={3} floodColor="#000" floodOpacity={0.6} /></filter>
+            <filter id="vec-classic" x="-30%" y="-30%" width="160%" height="160%">
+              <feGaussianBlur in="SourceAlpha" stdDeviation={4} />
+              <feOffset dx={6} dy={6} result="o" />
+              <feFlood floodColor="#3b82f6" floodOpacity={0.9} />
+              <feComposite in2="o" operator="in" />
+              <feMerge><feMergeNode /><feMergeNode in="SourceGraphic" /></feMerge>
+            </filter>
+          </defs>
+          <rect x={15} y={20} width={65} height={65} rx={12} fill="#f97316" filter="url(#vec-drop)" />
+          <g transform={`rotate(${turn / 3} 150 55)`}>
+            <rect x={115} y={20} width={65} height={65} rx={12} fill="#f8fafc" filter="url(#vec-classic)" />
+          </g>
+        </svg>
+      </Pad>
+      <Pad title="Figma shadow, color matrix">
+        <svg width={200} height={120}>
+          <defs>
+            <filter id="vec-figma" x={0} y={0} width={110} height={120} filterUnits="userSpaceOnUse" colorInterpolationFilters="sRGB">
+              <feFlood floodOpacity={0} result="BackgroundImageFix" />
+              <feColorMatrix in="SourceAlpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0" result="hardAlpha" />
+              <feOffset dy={8} />
+              <feGaussianBlur stdDeviation={6} />
+              <feComposite in2="hardAlpha" operator="out" />
+              <feColorMatrix type="matrix" values="0 0 0 0 0.55 0 0 0 0 0.36 0 0 0 0 0.96 0 0 0 0.6 0" />
+              <feBlend mode="normal" in2="BackgroundImageFix" result="effect1_dropShadow" />
+              <feBlend mode="normal" in="SourceGraphic" in2="effect1_dropShadow" result="shape" />
+            </filter>
+            <filter id="vec-sat"><feColorMatrix type="saturate" values="0.25" /></filter>
+          </defs>
+          <rect x={20} y={15} width={70} height={70} rx={14} fill="#f8fafc" filter="url(#vec-figma)" />
+          <g filter="url(#vec-sat)">
+            <rect x={110} y={10} width={40} height={50} fill="#ef4444" />
+            <rect x={150} y={10} width={40} height={50} fill="#3b82f6" />
+          </g>
+          <circle cx={150} cy={90} r={18} fill="#a855f7" style={{ filter: "drop-shadow(3px 3px 2px rgba(0, 0, 0, 0.7)) blur(1px)" }} />
         </svg>
       </Pad>
       <Pad title="nested svg, viewBox">

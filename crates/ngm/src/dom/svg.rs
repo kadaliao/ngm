@@ -12,7 +12,7 @@ use std::cell::{Cell, RefCell};
 
 use super::css::{self, Rgba};
 use super::{DomNode, Element};
-use crate::display::{Clip, Group, Node, Paint, Span, Style, TextNode, TextStroke};
+use crate::display::{Clip, Effect, Group, Node, Paint, Span, Style, TextNode, TextStroke};
 use crate::text::Text;
 
 /// The size an `<svg>` has when CSS doesn't give it one.
@@ -288,6 +288,10 @@ struct Lower<'e, 't> {
     root: Paints,
     /// How many `<use>`s deep drawing is.
     depth: Cell<u32>,
+    /// The `<svg>`'s own box, in its user units: its bounding box for what
+    /// is in bounding-box units on it (a filter, clip path or mask). Taken
+    /// by the first element drawn, which is the `<svg>`.
+    outer: Cell<Option<Rect>>,
 }
 
 /// The font a text element has, as cascaded (`Builder::svg_styled` puts
@@ -713,6 +717,7 @@ impl Lower<'_, '_> {
     }
 
     fn draw(&self, el: &Element, inherited: &Paints, viewport: (f64, f64), out: &mut Vec<Node>) -> Result<(), String> {
+        let outer = self.outer.take();
         if prop(el, "display").as_deref() == Some("none") {
             return Ok(());
         }
@@ -738,7 +743,7 @@ impl Lower<'_, '_> {
         }
         // What changes the picture and isn't done: an error, not a picture
         // without it.
-        for key in ["filter", "markerStart", "markerMid", "markerEnd", "marker"] {
+        for key in ["markerStart", "markerMid", "markerEnd", "marker"] {
             if let Some(v) = prop(el, key).filter(|v| v.trim() != "none") {
                 return Err(format!("ngm can't do {}=\"{v}\" yet", kebab(key)));
             }
@@ -819,8 +824,29 @@ impl Lower<'_, '_> {
         // The element's own box, for what is in bounding-box units (worked
         // out only when something is).
         let (mask, clip) = (prop(el, "mask").filter(|v| v.trim() != "none"), prop(el, "clipPath").filter(|v| v.trim() != "none"));
-        let own = if mask.is_some() || clip.is_some() || el.s.contains_key("transformBox") { bounds.or_else(|| node_bounds(&children)).unwrap_or(Rect::ZERO) } else { Rect::ZERO };
-        // mask, then clip-path, in the element's own space.
+        let filter = prop(el, "filter").filter(|v| v.trim() != "none");
+        let own = match outer {
+            Some(b) => b,
+            None if mask.is_some() || clip.is_some() || filter.is_some() || el.s.contains_key("transformBox") => bounds.or_else(|| self.bounds(&children)).unwrap_or(Rect::ZERO),
+            None => Rect::ZERO,
+        };
+        // The filter, then clip-path and mask, in the element's own space.
+        if let Some(v) = filter {
+            let cut = |children: Vec<Node>, region: Option<Rect>| match region {
+                Some(r) => vec![Node::Group(Group { clip: Some(Clip { x: r.x0, y: r.y0, width: r.width(), height: r.height(), radii: [0.0; 4], exclude: false, path: None, even_odd: false }), ..plain(children) })],
+                None => children,
+            };
+            match self.filter(&v, &p, viewport, own, &children)? {
+                Filtered::Nothing => return Ok(()),
+                Filtered::Unchanged => {}
+                Filtered::Cut(r) => children = cut(children, Some(r)),
+                Filtered::By { effects, linear, region } => {
+                    // The region cuts what goes in and what comes out.
+                    let g = Group { effects, linear, ..plain(cut(children, region)) };
+                    children = cut(vec![Node::Group(g)], region);
+                }
+            }
+        }
         if let Some(v) = mask {
             match self.mask(&v, viewport, own)? {
                 Some(Masked::Nothing) => return Ok(()),
@@ -1095,6 +1121,197 @@ impl Lower<'_, '_> {
         Ok(Some(Masked::By(vec![Node::Group(Group { clip: Some(cut), ..plain(vec![Node::Group(inner)]) })], luminance)))
     }
 
+    /// The bounding box of what was drawn, in its space.
+    fn bounds(&self, nodes: &[Node]) -> Option<Rect> {
+        nodes
+            .iter()
+            .filter_map(|n| match n {
+                Node::Path { d, .. } => BezPath::from_svg(d).ok().map(|p| p.bounding_box()),
+                Node::Image { x, y, width, height, .. } => Some(Rect::new(*x, *y, x + width, y + height)),
+                Node::Text(t) => Some(self.text.borrow_mut().bounds(t)),
+                Node::Group(g) => self.bounds(&g.children).map(|b| g.transform().transform_rect_bbox(b)),
+                _ => None,
+            })
+            .reduce(|a, b| a.union(b))
+    }
+
+    /// filter: CSS's filter functions, or an SVG `<filter>`'s primitives
+    /// as far as ngm draws them (`Fx`), in the element's space (`own` its
+    /// box). What the element draws is `drawn`.
+    fn filter(&self, value: &str, p: &Paints, viewport: (f64, f64), own: Rect, drawn: &[Node]) -> Result<Filtered, String> {
+        let items = css::split(value.trim(), ' ');
+        let urls = items.iter().filter(|f| f.starts_with("url(")).count();
+        if urls == 0 {
+            let effects = super::paint::filter_functions(value, p.color, &self.units);
+            return Ok(if effects.is_empty() { Filtered::Unchanged } else { Filtered::By { effects, linear: false, region: None } });
+        }
+        if items.len() > 1 {
+            return Err(format!("ngm can't chain an SVG <filter> with other filters yet (filter: {})", value.trim()));
+        }
+        // Naming nothing, or something else, is as if not given (Chromium
+        // draws the element without it).
+        let Some(f) = self.named(value, "filter", "filter")? else { return Ok(Filtered::Unchanged) };
+        let id = f.attr("id").unwrap_or_default();
+        let bad = |why: String| format!("filter #{id}: {why}");
+        if href(f).is_some() {
+            return Err(bad("ngm can't do a <filter> that takes its primitives from another (href) yet".into()));
+        }
+        if f.attr("primitiveUnits").is_some_and(|u| u.trim() == "objectBoundingBox") {
+            return Err(bad("ngm can't do primitiveUnits=\"objectBoundingBox\" yet".into()));
+        }
+        // The region: x, y, width, height, as fractions of the element's
+        // box (or lengths in its space, with filterUnits="userSpaceOnUse").
+        let region = if f.attr("filterUnits").is_none_or(|u| u.trim() != "userSpaceOnUse") {
+            // An element with no width or height has no region: nothing
+            // is drawn (a horizontal line, in Chromium).
+            if own.width() <= 0.0 || own.height() <= 0.0 {
+                return Ok(Filtered::Nothing);
+            }
+            let frac = |k: &str, d: f64| prop(f, k).map_or(d, |v| match v.trim().strip_suffix('%') {
+                Some(p) => p.trim().parse::<f64>().unwrap_or(d * 100.0) / 100.0,
+                None => v.trim().parse().unwrap_or(d),
+            });
+            let (x, y, w, h) = (frac("x", -0.1), frac("y", -0.1), frac("width", 1.2), frac("height", 1.2));
+            Rect::new(own.x0 + x * own.width(), own.y0 + y * own.height(), own.x0 + (x + w) * own.width(), own.y0 + (y + h) * own.height())
+        } else {
+            let (vw, vh) = viewport;
+            let or = |k: &str, basis: f64, d: f64| -> Result<f64, String> { if prop(f, k).is_some() { self.len(f, k, basis) } else { Ok(d * basis) } };
+            let (x, y) = (or("x", vw, -0.1)?, or("y", vh, -0.1)?);
+            Rect::new(x, y, x + or("width", vw, 1.2)?, y + or("height", vh, 1.2)?)
+        };
+        if region.width() <= 0.0 || region.height() <= 0.0 {
+            return Ok(Filtered::Nothing);
+        }
+        // The primitives, each on the one before unless it names its input.
+        let space = |el: &Element| prop(el, "colorInterpolationFilters").map(|v| v.trim().to_string());
+        let filter_space = space(f);
+        let mut linear: Option<bool> = None;
+        let mut results: HashMap<String, Fx> = HashMap::new();
+        let mut last: Option<Fx> = None;
+        let mut tags = Vec::new();
+        for c in &f.c {
+            let DomNode::Element(c) = c else { continue };
+            if !c.t.starts_with("fe") {
+                continue;
+            }
+            tags.push(format!("<{}>", c.t));
+            let bad = |why: &str| bad(format!("<{}>: {why}", c.t));
+            if ["x", "y", "width", "height"].iter().any(|k| c.attr(k).is_some()) {
+                return Err(bad("ngm can't do a primitive's own subregion (x, y, width, height) yet"));
+            }
+            // Its color space: linearRGB unless it or the filter says sRGB.
+            let lin = space(c).or_else(|| filter_space.clone()).is_none_or(|v| !matches!(v.as_str(), "sRGB" | "auto"));
+            if !matches!(c.t.as_str(), "feOffset" | "feMerge") {
+                match linear {
+                    Some(l) if l != lin => return Err(bad("ngm can't mix color-interpolation-filters spaces in one filter yet")),
+                    _ => linear = Some(lin),
+                }
+            }
+            let input = |name: &str| -> Result<Fx, String> {
+                match c.attr(name).as_deref().map(str::trim) {
+                    Some("SourceGraphic") => Ok(Fx::Source),
+                    Some("SourceAlpha") => Ok(Fx::Alpha),
+                    Some(other @ ("BackgroundImage" | "BackgroundAlpha" | "FillPaint" | "StrokePaint")) => Err(bad(&format!("ngm can't take {other} as an input yet"))),
+                    // A result not made (yet) is as if none were named.
+                    Some(r) if results.contains_key(r) => Ok(results[r].clone()),
+                    _ => Ok(last.clone().unwrap_or(Fx::Source)),
+                }
+            };
+            let num = |k: &str, d: f64| -> Result<f64, String> {
+                match c.attr(k) {
+                    None => Ok(d),
+                    Some(v) => v.trim().parse::<f64>().map_err(|_| bad(&format!("ngm can't read {k}=\"{v}\""))),
+                }
+            };
+            let sigma = || -> Result<f64, String> {
+                let v = c.attr("stdDeviation").unwrap_or_else(|| if c.t == "feDropShadow" { "2".into() } else { "0".into() });
+                let n: Vec<f64> = v.split(|ch: char| ch == ',' || ch.is_whitespace()).filter(|t| !t.is_empty()).map(|t| t.parse::<f64>()).collect::<Result<_, _>>().map_err(|_| bad(&format!("ngm can't read stdDeviation=\"{v}\"")))?;
+                match n.as_slice() {
+                    [s] => Ok(s.max(0.0)),
+                    [x, y] if (x - y).abs() < 1e-9 => Ok(x.max(0.0)),
+                    [_, _] => Err(bad("ngm can't blur more one way than the other yet")),
+                    _ => Err(bad(&format!("ngm can't read stdDeviation=\"{v}\""))),
+                }
+            };
+            let flood = || -> Result<Fx, String> {
+                let v = prop(c, "floodColor").unwrap_or_else(|| "black".into());
+                let mut color = if v.trim().eq_ignore_ascii_case("currentcolor") { p.color } else { css::color(&v).ok_or_else(|| bad(&format!("ngm can't read flood-color \"{v}\"")))? };
+                let o = prop(c, "floodOpacity").map_or(Ok(1.0), |v| match v.trim().strip_suffix('%') {
+                    Some(pc) => pc.trim().parse::<f64>().map(|n| n / 100.0),
+                    None => v.trim().parse::<f64>(),
+                });
+                color[3] *= o.map_err(|_| bad("ngm can't read flood-opacity"))?.clamp(0.0, 1.0) as f32;
+                Ok(Fx::Flood(color))
+            };
+            let fx = match c.t.as_str() {
+                "feGaussianBlur" => {
+                    if c.attr("edgeMode").is_some_and(|m| m.trim() != "none") {
+                        return Err(bad("ngm can't do edgeMode yet"));
+                    }
+                    Fx::Blur(sigma()?, Box::new(input("in")?))
+                }
+                "feOffset" => Fx::Offset(num("dx", 0.0)?, num("dy", 0.0)?, Box::new(input("in")?)),
+                "feFlood" => flood()?,
+                "feMerge" => {
+                    let mut items = Vec::new();
+                    for n in &c.c {
+                        if let DomNode::Element(n) = n {
+                            if n.t == "feMergeNode" {
+                                items.push(match n.attr("in").as_deref().map(str::trim) {
+                                    Some("SourceGraphic") => Fx::Source,
+                                    Some("SourceAlpha") => Fx::Alpha,
+                                    Some(other @ ("BackgroundImage" | "BackgroundAlpha" | "FillPaint" | "StrokePaint")) => return Err(bad(&format!("ngm can't take {other} as an input yet"))),
+                                    Some(r) if results.contains_key(r) => results[r].clone(),
+                                    _ => last.clone().unwrap_or(Fx::Source),
+                                });
+                            }
+                        }
+                    }
+                    merge(items)
+                }
+                "feBlend" => match c.attr("mode").as_deref().map(str::trim) {
+                    None | Some("normal") => merge(vec![input("in2")?, input("in")?]),
+                    Some(m) => return Err(bad(&format!("ngm can't blend with mode=\"{m}\" in a filter yet"))),
+                },
+                "feComposite" => {
+                    let (a, b) = (input("in")?, input("in2")?);
+                    match c.attr("operator").as_deref().map(str::trim) {
+                        None | Some("over") => merge(vec![b, a]),
+                        Some("in") => Fx::In(Box::new(a), Box::new(b)),
+                        Some("out") => Fx::Out(Box::new(a), Box::new(b)),
+                        Some(op) => return Err(bad(&format!("ngm can't do operator=\"{op}\" yet"))),
+                    }
+                }
+                "feColorMatrix" => {
+                    let (m, a) = fe_color_matrix(c).map_err(|why| bad(&why))?;
+                    Fx::Matrix(m, a, Box::new(input("in")?))
+                }
+                "feDropShadow" => {
+                    let i = input("in")?;
+                    let shadow = Fx::Offset(num("dx", 2.0)?, num("dy", 2.0)?, Box::new(Fx::Blur(sigma()?, Box::new(i.clone()))));
+                    merge(vec![Fx::In(Box::new(flood()?), Box::new(shadow)), i])
+                }
+                _ => return Err(bad("ngm can't do it in a filter yet")),
+            };
+            if let Some(r) = c.attr("result") {
+                results.insert(r.trim().to_string(), fx.clone());
+            }
+            last = Some(fx);
+        }
+        let linear = linear.unwrap_or(true);
+        let fx = match last {
+            // No primitives: nothing is drawn.
+            None => return Ok(Filtered::Nothing),
+            Some(fx) => fx,
+        };
+        if fx == Fx::Merge(Vec::new()) || matches!(fx, Fx::Flood(c) if c[3] <= 0.0) {
+            return Ok(Filtered::Nothing);
+        }
+        let opaque = opaque(drawn);
+        let effects = effects_of(&fx, linear, opaque).map_err(|why| bad(format!("{why} ({})", tags.join(", "))))?;
+        Ok(if effects.is_empty() { Filtered::Cut(region) } else { Filtered::By { effects, linear, region: Some(region) } })
+    }
+
     /// A `<use>`: what it names, drawn where it is (moved by x and y),
     /// inheriting from it; a `<symbol>` as a nested viewport as big as the
     /// `<use>` says.
@@ -1202,6 +1419,211 @@ enum Masked {
     Nothing,
 }
 
+/// What a filter does to the element.
+enum Filtered {
+    /// Nothing is drawn.
+    Nothing,
+    /// The element as it is.
+    Unchanged,
+    /// The element, cut to the filter's region.
+    Cut(Rect),
+    /// Effects, working in linear light or not, cut to a region.
+    By { effects: Vec<Effect>, linear: bool, region: Option<Rect> },
+}
+
+/// What a filter's primitives make, as far as ngm draws it: the element's
+/// picture (`Source`) and what is done to it.
+#[derive(Clone, Debug, PartialEq)]
+enum Fx {
+    Source,
+    /// SourceAlpha: black where the picture is.
+    Alpha,
+    Blur(f64, Box<Fx>),
+    Offset(f64, f64, Box<Fx>),
+    /// A color everywhere (straight sRGB).
+    Flood(Rgba),
+    /// feComposite in: the first where the second is.
+    In(Box<Fx>, Box<Fx>),
+    /// feComposite out: the first where the second isn't.
+    Out(Box<Fx>, Box<Fx>),
+    /// Each over the ones before it (feMerge, feBlend normal, feComposite
+    /// over); never one of these inside another, nor a transparent flood.
+    Merge(Vec<Fx>),
+    /// feColorMatrix: rows for red, green and blue (r, g, b, offset) and
+    /// alpha times a number.
+    Matrix([f64; 12], f64, Box<Fx>),
+}
+
+fn merge(items: Vec<Fx>) -> Fx {
+    let mut out = Vec::new();
+    for f in items {
+        match f {
+            Fx::Merge(inner) => out.extend(inner),
+            Fx::Flood(c) if c[3] <= 0.0 => {}
+            f => out.push(f),
+        }
+    }
+    if out.len() == 1 { out.pop().unwrap() } else { Fx::Merge(out) }
+}
+
+/// An feColorMatrix ngm can do: rows for red, green and blue that don't
+/// read alpha, and alpha scaled.
+fn fe_color_matrix(c: &Element) -> Result<([f64; 12], f64), String> {
+    let values = c.attr("values");
+    let numbers = || -> Result<Vec<f64>, String> {
+        let v = values.clone().unwrap_or_default();
+        v.split(|ch: char| ch == ',' || ch.is_whitespace()).filter(|t| !t.is_empty()).map(|t| t.parse::<f64>().map_err(|_| format!("ngm can't read values=\"{v}\""))).collect()
+    };
+    let one = |d: f64| -> Result<f64, String> {
+        match numbers()?.as_slice() {
+            [] => Ok(d),
+            [n] => Ok(*n),
+            _ => Err(format!("ngm can't read values=\"{}\"", values.clone().unwrap_or_default())),
+        }
+    };
+    match c.attr("type").as_deref().map(str::trim).unwrap_or("matrix") {
+        "matrix" => {
+            let v = numbers()?;
+            if values.is_none() {
+                return Ok(([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], 1.0));
+            }
+            if v.len() != 20 {
+                return Err(format!("ngm can't read values=\"{}\" (20 numbers)", values.unwrap_or_default()));
+            }
+            if [3, 8, 13].iter().any(|&i| v[i] != 0.0) {
+                return Err("ngm can't do a color matrix whose colors read alpha yet".into());
+            }
+            if [15, 16, 17, 19].iter().any(|&i| v[i] != 0.0) || v[18] < 0.0 {
+                return Err("ngm can't do a color matrix whose alpha is more than a multiple of alpha yet".into());
+            }
+            let row = |r: usize| [v[r * 5], v[r * 5 + 1], v[r * 5 + 2], v[r * 5 + 4]];
+            let (r, g, b) = (row(0), row(1), row(2));
+            Ok(([r[0], r[1], r[2], r[3], g[0], g[1], g[2], g[3], b[0], b[1], b[2], b[3]], v[18]))
+        }
+        "saturate" => Ok((super::paint::color_matrix("saturate", one(1.0)?.max(0.0)).unwrap(), 1.0)),
+        "hueRotate" => Ok((super::paint::color_matrix("hue-rotate", one(0.0)?.to_radians()).unwrap(), 1.0)),
+        t => Err(format!("ngm can't do type=\"{t}\" yet")),
+    }
+}
+
+/// Whether everything in `nodes` is opaque where it is drawn (edges aside):
+/// fills and strokes of opaque colors, nothing faded, masked or filtered.
+/// A picture or text isn't known to be.
+fn opaque(nodes: &[Node]) -> bool {
+    let paint = |p: &Option<Paint>| match p {
+        None => true,
+        Some(Paint::Color(c)) => css::color(c).is_some_and(|c| c[3] >= 1.0),
+        Some(Paint::Linear { stops, .. } | Paint::Radial { stops, .. } | Paint::Sweep { stops, .. } | Paint::Conical { stops, .. }) => stops.iter().all(|(_, c)| css::color(c).is_some_and(|c| c[3] >= 1.0)),
+    };
+    nodes.iter().all(|n| match n {
+        Node::Path { style, .. } | Node::Rect { style, .. } | Node::Circle { style, .. } => style.opacity >= 1.0 && paint(&style.fill) && paint(&style.stroke),
+        Node::Group(g) => g.opacity >= 1.0 && g.mask.is_none() && g.effects.is_empty() && g.bitmap.is_none() && opaque(&g.children),
+        _ => false,
+    })
+}
+
+/// `fx` as effects on the element's picture, in order. `opaque`: the
+/// picture is (`opaque`), so its alpha made all or nothing is its alpha.
+fn effects_of(fx: &Fx, linear: bool, opaque: bool) -> Result<Vec<Effect>, String> {
+    const CANT: &str = "ngm can't draw what these primitives make yet";
+    match fx {
+        Fx::Source => Ok(Vec::new()),
+        Fx::Blur(s, x) => {
+            let mut e = effects_of(x, linear, opaque)?;
+            if *s > 0.0 {
+                e.push(Effect::Blur { radius: 2.0 * s });
+            }
+            Ok(e)
+        }
+        Fx::Matrix(m, a, x) => {
+            let mut e = effects_of(x, linear, opaque)?;
+            e.push(Effect::Color { matrix: *m, opacity: *a });
+            Ok(e)
+        }
+        Fx::Merge(items) => match items.as_slice() {
+            [under, over] => {
+                let mut e = effects_of(over, linear, opaque)?;
+                e.push(under_of(under, over, linear, opaque)?);
+                Ok(e)
+            }
+            [_, _, _, ..] if items.last() == Some(&Fx::Source) => Err("ngm can't draw more than one shadow or glow in a filter yet".into()),
+            _ => Err(CANT.into()),
+        },
+        _ => Err(CANT.into()),
+    }
+}
+
+/// What is under `over` as an effect: the same picture blurred (a glow),
+/// or a shadow of it: its alpha (or that made all or nothing, as Figma's
+/// `hardAlpha`), moved and blurred, in a color.
+fn under_of(under: &Fx, over: &Fx, linear: bool, opaque: bool) -> Result<Effect, String> {
+    const CANT: &str = "ngm can't draw what these primitives make yet";
+    // An alpha made all or nothing: black, alpha times 127 or more.
+    let hard = |f: &Fx| matches!(f, Fx::Matrix(m, a, x) if **x == Fx::Alpha && m.iter().all(|v| *v == 0.0) && *a >= 127.0);
+    // Its color: a flood where it is, or a matrix that makes one.
+    let (color, body): (Option<Rgba>, &Fx) = match under {
+        Fx::In(a, b) => match &**a {
+            Fx::Flood(c) => (Some(*c), &**b),
+            _ => return Err(CANT.into()),
+        },
+        Fx::Matrix(m, a, b) if [0, 1, 2, 4, 5, 6, 8, 9, 10].iter().all(|&i| m[i] == 0.0) => {
+            // Its constant colors are in the filter's space.
+            let c = [m[3], m[7], m[11]].map(|v| {
+                let v = v.clamp(0.0, 1.0);
+                (if linear { if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 } } else { v }) as f32
+            });
+            (Some([c[0], c[1], c[2], a.clamp(0.0, 1.0) as f32]), &**b)
+        }
+        _ => (None, under),
+    };
+    // Cut out where the picture is (feComposite out of its hard alpha).
+    let (cut, mut body) = match body {
+        Fx::Out(a, b) if hard(b) && *over == Fx::Source => (true, &**a),
+        Fx::Out(..) => return Err(CANT.into()),
+        _ => (false, body),
+    };
+    // Moved and blurred, in either order.
+    let (mut dx, mut dy, mut sigma) = (0.0, 0.0, 0.0);
+    let (mut moved, mut blurred) = (false, false);
+    loop {
+        match body {
+            Fx::Offset(x, y, b) if !moved => {
+                (dx, dy, moved) = (*x, *y, true);
+                body = b;
+            }
+            Fx::Blur(s, b) if !blurred => {
+                (sigma, blurred) = (*s, true);
+                body = b;
+            }
+            _ => break,
+        }
+    }
+    let black = [0.0, 0.0, 0.0, 1.0];
+    let color = if body == over && color.is_some() {
+        // In a color where `over` is.
+        color.unwrap()
+    } else if body == over {
+        // `over` itself, blurred: a glow, if it isn't moved.
+        if moved && (dx != 0.0 || dy != 0.0) {
+            return Err(CANT.into());
+        }
+        return Ok(Effect::Glow { radius: 2.0 * sigma, color: None, strength: 1.0 });
+    } else if *over == Fx::Source && (*body == Fx::Alpha || hard(body)) {
+        if hard(body) && !opaque {
+            return Err("ngm can't cast a shadow from alpha made all or nothing (hardAlpha) of what is translucent yet".into());
+        }
+        // SourceAlpha is black; a color matrix or flood over it colors it.
+        let c = color.unwrap_or(black);
+        if color.is_none() { black } else { c }
+    } else {
+        return Err(CANT.into());
+    };
+    if cut && !opaque {
+        return Err("ngm can't cut a shadow out of what is translucent yet".into());
+    }
+    Ok(Effect::Shadow { x: dx, y: dy, blur: 2.0 * sigma, color: css::hex(color), only: false, cut })
+}
+
 /// Where `transform-origin` puts the origin in `reference`: keywords,
 /// percentages and lengths (px); None for what ngm can't read.
 fn origin_of(v: &str, reference: Rect, u: &css::Units) -> Option<Point> {
@@ -1228,14 +1650,7 @@ fn origin_of(v: &str, reference: Rect, u: &css::Units) -> Option<Point> {
 }
 
 /// What the nodes cover, in their own coordinates.
-fn node_bounds(nodes: &[Node]) -> Option<Rect> {
-    nodes.iter().filter_map(|n| match n {
-        Node::Path { d, .. } => BezPath::from_svg(d).ok().map(|p| p.bounding_box()),
-        Node::Image { x, y, width, height, .. } => Some(Rect::new(*x, *y, x + width, y + height)),
-        Node::Group(g) => node_bounds(&g.children).map(|b| g.transform().transform_rect_bbox(b)),
-        _ => None,
-    }).reduce(|a, b| a.union(b))
-}
+
 
 /// `path` with `style`, its fill in `space` when there is one: the path
 /// taken into that space and drawn back out of it.
@@ -1315,10 +1730,12 @@ pub fn lower(el: &Element, b: Rect, color: Rgba, style: &HashMap<String, String>
     root.a.remove("transform");
     root.a.remove("opacity");
     let viewport = view_box(el).map_or((b.width(), b.height()), |v| (v.2, v.3));
-    let l = Lower { gradients, ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0) };
+    let fitted = fit(el, b.width(), b.height());
+    let outer = (fitted.determinant().abs() > 1e-12).then(|| fitted.inverse().transform_rect_bbox(Rect::new(0.0, 0.0, b.width(), b.height())));
+    let l = Lower { gradients, ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), outer: Cell::new(outer) };
     let mut out = Vec::new();
     l.element(&root, &p, viewport, &mut out)?;
-    let place = Affine::translate((b.x0, b.y0)) * fit(el, b.width(), b.height());
+    let place = Affine::translate((b.x0, b.y0)) * fitted;
     Ok(vec![Node::Group(Group { matrix: Some(place.as_coeffs()), ..plain(out) })])
 }
 
@@ -1346,6 +1763,72 @@ mod tests {
 
     const UNITS: css::Units = css::Units { font_size: 10.0, root_font_size: 16.0, viewport: (100.0, 100.0) };
 
+    /// The first group with effects, and the clip of the group around it.
+    fn effects(nodes: &[Node]) -> Option<(&Group, Option<&Clip>)> {
+        fn walk<'a>(nodes: &'a [Node], clip: Option<&'a Clip>) -> Option<(&'a Group, Option<&'a Clip>)> {
+            nodes.iter().find_map(|n| match n {
+                Node::Group(g) if !g.effects.is_empty() => Some((g, clip)),
+                Node::Group(g) => walk(&g.children, g.clip.as_ref()),
+                _ => None,
+            })
+        }
+        walk(nodes, None)
+    }
+
+    #[test]
+    fn filters() {
+        let with = |filter: &str, attrs: &str| draw(&format!(r##"{{"t":"svg","c":[{{"t":"filter","a":{{"id":"f"{attrs}}},"c":[{filter}]}},{{"t":"rect","a":{{"width":10,"height":10,"fill":"#f97316","filter":"url(#f)"}}}}]}}"##));
+        // A blur, in linear light, cut to the region: -10% and 120% of the box.
+        let nodes = with(r#"{"t":"feGaussianBlur","a":{"stdDeviation":4}}"#, "").unwrap();
+        let (g, clip) = effects(&nodes).unwrap();
+        assert!(matches!(g.effects[..], [Effect::Blur { radius }] if radius == 8.0) && g.linear);
+        let c = clip.unwrap();
+        assert!([c.x, c.y, c.width, c.height].iter().zip([-1.0, -1.0, 12.0, 12.0]).all(|(a, b)| (a - b).abs() < 1e-9));
+        // sRGB as asked, and `auto` too (as in Chromium).
+        for space in ["sRGB", "auto"] {
+            let nodes = with(r#"{"t":"feGaussianBlur","a":{"stdDeviation":4}}"#, &format!(r#","colorInterpolationFilters":"{space}""#)).unwrap();
+            assert!(!effects(&nodes).unwrap().0.linear);
+        }
+        // A glow: the blur under the picture.
+        let glow = r#"{"t":"feGaussianBlur","a":{"stdDeviation":3,"result":"b"}},{"t":"feMerge","c":[{"t":"feMergeNode","a":{"in":"b"}},{"t":"feMergeNode","a":{"in":"SourceGraphic"}}]}"#;
+        assert!(matches!(effects(&with(glow, "").unwrap()).unwrap().0.effects[..], [Effect::Glow { radius, color: None, .. }] if radius == 6.0));
+        // feDropShadow, and the same made of primitives.
+        let drop = r##"{"t":"feDropShadow","a":{"dx":3,"dy":4,"stdDeviation":2,"floodColor":"#ff0000","floodOpacity":0.5}}"##;
+        let classic = r##"{"t":"feGaussianBlur","a":{"in":"SourceAlpha","stdDeviation":2}},{"t":"feOffset","a":{"dx":3,"dy":4,"result":"o"}},{"t":"feFlood","a":{"floodColor":"#ff0000","floodOpacity":0.5}},{"t":"feComposite","a":{"in2":"o","operator":"in"}},{"t":"feMerge","c":[{"t":"feMergeNode"},{"t":"feMergeNode","a":{"in":"SourceGraphic"}}]}"##;
+        for f in [drop, classic] {
+            let nodes = with(f, "").unwrap();
+            let e = &effects(&nodes).unwrap().0.effects;
+            assert!(matches!(&e[..], [Effect::Shadow { x, y, blur, color, only: false, cut: false }] if *x == 3.0 && *y == 4.0 && *blur == 4.0 && color == "#ff000080"), "{e:?}");
+        }
+        // Figma's drop shadow: cut out where the shape is.
+        let figma = r#"{"t":"feFlood","a":{"floodOpacity":0,"result":"BackgroundImageFix"}},{"t":"feColorMatrix","a":{"in":"SourceAlpha","type":"matrix","values":"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0","result":"hardAlpha"}},{"t":"feOffset","a":{"dy":4}},{"t":"feGaussianBlur","a":{"stdDeviation":2}},{"t":"feComposite","a":{"in2":"hardAlpha","operator":"out"}},{"t":"feColorMatrix","a":{"type":"matrix","values":"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.25 0"}},{"t":"feBlend","a":{"mode":"normal","in2":"BackgroundImageFix","result":"effect1_dropShadow"}},{"t":"feBlend","a":{"mode":"normal","in":"SourceGraphic","in2":"effect1_dropShadow","result":"shape"}}"#;
+        let nodes = with(figma, r#","colorInterpolationFilters":"sRGB""#).unwrap();
+        let e = &effects(&nodes).unwrap().0.effects;
+        assert!(matches!(&e[..], [Effect::Shadow { x, y, blur, color, cut: true, .. }] if *x == 0.0 && *y == 4.0 && *blur == 4.0 && color == "#00000040"), "{e:?}");
+        // A url() naming nothing: drawn without it. No primitives: not drawn.
+        let plain = draw(r##"{"t":"svg","c":[{"t":"rect","a":{"width":10,"height":10,"filter":"url(#none)"}}]}"##).unwrap();
+        assert!(effects(&plain).is_none() && !format!("{plain:?}").contains("clip: Some"));
+        let empty = with("", "").unwrap();
+        assert!(!format!("{empty:?}").contains("Path"));
+        // What ngm can't do stops.
+        for (f, says) in [
+            (r#"{"t":"feGaussianBlur","a":{"in":"BackgroundImage","stdDeviation":2}}"#, "BackgroundImage"),
+            (r#"{"t":"feGaussianBlur","a":{"stdDeviation":"2 4"}}"#, "one way"),
+            (r#"{"t":"feComposite","a":{"operator":"arithmetic"}}"#, "arithmetic"),
+            (r#"{"t":"feDropShadow","a":{"result":"a"}},{"t":"feDropShadow","a":{"in":"SourceGraphic","result":"b"}},{"t":"feMerge","c":[{"t":"feMergeNode","a":{"in":"a"}},{"t":"feMergeNode","a":{"in":"b"}}]}"#, "can't draw"),
+        ] {
+            let e = with(f, "").unwrap_err();
+            assert!(e.contains("filter #f") && e.contains(says), "{e}");
+        }
+        // hardAlpha of something translucent.
+        let e = draw(&format!(r##"{{"t":"svg","c":[{{"t":"filter","a":{{"id":"f","colorInterpolationFilters":"sRGB"}},"c":[{figma}]}},{{"t":"rect","a":{{"width":10,"height":10,"fill":"#f97316","fillOpacity":0.5,"filter":"url(#f)"}}}}]}}"##)).unwrap_err();
+        assert!(e.contains("translucent"), "{e}");
+        // CSS's filter functions: in display values, not cut.
+        let nodes = draw(r##"{"t":"svg","c":[{"t":"rect","a":{"width":10,"height":10},"s":{"filter":"blur(2px)"}}]}"##).unwrap();
+        let (g, clip) = effects(&nodes).unwrap();
+        assert!(matches!(g.effects[..], [Effect::Blur { radius }] if radius == 4.0) && !g.linear && clip.is_none());
+    }
+
     fn draw(json: &str) -> Result<Vec<Node>, String> {
         let el: Element = serde_json::from_str(json).unwrap();
         lower(&el, Rect::new(0.0, 0.0, 100.0, 100.0), [0.0, 0.0, 0.0, 1.0], &HashMap::new(), UNITS, &mut Text::default())
@@ -1371,7 +1854,7 @@ mod tests {
             (r##"{"t":"svg","c":[{"t":"foreignObject"}]}"##, "<foreignObject>"),
             (r##"{"t":"svg","c":[{"t":"text","a":{"x":"1 2 3"},"s":{"ngm:font":{"family":"Arial","size":10,"weight":400}},"c":["Hi"]}]}"##, "each character"),
             (r##"{"t":"svg","c":[{"t":"rect","a":{"width":5,"height":5,"clipPath":"circle(50%)"}}]}"##, "clip-path"),
-            (r##"{"t":"svg","c":[{"t":"rect","a":{"width":5,"height":5,"filter":"url(#f)"}}]}"##, "filter"),
+            (r##"{"t":"svg","c":[{"t":"filter","a":{"id":"f"},"c":[{"t":"feTurbulence"}]},{"t":"rect","a":{"width":5,"height":5,"filter":"url(#f)"}}]}"##, "filter #f: <feTurbulence>"),
             (r##"{"t":"svg","c":[{"t":"pattern","a":{"id":"p"}},{"t":"rect","a":{"width":5,"height":5,"fill":"url(#p)"}}]}"##, "<pattern>"),
             (r##"{"t":"svg","c":[{"t":"rect","a":{"width":5,"height":5},"c":[{"t":"animate"}]}]}"##, "clock"),
         ] {

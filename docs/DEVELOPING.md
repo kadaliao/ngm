@@ -172,7 +172,7 @@ until explained:
 | Stage | bench/remotion | 0 | 1.01 |
 | Canvas | bench/remotion | 0 | 0.46 |
 | Pictures | bench/remotion | 0 | 0.23 |
-| Vectors | bench/remotion | 30 | 0.41 |
+| Vectors | bench/remotion | 30 | 0.48 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -523,8 +523,8 @@ are noise: look at `uptime` first.
   A radial gradient in bounding-box units on a shape that isn't square
   is a circle in its own space, an ellipse on the shape: the fill is
   drawn in a group with that transform, the path taken into it.
-  What svg.rs doesn't draw (`<textPath>`, `<foreignObject>`, filters,
-  markers, patterns, `<animate>`, clipping with text) stops the render;
+  What svg.rs doesn't draw (`<textPath>`, `<foreignObject>`, markers,
+  patterns, `<animate>`, clipping with text) stops the render;
   what Chromium doesn't draw either (`<defs>`, `<title>`, unknown
   elements) is passed over.
 - **SVG clip paths and masks are the group's** (`Lower::clip`, `mask`):
@@ -542,6 +542,26 @@ are noise: look at `uptime` first.
   `<svg>`, so one naming something elsewhere stops the render. `<image>`
   is found and measured in the cascade (`ngm:src`, `ngm:size`), as an
   `<img>` is, and fitted by preserveAspectRatio.
+- **An SVG filter is read as what its primitives make** (`svg.rs`, `Fx`),
+  then matched to the effects the renderer has (`effects_of`,
+  `under_of`): a blur, a color matrix (rows that don't read alpha, alpha
+  scaled), and under the picture a glow (it, blurred) or a shadow (its
+  alpha, or that made all or nothing as Figma's `hardAlpha`, moved,
+  blurred, colored by a flood or a matrix, cut out under it by `out`).
+  feBlend normal, feComposite over and feMerge are one merge; transparent
+  floods in one are nothing. What matches none of these stops the render
+  with the primitives' names, as does any primitive outside the list.
+  Measured in Chromium: σ is the effect's `radius` / 2, as CSS's
+  `blur()`; the work is in linear light unless the filter or primitive
+  says `sRGB` or `auto` (`Group::linear`); the result and its input are
+  cut to the region (-10%, -10%, 120%, 120% of the box unless given);
+  a url() naming nothing is no filter, a filter with no primitives hides
+  the element, and so does a box with no width or height (a horizontal
+  line) in bounding-box units. On the `<svg>` itself, bounding-box units
+  are its own box (`Lower::outer`). A shadow from `hardAlpha` of what
+  isn't known to be opaque (`opaque`) stops the render: there it would
+  differ from one from alpha. Colors are folded into a group only where
+  no group inside works in linear light (`fold.rs`).
 - **SVG text is one line of spans** (`svg.rs`, `Lower::text`): the
   `<text>`'s own text and its `<tspan>`s' (each with its font from the
   cascade, which `svg_styled` puts in `ngm:font`, and its fill and
@@ -586,6 +606,12 @@ are noise: look at `uptime` first.
   that (the numbers above fell by it in December 2026).
 
 ## Not done yet
+
+- SVG filters: more than one shadow or glow under one picture (Figma's
+  stacked shadows), inner shadows (`arithmetic`), `feTurbulence` (grain),
+  `feMorphology`, `feComponentTransfer`, lighting, displacement, blends
+  other than normal, subregions; an SVG filter on an element outside an
+  `<svg>` (`filter: url(#…)`). All stop the render.
 
 - On a `<canvas>`: text (`fillText`, and `measureText`, which some
   layout code uses), pictures (`drawImage`), patterns, shadows, filters,

@@ -129,7 +129,8 @@ fn tint() -> vec4f {
 
 // What an effect makes of the layer (`src`) and its blur (`aux`).
 // Kinds: 0 blur, 1 shadow under the layer, 2 glow under the layer, 3 the
-// shadow alone, 4 a color matrix.
+// shadow alone, 4 a color matrix, 5 a shadow under the layer and not where
+// it is (its alpha made all or nothing: times 127, as Figma's hardAlpha).
 @compute @workgroup_size(16, 16)
 fn composite(@builtin(global_invocation_id) id: vec3u) {
     if outside(id) { return; }
@@ -143,15 +144,14 @@ fn composite(@builtin(global_invocation_id) id: vec3u) {
         out = c + tint() * blurred(p - k.aux.zw).a * (1.0 - c.a);
     } else if kind == 3 {
         out = tint() * blurred(p - k.aux.zw).a;
+    } else if kind == 5 {
+        out = c + tint() * blurred(p - k.aux.zw).a * (1.0 - c.a) * (1.0 - min(1.0, 127.0 * c.a));
     } else if kind == 4 {
         // A color matrix: rows in aux, color and extra, alpha scale in params.y.
         out = vec4f(0.0);
         if c.a > 0.0 {
-            var s = c.rgb / c.a;
-            if linear() { s = encode(s); }
-            let v = vec4f(s, 1.0);
-            var m = clamp(vec3f(dot(k.aux, v), dot(k.color, v), dot(k.extra, v)), vec3f(0.0), vec3f(1.0));
-            if linear() { m = decode(m); }
+            let v = vec4f(c.rgb / c.a, 1.0);
+            let m = clamp(vec3f(dot(k.aux, v), dot(k.color, v), dot(k.extra, v)), vec3f(0.0), vec3f(1.0));
             let a = clamp(c.a * k.params.y, 0.0, 1.0);
             out = vec4f(m * a, a);
         }

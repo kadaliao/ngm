@@ -283,7 +283,14 @@ impl Effects {
             }
             let (radius, kind, offset, color, strength) = match effect {
                 Effect::Blur { radius } => (*radius, 0.0, (0.0, 0.0), None, 1.0),
-                Effect::Shadow { x, y, blur, color, only } => (*blur, if *only { 3.0 } else { 1.0 }, (*x, *y), Some(crate::display::color(color)?), 1.0),
+                Effect::Shadow { x, y, blur, color, only, cut } => {
+                    let kind = match (only, cut) {
+                        (true, _) => 3.0,
+                        (false, true) => 5.0,
+                        (false, false) => 1.0,
+                    };
+                    (*blur, kind, (*x, *y), Some(crate::display::color(color)?), 1.0)
+                }
                 Effect::Glow { radius, color, strength } => {
                     let c = color.as_deref().map(crate::display::color).transpose()?;
                     (*radius, 2.0, (0.0, 0.0), c, *strength)

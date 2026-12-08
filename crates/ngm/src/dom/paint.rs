@@ -1215,7 +1215,7 @@ fn position_of(v: &str, u: &Units, free_x: f64, free_y: f64) -> (f64, f64) {
 // ---------------------------------------------------------------- filters
 
 /// Color filters as 3x4 matrices on display values.
-fn color_matrix(name: &str, amount: f64) -> Option<[f64; 12]> {
+pub(super) fn color_matrix(name: &str, amount: f64) -> Option<[f64; 12]> {
     let diag = |a: f64, off: f64| [a, 0.0, 0.0, off, 0.0, a, 0.0, off, 0.0, 0.0, a, off];
     let saturate = |s: f64| {
         [
@@ -1254,8 +1254,17 @@ fn color_matrix(name: &str, amount: f64) -> Option<[f64; 12]> {
 }
 
 /// The `filter` list as effects; color filters in a row become one.
-fn filters(c: &Computed, u: &Units) -> Vec<Effect> {
-    let Some(v) = c.get("filter").filter(|v| *v != "none") else { return Vec::new() };
+fn filters(c: &Computed, u: &Units) -> Result<Vec<Effect>, String> {
+    let Some(v) = c.get("filter").filter(|v| *v != "none") else { return Ok(Vec::new()) };
+    if css::split(v, ' ').iter().any(|f| css::function(f).is_some_and(|(name, _)| name == "url")) {
+        return Err(format!("ngm can't apply an SVG <filter> (url()) to an element outside an <svg> yet (`filter: {v}`); use filter functions such as blur() or drop-shadow()"));
+    }
+    Ok(filter_functions(v, c.color, u))
+}
+
+/// A list of filter functions as effects; color filters in a row become
+/// one. `color` is what `currentcolor` is.
+pub(super) fn filter_functions(v: &str, color: Rgba, u: &Units) -> Vec<Effect> {
     let mut out: Vec<Effect> = Vec::new();
     for f in css::split(v, ' ') {
         let Some((name, args)) = css::function(f) else { continue };
@@ -1279,7 +1288,7 @@ fn filters(c: &Computed, u: &Units) -> Vec<Effect> {
                     // Its blur length is the standard deviation (Filter
                     // Effects; measured in Chromium), where a shadow's
                     // blur is twice it.
-                    out.push(Effect::Shadow { x: px(&s.x), y: px(&s.y), blur: 2.0 * px(&s.blur), color: hex(s.color.unwrap_or(c.color)), only: false });
+                    out.push(Effect::Shadow { x: px(&s.x), y: px(&s.y), blur: 2.0 * px(&s.blur), color: hex(s.color.unwrap_or(color)), only: false, cut: false });
                 }
             }
             "opacity" => {
@@ -1833,7 +1842,7 @@ impl Lowering<'_, '_> {
         let mut g = group(children);
         let m4 = self.placement(i, &s, &u, (x, y), (w, h))?;
         g.opacity = s.opacity as f64;
-        g.effects = filters(&s, &u);
+        g.effects = filters(&s, &u)?;
         g.blend = s.get("mixBlendMode").filter(|v| *v != "normal").map(str::to_string);
         g.isolate = sc && crate::display::blends(&g.children);
         if let Some(v) = s.get("clipPath") {
@@ -2160,7 +2169,7 @@ impl Lowering<'_, '_> {
                         span.color = Some("#000000ff".into());
                     }
                     let mut g = group(vec![Node::Text(copy)]);
-                    g.effects = vec![Effect::Shadow { x: px(&sh.x), y: px(&sh.y), blur: px(&sh.blur), color: hex(color), only: true }];
+                    g.effects = vec![Effect::Shadow { x: px(&sh.x), y: px(&sh.y), blur: px(&sh.blur), color: hex(color), only: true, cut: false }];
                     out.push(Node::Group(g));
                 }
             }
@@ -2186,7 +2195,7 @@ impl Lowering<'_, '_> {
                 g
             } else {
                 let mut g = group(vec![shape(caster, &cr, Paint::Color("#000000ff".into()))]);
-                g.effects = vec![Effect::Shadow { x: dx, y: dy, blur, color: hex(color), only: true }];
+                g.effects = vec![Effect::Shadow { x: dx, y: dy, blur, color: hex(color), only: true, cut: false }];
                 g
             };
             let mut g = group(vec![Node::Group(inner)]);
@@ -2208,7 +2217,7 @@ impl Lowering<'_, '_> {
             let mut caster = look(Paint::Color("#000000ff".into()));
             caster.even_odd = true;
             let mut g = group(vec![Node::Path { d: path.to_svg(), style: caster }]);
-            g.effects = vec![Effect::Shadow { x: dx, y: dy, blur: blur.max(0.01), color: hex(color), only: true }];
+            g.effects = vec![Effect::Shadow { x: dx, y: dy, blur: blur.max(0.01), color: hex(color), only: true, cut: false }];
             let mut outer = group(vec![Node::Group(g)]);
             outer.clip = Some(clip(pbox, r, false));
             out.push(Node::Group(outer));

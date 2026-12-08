@@ -932,7 +932,7 @@ fn in_frame(effects: &[Effect], t: Affine) -> Result<Vec<Effect>, String> {
         .map(|e| match e {
             Effect::Blur { radius } => Effect::Blur { radius: radius * s },
             Effect::Glow { radius, color, strength } => Effect::Glow { radius: radius * s, color: color.clone(), strength: *strength },
-            Effect::Shadow { x, y, blur, color, only } => Effect::Shadow { x: a * x + c * y, y: b * x + d * y, blur: blur * s, color: color.clone(), only: *only },
+            Effect::Shadow { x, y, blur, color, only, cut } => Effect::Shadow { x: a * x + c * y, y: b * x + d * y, blur: blur * s, color: color.clone(), only: *only, cut: *cut },
             Effect::Color { .. } => e.clone(),
         })
         .collect())
@@ -1002,7 +1002,7 @@ mod tests {
 
     #[test]
     fn effects_scale_and_turn_with_their_group() {
-        let e = [Effect::Blur { radius: 8.0 }, Effect::Shadow { x: 6.0, y: 0.0, blur: 4.0, color: "#fff".into(), only: false }];
+        let e = [Effect::Blur { radius: 8.0 }, Effect::Shadow { x: 6.0, y: 0.0, blur: 4.0, color: "#fff".into(), only: false, cut: false }];
         let out = in_frame(&e, Affine::scale(2.0)).unwrap();
         assert!(matches!(out[0], Effect::Blur { radius } if radius == 16.0));
         assert!(matches!(out[1], Effect::Shadow { x, y, blur, .. } if x == 12.0 && y == 0.0 && blur == 8.0));

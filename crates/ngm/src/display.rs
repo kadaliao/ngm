@@ -703,10 +703,16 @@ pub enum Effect {
         /// The shadow alone, without the content that casts it.
         #[serde(default)]
         only: bool,
+        /// Not where the content is: cut out by its alpha made all or
+        /// nothing, as a Figma export's shadow is (feComposite out of its
+        /// `hardAlpha`), so it doesn't show through what is translucent.
+        #[serde(default)]
+        cut: bool,
     },
-    /// Each pixel's color through a matrix, in display (sRGB-encoded)
-    /// values: rows for red, green and blue, each [r, g, b, offset]; and
-    /// alpha scaled by `opacity`. What CSS's color filters come to.
+    /// Each pixel's color through a matrix: rows for red, green and blue,
+    /// each [r, g, b, offset], on display (sRGB-encoded) values, or linear
+    /// ones in a group that says so (`Group::linear`); and alpha scaled by
+    /// `opacity`. What CSS's color filters come to.
     Color {
         matrix: [f64; 12],
         #[serde(default = "one")]

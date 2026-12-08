@@ -12,6 +12,10 @@
 //! The one difference: values are clamped per color rather than once at
 //! the end, which shows only where a filter pushes a color past white or
 //! black and something translucent is drawn over it.
+//!
+//! That is in display values, which Vello mixes. A group whose effects
+//! work in linear light (an SVG filter's) isn't folded, nor one with such
+//! a group inside: there the mixing isn't in the values the matrix is.
 
 use crate::display::{self, Effect, Node, Paint, Style};
 
@@ -30,22 +34,23 @@ pub fn compose(a: [f64; 12], b: [f64; 12]) -> [f64; 12] {
     out
 }
 
-fn foldable(effects: &[Effect], children: &[Node]) -> bool {
-    !effects.is_empty() && effects.iter().all(|e| matches!(e, Effect::Color { .. })) && !has_picture(children)
+fn foldable(g: &display::Group) -> bool {
+    !g.effects.is_empty() && !g.linear && g.effects.iter().all(|e| matches!(e, Effect::Color { .. })) && !unfoldable(&g.children)
 }
 
-fn has_picture(nodes: &[Node]) -> bool {
+/// Pictures, and groups whose effects work in linear light.
+fn unfoldable(nodes: &[Node]) -> bool {
     nodes.iter().any(|n| match n {
         Node::Image { .. } => true,
         // A canvas is drawn, then read as a picture.
-        Node::Group(g) => g.bitmap.is_some() || has_picture(&g.children),
+        Node::Group(g) => g.bitmap.is_some() || g.linear || unfoldable(&g.children),
         _ => false,
     })
 }
 
 fn any_foldable(nodes: &[Node]) -> bool {
     nodes.iter().any(|n| match n {
-        Node::Group(g) => foldable(&g.effects, &g.children) || any_foldable(&g.children),
+        Node::Group(g) => foldable(g) || any_foldable(&g.children),
         _ => false,
     })
 }
@@ -60,7 +65,7 @@ fn fold_node(n: &Node) -> Node {
     let Node::Group(g) = n else { return n.clone() };
     let mut g = g.clone();
     g.children = g.children.iter().map(fold_node).collect();
-    if foldable(&g.effects, &g.children) {
+    if foldable(&g) {
         let mut m = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
         for e in g.effects.drain(..) {
             if let Effect::Color { matrix, opacity } = e {
