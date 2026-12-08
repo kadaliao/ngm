@@ -161,7 +161,7 @@ until explained:
 | Typography | bench/remotion | 60 | stops: `overflow-wrap: anywhere` |
 | Transforms | bench/remotion | 60 | 0.40 |
 | Borders | bench/remotion | 0 | 0.50 |
-| Decorations | bench/remotion | 0 | 3.69 |
+| Decorations | bench/remotion | 0 | 3.39 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -231,6 +231,11 @@ are noise: look at `uptime` first.
   a `1fr` grid column holding one wider than the rest. Patched in grid,
   flex and block layout (vendor/README.md); a test covers each
   (`percentage_sized_pictures_dont_widen_columns`).
+- **Text tells Taffy its baselines** (`leaf`, when laying out for real):
+  without them a flex or grid line aligned text by its bottom edge, which
+  is the baseline only while every line is as tall as its font's. A
+  bigger span or a padded inline-block in the first line put the text
+  3 to 6px off the others.
 - **A box in a line of text** (inline-block, inline-flex, a picture) is
   laid out on its own before the page, as a Taffy root, innermost first
   (`lower`, `lay_atomic`); its span in the text is a U+FFFC with a parley

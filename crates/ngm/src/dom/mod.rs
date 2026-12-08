@@ -1088,11 +1088,26 @@ fn lay_atomic(b: &mut Builder, text: &mut Text, a: usize, room: AvailableSpace, 
 
 /// Lays out a leaf: text, or something with a natural size.
 fn leaf(text: &mut Text, items: &[Item], inputs: taffy::LayoutInput, ctx: Option<&mut Measure>, style: &Style) -> taffy::LayoutOutput {
-    taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, |known, available| match ctx {
+    let run = match &ctx {
+        Some(Measure::Text(i)) => Some(*i),
+        _ => None,
+    };
+    let mut out = taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, |known, available| match ctx {
         Some(Measure::Text(i)) => measure_text(text, &items[*i], known, available),
         Some(Measure::Natural(w, h)) => measure_natural(known, *w, *h),
         None => Size::ZERO,
-    })
+    });
+    // Text has baselines: its first line's and its last's, which a
+    // flex or grid line aligns by (not by its bottom edge).
+    if let (Some(i), taffy::RunMode::PerformLayout) = (run, inputs.run_mode)
+        && let Kind::Text(node, _) = &items[i].kind
+    {
+        let placed = paint::placed(&items[i].style, node, vello::kurbo::Rect::new(0.0, 0.0, out.size.width as f64, out.size.height as f64));
+        if let Some((first, last)) = text.baselines(&placed) {
+            out.baselines = taffy::Baselines { first: Some(first as f32), last: Some(last as f32) };
+        }
+    }
+    out
 }
 
 /// The baseline of item `a`, a box in a line of text, from the top of its
@@ -1394,6 +1409,31 @@ mod tests {
         assert_eq!(one.1, two.1, "{t:?}");
         // Not all on the first line.
         assert!(at("six").1 > one.1 + 15.0, "{t:?}");
+    }
+
+    #[test]
+    fn flex_items_align_by_their_texts_baselines() {
+        // Not by their bottom edges: a line made taller by bigger text or
+        // a padded inline-block keeps its baseline where the text has it.
+        let json = r##"[{"t":"div","s":{"display":"flex","alignItems":"baseline","fontSize":28},"c":[
+            {"t":"div","c":["H"]},
+            {"t":"div","c":["H ",{"t":"span","s":{"fontSize":40},"c":["big"]}]},
+            {"t":"div","c":["H ",{"t":"span","s":{"display":"inline-block","padding":6},"c":["x"]}]}]}]"##;
+        let nodes = lowered(json);
+        let mut text = Text::default();
+        let mut baselines = Vec::new();
+        fn walk(nodes: &[Node], m: Affine, text: &mut Text, out: &mut Vec<f64>) {
+            for n in nodes {
+                match n {
+                    Node::Group(g) => walk(&g.children, m * g.transform(), text, out),
+                    Node::Text(t) if t.runs()[0].text.starts_with('H') => out.push(m.translation().y + text.baselines(t).unwrap().0),
+                    _ => {}
+                }
+            }
+        }
+        walk(&nodes, Affine::IDENTITY, &mut text, &mut baselines);
+        assert_eq!(baselines.len(), 3, "{baselines:?}");
+        assert!(baselines.iter().all(|b| (b - baselines[0]).abs() < 0.01), "{baselines:?}");
     }
 
     #[test]
