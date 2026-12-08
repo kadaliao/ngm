@@ -8,7 +8,7 @@ use vello::kurbo::{Affine, BezPath, Point, Rect as KRect, Shape};
 
 use super::css::{self, Direction, Image, Length, RadialSize, Rgba, Units};
 use super::style::{Computed, Display as Show};
-use super::{svg, Assets, Item, Kind, Measure};
+use super::{svg, Assets, Element, Item, Kind, Measure};
 use crate::display::{Clip, Effect, Group, Node, Paint, Style as Look, TextNode};
 use crate::render::fold::compose;
 
@@ -509,7 +509,7 @@ fn round_path(path: &mut BezPath, b: KRect, r: &Radii) {
 }
 
 fn look(fill: Paint) -> Look {
-    Look { fill: Some(fill), stroke: None, stroke_width: 1.0, opacity: 1.0, cap: None, join: None, dash: None, dash_offset: 0.0, even_odd: false }
+    Look { fill: Some(fill), stroke: None, stroke_width: 1.0, opacity: 1.0, cap: None, join: None, miter: None, dash: None, dash_offset: 0.0, even_odd: false }
 }
 
 /// A box with rounded corners, filled.
@@ -1103,7 +1103,7 @@ fn gradient(image: &Image, area: KRect, paint: KRect, r: &Radii, u: &Units, out:
                 }
             };
             let stops = mixed(list, space.as_deref());
-            out.push(shape(paint, r, Paint::Linear { linear: [p0.x, p0.y, p1.x, p1.y], stops, repeat }));
+            out.push(shape(paint, r, Paint::Linear { linear: [p0.x, p0.y, p1.x, p1.y], stops, repeat, straight: false }));
         }
         Image::Radial { circle, size: rs, at: (ax, ay), stops, space, repeating } => {
             let cx = area.x0 + ax.px(u, w as f32).unwrap_or(0.0) as f64;
@@ -1148,7 +1148,7 @@ fn gradient(image: &Image, area: KRect, paint: KRect, r: &Radii, u: &Units, out:
             let stops = mixed(list, space.as_deref());
             // An ellipse: a circle's gradient, squashed.
             let k = ry / rx;
-            let fill = Paint::Radial { radial: [cx, cy, outer], stops, inner: inner.max(0.0), repeat };
+            let fill = Paint::Radial { radial: [cx, cy, outer], stops, inner: inner.max(0.0), repeat, straight: false };
             if (k - 1.0).abs() < 1e-6 {
                 out.push(shape(paint, r, fill));
             } else {
@@ -1177,7 +1177,7 @@ fn gradient(image: &Image, area: KRect, paint: KRect, r: &Radii, u: &Units, out:
             // A whole turn repeated once is the turn: it also carries the
             // gradient across the angle the painter's turn starts at.
             let stops = mixed(list, space.as_deref());
-            out.push(shape(paint, r, Paint::Sweep { sweep: [cx, cy, a0, a1], stops, repeat: true }));
+            out.push(shape(paint, r, Paint::Sweep { sweep: [cx, cy, a0, a1], stops, repeat: true, straight: false }));
         }
         Image::Url(_) => unreachable!("pictures are drawn by background_image"),
     }
@@ -1739,6 +1739,11 @@ impl Lowering<'_, '_> {
                     content.extend(svg::lower(el, content_box, s.color, &s.decls)?);
                 }
             }
+            Kind::Canvas(el, (bw, bh)) => {
+                if s.visible {
+                    self.canvas(&s, &u, el, (*bw as f64, *bh as f64), content_box, &r_content, &mut content)?;
+                }
+            }
             _ => {}
         }
         // What it holds: boxes in its flow stay in it; positioned ones and
@@ -2245,37 +2250,63 @@ impl Lowering<'_, '_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn picture(&self, s: &Computed, u: &Units, path: &str, (nw, nh): (f64, f64), cb: KRect, r: &Radii, out: &mut Vec<Node>) {
-        let (w, h) = (cb.width(), cb.height());
-        if nw <= 0.0 || nh <= 0.0 || w <= 0.0 || h <= 0.0 {
-            return;
+    fn picture(&self, s: &Computed, u: &Units, path: &str, natural: (f64, f64), cb: KRect, r: &Radii, out: &mut Vec<Node>) {
+        let Some(at) = fitted(s, u, natural, cb) else { return };
+        let image = Node::Image { src: path.to_string(), x: at.x0, y: at.y0, width: at.width(), height: at.height(), opacity: 1.0, repeat: None };
+        out.push(clipped_to(image, at, cb, r));
+    }
+
+    /// A canvas: what is drawn on its bitmap, put in its box as a picture is.
+    #[allow(clippy::too_many_arguments)]
+    fn canvas(&self, s: &Computed, u: &Units, el: &Element, (bw, bh): (f64, f64), cb: KRect, r: &Radii, out: &mut Vec<Node>) -> Result<(), String> {
+        let Some(drawn) = el.v.as_ref().and_then(|v| v.get("n")).filter(|n| n.as_array().is_some_and(|a| !a.is_empty())) else { return Ok(()) };
+        let Some(at) = fitted(s, u, (bw, bh), cb) else { return Ok(()) };
+        let nodes: Vec<Node> = serde_json::from_value(drawn.clone()).map_err(|e| format!("what is drawn on a <canvas>: {e}"))?;
+        let mut g = group(nodes);
+        g.bitmap = Some([bw, bh]);
+        g.matrix = Some((Affine::translate((at.x0, at.y0)) * Affine::scale_non_uniform(at.width() / bw, at.height() / bh)).as_coeffs());
+        out.push(clipped_to(Node::Group(g), at, cb, r));
+        Ok(())
+    }
+}
+
+/// Where a picture `natural` big goes in the content box `cb`, by
+/// `object-fit` and `object-position`; None if it has no size.
+fn fitted(s: &Computed, u: &Units, (nw, nh): (f64, f64), cb: KRect) -> Option<KRect> {
+    let (w, h) = (cb.width(), cb.height());
+    if nw <= 0.0 || nh <= 0.0 || w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let (dw, dh) = match s.get("objectFit").unwrap_or("fill") {
+        "contain" => {
+            let k = (w / nw).min(h / nh);
+            (nw * k, nh * k)
         }
-        let (dw, dh) = match s.get("objectFit").unwrap_or("fill") {
-            "contain" => {
-                let k = (w / nw).min(h / nh);
-                (nw * k, nh * k)
-            }
-            "cover" => {
-                let k = (w / nw).max(h / nh);
-                (nw * k, nh * k)
-            }
-            "none" => (nw, nh),
-            "scale-down" => {
-                let k = (w / nw).min(h / nh).min(1.0);
-                (nw * k, nh * k)
-            }
-            _ => (w, h),
-        };
-        let (px, py) = position_of(s.get("objectPosition").unwrap_or("50% 50%"), u, w - dw, h - dh);
-        let image = Node::Image { src: path.to_string(), x: cb.x0 + px, y: cb.y0 + py, width: dw, height: dh, opacity: 1.0, repeat: None };
-        let overflows = dw > w + 0.01 || dh > h + 0.01;
-        if overflows || r.iter().any(|(x, y)| *x > 0.0 || *y > 0.0) {
-            let mut g = group(vec![image]);
-            g.clip = Some(clip(cb, r, false));
-            out.push(Node::Group(g));
-        } else {
-            out.push(image);
+        "cover" => {
+            let k = (w / nw).max(h / nh);
+            (nw * k, nh * k)
         }
+        "none" => (nw, nh),
+        "scale-down" => {
+            let k = (w / nw).min(h / nh).min(1.0);
+            (nw * k, nh * k)
+        }
+        _ => (w, h),
+    };
+    let (px, py) = position_of(s.get("objectPosition").unwrap_or("50% 50%"), u, w - dw, h - dh);
+    Some(KRect::new(cb.x0 + px, cb.y0 + py, cb.x0 + px + dw, cb.y0 + py + dh))
+}
+
+/// A picture at `at`, clipped to the content box where it overflows it or
+/// the box has round corners.
+fn clipped_to(node: Node, at: KRect, cb: KRect, r: &Radii) -> Node {
+    let overflows = at.width() > cb.width() + 0.01 || at.height() > cb.height() + 0.01;
+    if overflows || r.iter().any(|(x, y)| *x > 0.0 || *y > 0.0) {
+        let mut g = group(vec![node]);
+        g.clip = Some(clip(cb, r, false));
+        Node::Group(g)
+    } else {
+        node
     }
 }
 

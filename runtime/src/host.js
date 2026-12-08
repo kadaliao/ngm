@@ -4,6 +4,7 @@
 
 import { createContext } from "react";
 import Reconciler from "react-reconciler";
+import { CanvasElement } from "./canvas.js";
 import { DefaultEventPriority, LegacyRoot } from "react-reconciler/constants";
 
 function withoutChildren(props) {
@@ -36,7 +37,7 @@ const config = {
   NotPendingTransition: null,
   HostTransitionContext: createContext(null),
 
-  createInstance: (type, props) => ({ type, props: withoutChildren(props), children: [] }),
+  createInstance: (type, props) => (type === "canvas" ? new CanvasElement(withoutChildren(props)) : { type, props: withoutChildren(props), children: [] }),
   createTextInstance: (text) => ({ text }),
   appendInitialChild: (parent, child) => parent.children.push(child),
   appendChild: (parent, child) => {
@@ -52,7 +53,8 @@ const config = {
   removeChild: (parent, child) => remove(parent.children, child),
   removeChildFromContainer: (container, child) => remove(container.children, child),
   commitUpdate: (instance, type, oldProps, newProps) => {
-    instance.props = withoutChildren(newProps);
+    if (instance instanceof CanvasElement) instance.__update(withoutChildren(newProps));
+    else instance.props = withoutChildren(newProps);
   },
   commitTextUpdate: (instance, oldText, newText) => {
     instance.text = newText;
@@ -181,6 +183,8 @@ function serializeNode(node, out) {
   const html = props.dangerouslySetInnerHTML?.__html;
   if (typeof html === "string") (attributes ??= {}).dangerouslySetInnerHTML = html;
   if (attributes) element.a = attributes;
+  // A canvas's bitmap: its size and what is drawn on it.
+  if (node instanceof CanvasElement) element.v = node.__serialized;
   const children = [];
   for (const child of node.children) serializeNode(child, children);
   if (children.length) element.c = children;

@@ -157,12 +157,12 @@ impl Lower {
             return Some(if g.linear {
                 let p0 = to_user * vello::kurbo::Point::new(g.coords[0], g.coords[1]);
                 let p1 = to_user * vello::kurbo::Point::new(g.coords[2], g.coords[3]);
-                Paint::Linear { linear: [p0.x, p0.y, p1.x, p1.y], stops, repeat: false }
+                Paint::Linear { linear: [p0.x, p0.y, p1.x, p1.y], stops, repeat: false, straight: false }
             } else {
                 let c = to_user * vello::kurbo::Point::new(g.coords[0], g.coords[1]);
                 let scale = to_user.as_coeffs();
                 let r = g.coords[2] * ((scale[0].abs() + scale[3].abs()) / 2.0);
-                Paint::Radial { radial: [c.x, c.y, r], stops, inner: 0.0, repeat: false }
+                Paint::Radial { radial: [c.x, c.y, r], stops, inner: 0.0, repeat: false, straight: false }
             });
         }
         let mut c = if value.eq_ignore_ascii_case("currentcolor") { color } else { css::color(value)? };
@@ -178,6 +178,7 @@ impl Lower {
             opacity: 1.0,
             cap: p.cap.clone(),
             join: p.join.clone(),
+            miter: None,
             dash: p.dash.clone(),
             dash_offset: p.dash_offset,
             even_odd: p.even_odd,

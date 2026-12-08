@@ -86,7 +86,8 @@ crates/ngm/src/
   preview.rs .html   `ngm preview`: std-only HTTP server and the page
 runtime/src/         the embedded JS: host.js (React reconciler host),
                      index.js (compositions, frames), video.js (Remotion API),
-                     fonts.js, draw.js
+                     fonts.js, draw.js, canvas.js (<canvas> and its 2D
+                     context, kept as the renderer's nodes)
 vendor/taffy         Taffy 0.16 with calc() (see vendor/README.md)
 bench/               comparison projects (each a Remotion project) and tools
 ```
@@ -169,6 +170,7 @@ until explained:
 | Generated | bench/remotion | 0 | 0.25 |
 | Leading | bench/remotion | 0 | 0.77 |
 | Stage | bench/remotion | 0 | 1.01 |
+| Canvas | bench/remotion | 0 | 0.61 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -440,6 +442,36 @@ are noise: look at `uptime` first.
   the video's width, a `<span>` too, and `flex: 1` takes the height
   left. As a plain block, a span was as narrow as its text, text and
   spans ran together on one line, and `flex: 1` was nothing.
+- **A canvas is kept as the renderer's nodes** (`runtime/src/canvas.js`).
+  A path is kept in the bitmap's pixels (each point through the transform
+  when it is added) and drawn as a path in the user's space (through the
+  inverse) in a group with the transform, so a stroke's width and a
+  gradient are the user's; `clip()` is a group with a clip, a composite
+  operation a group with a blend. Path2D's SVG data is made absolute by
+  kurbo (`__ngm_svg_path`), colors read by `css::color` (`__ngm_color`).
+  Canvas gradients mix colors unpremultiplied (Chromium does; CSS's are
+  premultiplied): `Paint`'s `straight`. A canvas cleared whole, or
+  filled whole with an opaque color, drops what was drawn before.
+- **A canvas is drawn as Chromium composites it**: a group with `bitmap`
+  goes the way of a group in perspective, into a cell a pixel to a pixel
+  and clipped to the bitmap, then `warp` reads it into place bilinearly,
+  clamped to its edges, covering the pixels whose centers it is over (no
+  edge anti-aliasing: a turned canvas has stepped edges in Chromium). Put
+  on the page without turning, its box is snapped to whole pixels, each
+  edge rounded, as Chromium snaps a picture's.
+- **Vello applies a layer that doesn't blend over (`Compose` other than
+  `SrcOver`) to every 16px tile its clip touches**, not just inside the
+  clip's shape. Operations that change nothing where their source is
+  transparent don't mind; `copy`, `source-in`, `source-out`,
+  `destination-in` and `destination-atop` do. So a canvas's `copy` is a
+  clearing `destination-out` and a normal draw, its `destination-in` a
+  `destination-out` of the canvas less the shape; the others are a layer
+  as big as the canvas, and inside a `clip()` an error.
+- **A canvas's `width` and `height` attributes are its bitmap's size**,
+  its natural size, not CSS sizes as an `<img>`'s are. A picture with no
+  size across a flex line is stretched over it, and its other size
+  follows its proportions (Taffy does that once the attributes aren't
+  given as sizes); in a grid it keeps its own.
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma
@@ -449,7 +481,11 @@ are noise: look at `uptime` first.
 
 ## Not done yet
 
-- `<canvas>` 2D (including `measureText`, which some layout code uses).
+- On a `<canvas>`: text (`fillText`, and `measureText`, which some
+  layout code uses), pictures (`drawImage`), patterns, shadows, filters,
+  `isPointInPath`, and `source-in`, `source-out` or `destination-atop`
+  inside a `clip()`; all stop the render. Reading its pixels back can't
+  be done.
 - Counters (`counter()` in `content`), pictures in `content`,
   `::first-line`, `::first-letter`, quotation marks for a `lang` other
   than English: all stop the render. `::marker` is read only for list

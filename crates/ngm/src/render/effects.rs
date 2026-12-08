@@ -347,11 +347,16 @@ impl Effects {
     /// source atlas `tier`, into an area `size` big at the same place in
     /// the result atlas: `matrix` (3×3, by rows) takes each pixel center of
     /// the area to where it is read from in the drawing, bilinearly.
-    pub fn warp(&mut self, cell: (u32, u32), flat: (u32, u32), size: (u32, u32), matrix: &[f64; 9], tier: usize) -> Result<(), String> {
+    /// `canvas`: read clamped to its edges, covering the pixels whose
+    /// centers it is over (a composited layer), instead of reading what is
+    /// around it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn warp(&mut self, cell: (u32, u32), flat: (u32, u32), size: (u32, u32), matrix: &[f64; 9], canvas: bool, tier: usize) -> Result<(), String> {
         let (cx, cy) = (cell.0 as f32, cell.1 as f32);
         let row = |r: usize| [matrix[r * 3] as f32, matrix[r * 3 + 1] as f32, matrix[r * 3 + 2] as f32, 0.0];
         let sizes = [size.0 as f32, size.1 as f32, flat.0 as f32, flat.1 as f32];
-        self.push(Kernel::Warp, Tex::Source(tier), Tex::Source(tier), Tex::Result(tier), [sizes, [cx, cy, cx, cy], row(0), row(1), row(2), [0.0; 4]])
+        let flags = [if canvas { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0];
+        self.push(Kernel::Warp, Tex::Source(tier), Tex::Source(tier), Tex::Result(tier), [sizes, [cx, cy, cx, cy], row(0), row(1), row(2), flags])
     }
 
     fn bind(&mut self, device: &wgpu::Device, d: &Dispatch) -> wgpu::BindGroup {

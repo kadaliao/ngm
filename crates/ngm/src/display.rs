@@ -60,7 +60,8 @@ fn one() -> f64 {
 
 /// A color, or a gradient: its stops go from 0 to 1 along the gradient,
 /// and past them the end colors carry on, or with `repeat`, the stops
-/// start over.
+/// start over. Between stops, colors are mixed premultiplied (as CSS
+/// does), or with `straight`, as they are (as a canvas does).
 #[derive(Deserialize, Debug, Clone)]
 #[serde(untagged)]
 pub enum Paint {
@@ -71,6 +72,8 @@ pub enum Paint {
         stops: Vec<(f64, String)>,
         #[serde(default)]
         repeat: bool,
+        #[serde(default)]
+        straight: bool,
     },
     /// Circles about (cx, cy), from radius `inner` to `r`.
     Radial {
@@ -80,6 +83,8 @@ pub enum Paint {
         inner: f64,
         #[serde(default)]
         repeat: bool,
+        #[serde(default)]
+        straight: bool,
     },
     /// Around (cx, cy), from one angle to another (radians, clockwise
     /// from three o'clock).
@@ -88,6 +93,16 @@ pub enum Paint {
         stops: Vec<(f64, String)>,
         #[serde(default)]
         repeat: bool,
+        #[serde(default)]
+        straight: bool,
+    },
+    /// From the circle (x0, y0, r0) to the circle (x1, y1, r1), as a
+    /// canvas's radial gradient: [x0, y0, r0, x1, y1, r1].
+    Conical {
+        conical: [f64; 6],
+        stops: Vec<(f64, String)>,
+        #[serde(default)]
+        straight: bool,
     },
 }
 
@@ -108,6 +123,9 @@ pub struct Style {
     /// miter (default), round or bevel.
     #[serde(default)]
     pub join: Option<String>,
+    /// How far a miter may reach, in stroke widths (4 if not given).
+    #[serde(default)]
+    pub miter: Option<f64>,
     /// Dash lengths, and how far into them the stroke starts.
     #[serde(default)]
     pub dash: Option<Vec<f64>>,
@@ -545,6 +563,12 @@ pub struct Group {
     /// it (CSS's stacking contexts, `isolation: isolate`).
     #[serde(default)]
     pub isolate: bool,
+    /// A canvas's bitmap, [width, height]: the children are drawn into a
+    /// picture this big, a pixel to a unit (and clipped to it), which is
+    /// then put in place (by `matrix`, and `project`) as a picture is,
+    /// read bilinearly.
+    #[serde(default)]
+    pub bitmap: Option<[f64; 2]>,
     #[serde(default)]
     pub children: Vec<Node>,
 }
@@ -587,8 +611,15 @@ impl Group {
             luminance: false,
             blend: None,
             isolate: false,
+            bitmap: None,
             children,
         }
+    }
+
+    /// Whether it is drawn flat into a cell and then put in place by the
+    /// effects pass: in perspective, or a canvas's bitmap.
+    pub fn flat(&self) -> bool {
+        self.project.is_some() || self.bitmap.is_some()
     }
 
     /// Whether blending inside it stops at it: what it holds is drawn on

@@ -441,6 +441,37 @@ fn intl_data(key: &str) -> &'static str {
         .unwrap_or("")
 }
 
+/// A CSS color as a canvas takes it, `#rrggbbaa`; None if it isn't one.
+fn canvas_color(s: String) -> Option<String> {
+    crate::dom::css::color(&s).map(crate::dom::css::hex)
+}
+
+/// SVG path data as `Path2D` reads it: absolute, its arcs and short forms
+/// made cubics and lines, in M, L, Q, C and Z. Up to the first command
+/// that doesn't read, as a browser draws it.
+fn svg_path(d: String) -> String {
+    use vello::kurbo::{BezPath, PathEl};
+    let parse = |s: &str| BezPath::from_svg(s).ok();
+    let path = parse(&d)
+        .or_else(|| {
+            let starts = d.char_indices().filter(|(_, c)| c.is_ascii_alphabetic() && !matches!(c, 'e' | 'E')).map(|(i, _)| i);
+            starts.collect::<Vec<_>>().into_iter().rev().find_map(|i| parse(&d[..i]))
+        })
+        .unwrap_or_default();
+    let mut out = String::new();
+    for el in path.elements() {
+        let s = match *el {
+            PathEl::MoveTo(p) => format!("M {} {} ", p.x, p.y),
+            PathEl::LineTo(p) => format!("L {} {} ", p.x, p.y),
+            PathEl::QuadTo(a, p) => format!("Q {} {} {} {} ", a.x, a.y, p.x, p.y),
+            PathEl::CurveTo(a, b, p) => format!("C {} {} {} {} {} {} ", a.x, a.y, b.x, b.y, p.x, p.y),
+            PathEl::ClosePath => "Z ".to_string(),
+        };
+        out.push_str(&s);
+    }
+    out
+}
+
 /// The computer's time zone, as dates in it are named: TZ, or where
 /// /etc/localtime points ("" if neither says).
 fn time_zone() -> String {
@@ -593,6 +624,10 @@ impl Instance {
             globals.set("__ngm_intl_data", data).map_err(|e| e.to_string())?;
             let zone = Function::new(ctx.clone(), time_zone).map_err(|e| e.to_string())?;
             globals.set("__ngm_time_zone", zone).map_err(|e| e.to_string())?;
+            let color = Function::new(ctx.clone(), canvas_color).map_err(|e| e.to_string())?;
+            globals.set("__ngm_color", color).map_err(|e| e.to_string())?;
+            let path = Function::new(ctx.clone(), svg_path).map_err(|e| e.to_string())?;
+            globals.set("__ngm_svg_path", path).map_err(|e| e.to_string())?;
             ctx.eval::<(), _>(PRELUDE).map_err(|e| js_error(&ctx, e))?;
             ctx.eval::<(), _>(WEB).map_err(|e| js_error(&ctx, e))?;
             ctx.eval::<(), _>(INTL).map_err(|e| js_error(&ctx, e))?;
@@ -889,6 +924,56 @@ mod tests {
         instance.meta(Some("Bad"), None).unwrap();
         let err = instance.frame(0).err().expect("an unknown locale stops the render");
         assert!(err.contains("can't format for the locale \"sw-KE\""), "{err}");
+    }
+
+    #[test]
+    fn canvas_drawing_is_kept_as_nodes() {
+        let dir = temp("canvas");
+        let path = write(
+            &dir,
+            "C.tsx",
+            r##"import { Composition, registerRoot } from "remotion";
+            import { useEffect, useRef } from "react";
+            const Draw = ({ draw }: { draw: (c: CanvasRenderingContext2D) => void }) => {
+              const ref = useRef<HTMLCanvasElement>(null);
+              useEffect(() => draw(ref.current!.getContext("2d")!), []);
+              return <canvas ref={ref} width={40} height={30} />;
+            };
+            const C = () => <Draw draw={(c) => {
+              c.fillStyle = "blue";
+              c.fillRect(0, 0, 10, 10);
+              c.clearRect(0, 0, 40, 30);
+              c.fillStyle = "rgb(255 0 0)";
+              c.fillStyle = "not a color";
+              c.translate(5, 5);
+              c.fillRect(0, 0, 10, 10);
+              const p = new Path2D("M0 0 h 10 v 10 z");
+              c.fill(p, "evenodd");
+            }} />;
+            const Pixels = () => <Draw draw={(c) => { c.getImageData(0, 0, 1, 1); }} />;
+            const Gl = () => <Draw draw={(c) => { (c.canvas as HTMLCanvasElement).getContext("webgl"); }} />;
+            registerRoot(() => <>
+              <Composition id="C" component={C} width={40} height={30} fps={30} durationInFrames={1} />
+              <Composition id="Pixels" component={Pixels} width={40} height={30} fps={30} durationInFrames={1} />
+              <Composition id="Gl" component={Gl} width={40} height={30} fps={30} durationInFrames={1} />
+            </>);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(Some("C"), None).unwrap();
+        let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
+        let text = serde_json::to_string(&dom).unwrap();
+        // The blue square was cleared away; the red one is placed by the
+        // transform; the invalid color was ignored; the path is filled even-odd.
+        assert!(text.contains(r##""v":{"w":40,"h":30,"n":[{"k":"group","matrix":[1,0,0,1,5,5],"children":[{"k":"rect","x":0,"y":0,"width":10,"height":10,"fill":"#ff0000ff","opacity":1}]}"##), "{text}");
+        assert!(!text.contains("#0000ffff"), "{text}");
+        assert!(text.contains(r##""d":"M 0 0 L 10 0 L 10 10 Z","fill":"#ff0000ff","opacity":1,"evenOdd":true"##), "{text}");
+        for (id, says) in [("Pixels", "read pixels back (getImageData)"), ("Gl", "can't draw WebGL")] {
+            let instance = Instance::new(&script).unwrap();
+            instance.meta(Some(id), None).unwrap();
+            let err = instance.frame(0).err().expect("stops the render");
+            assert!(err.contains(says), "{err}");
+        }
     }
 
     #[test]

@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use vello::kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, RoundedRect, RoundedRectRadii, Shape, Stroke};
-use vello::peniko::{Blob, BlendMode, Brush, Color, ColorStop, Compose, Extend, Fill, Gradient, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality, Mix};
+use vello::peniko::{Blob, BlendMode, Brush, Color, ColorStop, Compose, Extend, Fill, Gradient, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality, InterpolationAlphaSpace, Mix};
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene, wgpu};
 
 use crate::display::{self, Clip, Effect, Group, Meta, Node, Paint, Style};
@@ -66,6 +66,8 @@ struct Layer {
 /// `matrix` takes it.
 struct Warp {
     size: (u32, u32),
+    /// A canvas's bitmap: read as a picture is (`Effects::warp`).
+    canvas: bool,
     /// From the group's own units to its cell's pixels (from the cell's corner).
     flat: Affine,
     /// From a pixel of the area (from its corner) to the cell (from its
@@ -84,6 +86,8 @@ impl Layer {
 
 /// 3×3 matrices by rows, for projections.
 type M3 = [f64; 9];
+
+const IDENTITY3: M3 = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
 
 fn m3(a: Affine) -> M3 {
     let [a, b, c, d, e, f] = a.as_coeffs();
@@ -145,6 +149,19 @@ fn stretch(m: &M3, r: Rect) -> f64 {
     most
 }
 
+/// Where `t` puts group `g` in the frame; a canvas that isn't turned,
+/// skewed or seen in perspective is put on whole pixels, as Chromium puts
+/// a picture's box (each edge rounded).
+fn snapped(g: &Group, t: Affine) -> Affine {
+    let (Some([w, h]), None) = (g.bitmap, g.project) else { return t };
+    let [a, b, c, d, e, f] = t.as_coeffs();
+    if b.abs() > 1e-9 || c.abs() > 1e-9 || a <= 0.0 || d <= 0.0 || w <= 0.0 || h <= 0.0 {
+        return t;
+    }
+    let (x0, y0, x1, y1) = (e.round(), f.round(), (e + a * w).round(), (f + d * h).round());
+    Affine::new([(x1 - x0) / w, 0.0, 0.0, (y1 - y0) / h, x0, y0])
+}
+
 /// The largest side of a group in perspective drawn flat.
 const MAX_FLAT: f64 = 2048.0;
 
@@ -201,17 +218,21 @@ fn brush(paint: &Paint, opacity: f64) -> Result<Brush, String> {
         Ok(out)
     };
     let extend = |repeat: bool| if repeat { Extend::Repeat } else { Extend::Pad };
+    let mixed = |g: Gradient, straight: bool| if straight { g.with_interpolation_alpha_space(InterpolationAlphaSpace::Unpremultiplied) } else { g };
     let brush: Brush = match paint {
         Paint::Color(c) => display::color(c)?.into(),
-        Paint::Linear { linear: [x0, y0, x1, y1], stops: s, repeat } => {
-            Gradient::new_linear((*x0, *y0), (*x1, *y1)).with_stops(stops(s)?.as_slice()).with_extend(extend(*repeat)).into()
+        Paint::Linear { linear: [x0, y0, x1, y1], stops: s, repeat, straight } => {
+            mixed(Gradient::new_linear((*x0, *y0), (*x1, *y1)).with_stops(stops(s)?.as_slice()).with_extend(extend(*repeat)), *straight).into()
         }
-        Paint::Radial { radial: [cx, cy, r], stops: s, inner, repeat } => {
+        Paint::Radial { radial: [cx, cy, r], stops: s, inner, repeat, straight } => {
             let g = if *inner > 0.0 { Gradient::new_two_point_radial((*cx, *cy), *inner as f32, (*cx, *cy), *r as f32) } else { Gradient::new_radial((*cx, *cy), *r as f32) };
-            g.with_stops(stops(s)?.as_slice()).with_extend(extend(*repeat)).into()
+            mixed(g.with_stops(stops(s)?.as_slice()).with_extend(extend(*repeat)), *straight).into()
         }
-        Paint::Sweep { sweep: [cx, cy, a0, a1], stops: s, repeat } => {
-            Gradient::new_sweep((*cx, *cy), *a0 as f32, *a1 as f32).with_stops(stops(s)?.as_slice()).with_extend(extend(*repeat)).into()
+        Paint::Sweep { sweep: [cx, cy, a0, a1], stops: s, repeat, straight } => {
+            mixed(Gradient::new_sweep((*cx, *cy), *a0 as f32, *a1 as f32).with_stops(stops(s)?.as_slice()).with_extend(extend(*repeat)), *straight).into()
+        }
+        Paint::Conical { conical: [x0, y0, r0, x1, y1, r1], stops: s, straight } => {
+            mixed(Gradient::new_two_point_radial((*x0, *y0), *r0 as f32, (*x1, *y1), *r1 as f32).with_stops(stops(s)?.as_slice()), *straight).into()
         }
     };
     Ok(if opacity < 1.0 { brush.multiply_alpha(opacity.max(0.0) as f32) } else { brush })
@@ -287,9 +308,9 @@ impl Painter {
                 Node::Image { repeat: Some([x, y, width, height]), .. } | Node::Image { x, y, width, height, .. } => {
                     add(transform.transform_rect_bbox(Rect::new(*x, *y, x + width, y + height)))
                 }
-                Node::Group(g) if g.project.is_some() => {
-                    let m = mul3(&m3(transform * g.transform()), g.project.as_ref().unwrap());
-                    if let Some(flat) = self.bounds(&g.children, Affine::IDENTITY)? {
+                Node::Group(g) if g.flat() => {
+                    let m = mul3(&m3(transform * g.transform()), &g.project.unwrap_or(IDENTITY3));
+                    if let Some(flat) = self.flat_bounds(g)? {
                         add(projected(&m, flat).ok_or(BEHIND)?);
                     }
                 }
@@ -313,6 +334,15 @@ impl Painter {
         Ok(out)
     }
 
+    /// What a group drawn flat covers in its own units: a canvas its
+    /// bitmap, whatever is drawn on it.
+    fn flat_bounds(&mut self, g: &Group) -> Result<Option<Rect>, String> {
+        match g.bitmap {
+            Some([w, h]) => Ok((w > 0.0 && h > 0.0).then(|| Rect::new(0.0, 0.0, w, h))),
+            None => self.bounds(&g.children, Affine::IDENTITY),
+        }
+    }
+
     /// First walk: the area of every group with effects, in drawing order
     /// (a group before the groups inside it), and how deep each is.
     /// `view`: what can be seen of the space `transform` maps into (the
@@ -324,12 +354,12 @@ impl Painter {
                 continue;
             }
             let t = transform * g.transform();
-            if let Some(h) = &g.project {
+            if g.flat() {
                 if !g.effects.is_empty() || g.clip.is_some() || g.mask.is_some() {
-                    return Err("a group in perspective with effects, a clip or a mask of its own".into());
+                    return Err("a group in perspective or a canvas with effects, a clip or a mask of its own".into());
                 }
-                let m = mul3(&m3(t), h);
-                let flat = self.bounds(&g.children, Affine::IDENTITY)?;
+                let m = mul3(&m3(snapped(g, t)), &g.project.unwrap_or(IDENTITY3));
+                let flat = self.flat_bounds(g)?;
                 let area = match flat {
                     Some(f) => projected(&m, f).ok_or(BEHIND)?.intersect(view).expand(),
                     None => Rect::ZERO,
@@ -340,14 +370,20 @@ impl Painter {
                     continue;
                 };
                 // Drawn flat as finely as the projection shows it at its
-                // closest, within an atlas.
-                let k = stretch(&m, f).clamp(0.05, MAX_FLAT / f.width().max(f.height()).max(1.0));
+                // closest, within an atlas; a canvas, a pixel to a pixel.
+                let k = match g.bitmap {
+                    Some(_) if f.width().max(f.height()) > TIERS[TIERS.len() - 1] as f64 => {
+                        return Err(format!("ngm can't draw a <canvas> over {} pixels on a side yet ({} by {})", TIERS[TIERS.len() - 1], f.width(), f.height()));
+                    }
+                    Some(_) => 1.0,
+                    None => stretch(&m, f).clamp(0.05, MAX_FLAT / f.width().max(f.height()).max(1.0)),
+                };
                 let flat_at = Affine::scale(k) * Affine::translate((-f.x0, -f.y0));
                 let size = ((f.width() * k).ceil().max(1.0) as u32, (f.height() * k).ceil().max(1.0) as u32);
                 // A pixel of the area to the frame, to the group's units, to the cell.
                 let back = inverse3(&m).ok_or(BEHIND)?;
                 let matrix = mul3(&mul3(&m3(flat_at), &back), &m3(Affine::translate((area.x0, area.y0))));
-                out.push(Layer { area: Some(area), scale: 1, cell: (0, 0), depth, warp: Some(Warp { size, flat: flat_at, matrix }) });
+                out.push(Layer { area: Some(area), scale: 1, cell: (0, 0), depth, warp: Some(Warp { size, canvas: g.bitmap.is_some(), flat: flat_at, matrix }) });
                 let inside = Rect::new(0.0, 0.0, size.0 as f64, size.1 as f64);
                 self.measure(&g.children, flat_at, inside, depth + 1, out)?;
             } else if !g.effects.is_empty() {
@@ -513,7 +549,7 @@ impl Painter {
             let t = transform * g.transform();
             let faded = g.opacity < 1.0;
             let blend = g.blend.as_deref().map(blend_mode).transpose()?;
-            if g.project.is_some() {
+            if g.flat() {
                 // Drawn flat into its cell; the effects pass projects it
                 // into the result atlas, which is put down here.
                 let layer = &layers[*next];
@@ -525,7 +561,15 @@ impl Painter {
                 let (cx, cy) = (layer.cell.0 as f64, layer.cell.1 as f64);
                 let flat = warp.flat;
                 let outside = std::mem::take(&mut self.held);
+                // A canvas draws nothing outside its bitmap.
+                let bitmap = g.bitmap.map(|[w, h]| Rect::new(0.0, 0.0, w, h));
+                if let Some(r) = bitmap {
+                    scenes[at + 1].push_clip_layer(Fill::NonZero, Affine::translate((cx, cy)) * flat, &r);
+                }
                 let drawn = self.emit(scenes, at + 1, &g.children, flat, Affine::translate((cx, cy)), layers, next, tier);
+                if bitmap.is_some() {
+                    scenes[at + 1].pop_layer();
+                }
                 self.held = outside;
                 drawn?;
                 let held = if blend.is_some() { std::mem::take(&mut self.held) } else { Vec::new() };
@@ -714,7 +758,7 @@ impl Painter {
             self.vello.render_to_texture(&gpu.device, &gpu.queue, &scenes[depth + 1], &t.source_view, &params).map_err(|e| format!("Vello: {e}"))?;
             for (g, l) in groups.iter().zip(layers).filter(|(_, l)| l.depth == depth) {
                 match (l.size(), &l.warp, l.area) {
-                    (Some(_), Some(w), Some(area)) => self.effects.warp(l.cell, w.size, (area.width() as u32, area.height() as u32), &w.matrix, tier)?,
+                    (Some(_), Some(w), Some(area)) => self.effects.warp(l.cell, w.size, (area.width() as u32, area.height() as u32), &w.matrix, w.canvas, tier)?,
                     (Some(size), None, _) => self.effects.layer(&g.effects, l.cell, size, tier, l.scale)?,
                     _ => {}
                 }
@@ -743,6 +787,9 @@ fn stroke_of(style: &Style) -> Stroke {
         Some("bevel") => Join::Bevel,
         _ => Join::Miter,
     });
+    if let Some(m) = style.miter {
+        s = s.with_miter_limit(m);
+    }
     if let Some(dash) = style.dash.as_ref().filter(|d| d.iter().any(|v| *v > 0.0)) {
         s = s.with_dashes(style.dash_offset, dash.iter().copied());
     }
@@ -805,7 +852,7 @@ fn count_layers(nodes: &[Node]) -> usize {
     nodes
         .iter()
         .map(|n| match n {
-            Node::Group(g) => usize::from(!g.effects.is_empty() || g.project.is_some()) + count_layers(&g.children),
+            Node::Group(g) => usize::from(!g.effects.is_empty() || g.flat()) + count_layers(&g.children),
             _ => 0,
         })
         .sum()
@@ -842,7 +889,7 @@ fn effect_groups(nodes: &[Node]) -> Vec<&Group> {
                 if hidden(g) {
                     continue;
                 }
-                if !g.effects.is_empty() || g.project.is_some() {
+                if !g.effects.is_empty() || g.flat() {
                     out.push(g);
                 }
                 walk(&g.children, out);

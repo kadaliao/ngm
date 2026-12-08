@@ -173,7 +173,7 @@ impl Walk<'_, '_> {
             Some(list)
         };
         let pseudo = Pseudo { decls, origin: node, of: of.to_string(), quotes };
-        Ok(Some(Element { t: format!("::{}", name(pe)), s: Map::new(), a: Map::new(), c: Vec::new(), pseudo: Some(Box::new(pseudo)) }))
+        Ok(Some(Element { t: format!("::{}", name(pe)), s: Map::new(), a: Map::new(), c: Vec::new(), v: None, pseudo: Some(Box::new(pseudo)) }))
     }
 }
 

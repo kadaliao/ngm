@@ -52,6 +52,9 @@ pub struct Element {
     pub a: Map<String, Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub c: Vec<DomNode>,
+    /// A canvas's bitmap: `{w, h, n}`, its size and the nodes drawn on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v: Option<Value>,
     /// For a `::before` or `::after`, made by `generated`: its style and
     /// where it comes from.
     #[serde(skip)]
@@ -217,6 +220,8 @@ enum Kind<'d> {
     /// A picture: its file and natural size.
     Image(&'d Element, String, (u32, u32)),
     Svg(&'d Element),
+    /// A canvas: its bitmap's size.
+    Canvas(&'d Element, (u32, u32)),
     /// A run of text and inline elements, as one block; and the inline
     /// elements in it drawn with backgrounds or borders (as indexes into
     /// `Builder::decos`), each with the spans it holds.
@@ -370,8 +375,9 @@ impl<'d> Builder<'d, '_> {
         if el.t == "abbr" && el.attr("title").is_some() {
             own.push(("textDecoration".to_string(), "underline dotted".to_string()));
         }
-        // Width and height attributes are styles of the lowest rank.
-        if matches!(el.t.as_str(), "svg" | "img" | "video" | "canvas") {
+        // Width and height attributes are styles of the lowest rank; a
+        // canvas's are its bitmap's size, which is only its natural size.
+        if matches!(el.t.as_str(), "svg" | "img" | "video") {
             for key in ["width", "height"] {
                 if let Some(v) = el.attr(key) {
                     let v = if v.parse::<f32>().is_ok() { format!("{v}px") } else { v };
@@ -666,7 +672,24 @@ impl<'d> Builder<'d, '_> {
                 let (w, h) = svg::natural_size(el);
                 (Kind::Svg(el), Some(Measure::Natural(w, h)))
             }
-            "canvas" | "iframe" => (Kind::Box, Some(Measure::Natural(300.0, 150.0))),
+            "canvas" => {
+                // As big as its bitmap: the width and height it was given
+                // (as attributes, or set from a script), 300 by 150 if not.
+                let given = |key: &str, fallback: u32| {
+                    let from_script = el.v.as_ref().and_then(|v| v.get(key)).and_then(Value::as_u64).map(|v| v as u32);
+                    from_script.unwrap_or_else(|| {
+                        let a = el.attr(if key == "w" { "width" } else { "height" });
+                        a.and_then(|a| {
+                            let digits: String = a.trim_start_matches([' ', '\t', '\n', '\r', '\x0c']).trim_start_matches('+').chars().take_while(char::is_ascii_digit).collect();
+                            digits.parse().ok()
+                        })
+                        .unwrap_or(fallback)
+                    })
+                };
+                let (w, h) = (given("w", 300), given("h", 150));
+                (Kind::Canvas(el, (w, h)), Some(Measure::Natural(w as f32, h as f32)))
+            }
+            "iframe" => (Kind::Box, Some(Measure::Natural(300.0, 150.0))),
             _ => (Kind::Box, None),
         };
         let i = self.items.len();
@@ -1125,6 +1148,7 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
                 Kind::Box => "box".to_string(),
                 Kind::Image(..) => "img".to_string(),
                 Kind::Svg(_) => "svg".to_string(),
+                Kind::Canvas(..) => "canvas".to_string(),
                 Kind::Text(n, _) => format!("text {:?}", n.spans.iter().map(|s| s.text.as_str()).collect::<String>().chars().take(30).collect::<String>()),
             };
             let s = &item.style;
@@ -1695,6 +1719,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pictures_stretch_in_flex_lines() {
+        // A picture or canvas with no size of its own across a flex line is
+        // stretched over it, and its other size follows its proportions,
+        // as in Chromium; in a grid it keeps its own size.
+        let canvas = r##"{"t":"canvas","a":{"width":280,"height":200},"s":{"background":"#f00"STYLE}}"##;
+        for (container, style, size) in [
+            (r##""display":"flex","flexDirection":"column","width":300"##, "", (300.0, 214.28571)),
+            (r##""display":"flex","flexDirection":"column","width":300"##, r##","height":100"##, (300.0, 100.0)),
+            (r##""display":"flex","height":300"##, "", (420.0, 300.0)),
+            (r##""display":"flex","flexDirection":"column","width":300"##, r##","width":280"##, (280.0, 200.0)),
+            (r##""display":"flex","flexDirection":"column","width":200"##, "", (200.0, 142.85715)),
+            (r##""display":"grid","width":300,"gridTemplateColumns":"300px""##, "", (280.0, 200.0)),
+        ] {
+            let json = format!(r##"[{{"t":"div","s":{{{container}}},"c":[{}]}}]"##, canvas.replace("STYLE", style));
+            fn red(nodes: &[Node]) -> Option<(f64, f64)> {
+                nodes.iter().find_map(|n| match n {
+                    Node::Group(g) => red(&g.children),
+                    Node::Rect { width, height, style, .. } if matches!(&style.fill, Some(display::Paint::Color(c)) if c == "#ff0000ff") => Some((*width, *height)),
+                    _ => None,
+                })
+            }
+            let got = red(&lowered(&json));
+            assert!(got.is_some_and(|(w, h)| (w - size.0).abs() < 0.01 && (h - size.1).abs() < 0.01), "{container} {style}: {got:?}");
+        }
+    }
+
     /// Each text node's first span, and where the text's box starts on the
     /// page.
     fn texts(nodes: &[Node]) -> Vec<(String, f64, f64)> {
@@ -1824,3 +1875,4 @@ mod tests {
         assert!(err.contains("background-image") && err.contains("cross-fade"), "{err}");
     }
 }
+

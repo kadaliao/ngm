@@ -165,13 +165,24 @@ fn warp(@builtin(global_invocation_id) id: vec3u) {
     let h = vec3f(dot(k.aux.xyz, p), dot(k.params.xyz, p), dot(k.extra.xyz, p));
     var out = vec4f(0.0);
     if h.z > 0.0 {
-        let q = h.xy / h.z - 0.5;
+        let c = h.xy / h.z;
+        var q = c - 0.5;
+        var cover = 1.0;
+        if k.color.x > 0.5 {
+            // A canvas (color.x): its bitmap is read clamped to its edges,
+            // and it covers the pixels whose centers it is over, with no
+            // anti-aliasing (Chromium composites a canvas as a layer, whose
+            // edges come out stepped when it is turned).
+            let size = k.sizes.zw;
+            cover = select(0.0, 1.0, all(c >= vec2f(0.0)) && all(c < size));
+            q = clamp(q, vec2f(0.0), size - 1.0);
+        }
         let i = floor(q);
         let f = q - i;
         let n = vec2i(i);
         let top = mix(premultiplied(n), premultiplied(n + vec2i(1, 0)), f.x);
         let bottom = mix(premultiplied(n + vec2i(0, 1)), premultiplied(n + vec2i(1, 1)), f.x);
-        out = mix(top, bottom, f.y);
+        out = mix(top, bottom, f.y) * cover;
     }
     if out.a > 0.0 {
         out = vec4f(clamp(out.rgb / out.a, vec3f(0.0), vec3f(1.0)), out.a);

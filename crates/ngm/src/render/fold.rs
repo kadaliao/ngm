@@ -37,7 +37,8 @@ fn foldable(effects: &[Effect], children: &[Node]) -> bool {
 fn has_picture(nodes: &[Node]) -> bool {
     nodes.iter().any(|n| match n {
         Node::Image { .. } => true,
-        Node::Group(g) => has_picture(&g.children),
+        // A canvas is drawn, then read as a picture.
+        Node::Group(g) => g.bitmap.is_some() || has_picture(&g.children),
         _ => false,
     })
 }
@@ -83,7 +84,7 @@ fn map(c: &str, m: &[f64; 12]) -> String {
 fn paint(p: &mut Paint, m: &[f64; 12]) {
     match p {
         Paint::Color(c) => *c = map(c, m),
-        Paint::Linear { stops, .. } | Paint::Radial { stops, .. } | Paint::Sweep { stops, .. } => {
+        Paint::Linear { stops, .. } | Paint::Radial { stops, .. } | Paint::Sweep { stops, .. } | Paint::Conical { stops, .. } => {
             for (_, c) in stops {
                 *c = map(c, m);
             }
