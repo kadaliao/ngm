@@ -337,7 +337,7 @@ impl Painter {
                     let path = BezPath::from_svg(d).map_err(|e| format!("path {d:?}: {e}"))?;
                     add(transform.transform_rect_bbox(path.bounding_box().inflate(pad(style), pad(style))));
                 }
-                Node::Text(t) => add(transform.transform_rect_bbox(self.text.bounds(t))),
+                Node::Text(t) => add(transform.transform_rect_bbox(self.text.ink(t))),
                 Node::Image { repeat: Some([x, y, width, height]), .. } | Node::Image { x, y, width, height, .. } => {
                     add(transform.transform_rect_bbox(Rect::new(*x, *y, x + width, y + height)))
                 }
@@ -660,19 +660,32 @@ impl Painter {
                 continue;
             }
             let layered = g.effects.is_empty() && g.isolates();
-            // Layers and clips cost Vello in every tile they cover: keep
-            // them to what the group draws.
-            let area = if layered || g.clip.as_ref().is_some_and(|c| c.exclude) { self.bounds(&g.children, t)? } else { None };
-            if layered && area.is_none() {
+            // Layers and clips cost Vello in every tile they cover (and
+            // its buffers have room for so many): keep them to what the
+            // group draws.
+            let area = if layered || g.clip.is_some() { self.bounds(&g.children, t)? } else { None };
+            if g.effects.is_empty() && (layered || g.clip.is_some()) && area.is_none() {
                 *next += count_layers(&g.children);
                 continue;
             }
+            let clip = match (&g.clip, area) {
+                (Some(c), Some(area)) => match needed(c, area, t, base) {
+                    Needed::No => None,
+                    Needed::Nothing => {
+                        *next += count_layers(&g.children);
+                        continue;
+                    }
+                    Needed::Within(r) => Some(clip_shape(&Clip { x: r.x0, y: r.y0, width: r.width(), height: r.height(), ..c.clone() }, None)),
+                    Needed::Yes => Some(clip_shape(c, Some(t.inverse().transform_rect_bbox(area)))),
+                },
+                (Some(c), None) => Some(clip_shape(c, None)),
+                _ => None,
+            };
             // A clip with something blending under it is held back; so is
             // the clip of a group that blends itself (`clip-path`).
-            let hold = g.clip.is_some() && (blend.is_some() || !g.isolates() && display::blends(&g.children));
-            if let Some(c) = &g.clip {
-                let reach = area.map(|a| t.inverse().transform_rect_bbox(a));
-                let (shape, fill) = clip_shape(c, reach);
+            let hold = clip.is_some() && (blend.is_some() || !g.isolates() && display::blends(&g.children));
+            let clipped = clip.is_some();
+            if let Some((shape, fill)) = clip {
                 if hold {
                     self.held.push((shape, fill, base * t));
                 } else {
@@ -739,7 +752,7 @@ impl Painter {
             }
             if hold {
                 self.held.pop();
-            } else if g.clip.is_some() {
+            } else if clipped {
                 scenes[at].pop_layer();
             }
         }
@@ -765,13 +778,34 @@ impl Painter {
         self.tiers[i] = Some(Tier { _source: source, source_view, image });
     }
 
+    /// Draws frame `nodes` into `frame_view`, waiting for the GPU to see
+    /// that Vello had room enough (`verified`).
+    pub fn draw(&mut self, nodes: &[Node]) -> Result<(), String> {
+        for _ in 0..8 {
+            self.draw_unchecked(nodes)?;
+            if self.verified()? {
+                return Ok(());
+            }
+        }
+        Err("Vello: the frame still needed more room in its working buffers after 8 tries".into())
+    }
+
+    /// Whether Vello had room enough in its working buffers for what was
+    /// drawn since the last call, once the GPU has done it. Its buffers
+    /// are of a set size, and a frame that needs more comes out wrong
+    /// (blank, or with shapes missing): if one did, they are made as big
+    /// as it was found to need, and it should be drawn again.
+    pub fn verified(&mut self) -> Result<bool, String> {
+        self.vello.verify(&self.gpu.device).map_err(|e| format!("Vello: {e}"))
+    }
+
     /// Draws frame `nodes` into `frame_view`. Its GPU work is submitted
-    /// before this returns.
+    /// before this returns; `verified` says whether it came out right.
     ///
     /// Groups with effects inside groups with effects take a round each
     /// level: the innermost layers are drawn and worked on first, and
     /// their results are drawn into the layers around them.
-    pub fn draw(&mut self, nodes: &[Node]) -> Result<(), String> {
+    pub fn draw_unchecked(&mut self, nodes: &[Node]) -> Result<(), String> {
         let folded = fold::fold(nodes);
         let nodes = folded.as_deref().unwrap_or(nodes);
         let mut layers = Vec::new();
@@ -957,6 +991,44 @@ fn count_layers(nodes: &[Node]) -> usize {
 /// A clip's outline, and the fill rule that makes it one: a group with an
 /// `exclude` clip draws everywhere but inside the shape; everywhere means
 /// `reach`, what the group's content covers in its own units.
+/// What a clip does to what a group draws (within `area` in the frame,
+/// the group placed by `t`, the frame by `base` in the scene).
+enum Needed {
+    /// Nothing: every pixel the content touches is wholly inside it.
+    No,
+    /// It hides all of it.
+    Nothing,
+    /// It cuts the content: as this part of its box (in the group's
+    /// units), which makes the same pixels.
+    Within(Rect),
+    Yes,
+}
+
+fn needed(c: &Clip, area: Rect, t: Affine, base: Affine) -> Needed {
+    if c.exclude || c.path.is_some() {
+        return Needed::Yes;
+    }
+    // A pixel of the scene in the frame's units, for a cell drawn smaller.
+    let k = base.as_coeffs();
+    let px = 1.0 / k[0].hypot(k[1]).min(k[2].hypot(k[3])).clamp(1e-6, 1.0);
+    let inv = t.inverse();
+    let rect = Rect::new(c.x, c.y, c.x + c.width, c.y + c.height);
+    // The pixels the content touches, in the group's units.
+    let touched = inv.transform_rect_bbox(area.inflate(px, px));
+    let r = c.radii.iter().copied().fold(0.0, f64::max);
+    if rect.inset(-r).contains_rect(touched) {
+        return Needed::No;
+    }
+    if r > 0.0 {
+        return Needed::Yes;
+    }
+    let kept = rect.intersect(inv.transform_rect_bbox(area.inflate(2.0 * px, 2.0 * px)));
+    if kept.width() <= 0.0 || kept.height() <= 0.0 {
+        return Needed::Nothing;
+    }
+    Needed::Within(kept)
+}
+
 fn clip_shape(c: &Clip, reach: Option<Rect>) -> (BezPath, Fill) {
     if let Some(d) = &c.path {
         // Checked when the clip was made.
@@ -998,7 +1070,30 @@ fn effect_groups(nodes: &[Node]) -> Vec<&Group> {
 
 #[cfg(test)]
 mod tests {
-    use super::{in_frame, pack, Affine, Effect};
+    use super::{in_frame, needed, pack, Affine, Clip, Effect, Needed, Rect};
+
+    #[test]
+    fn clips_only_where_they_cut() {
+        let clip = |x: f64, y: f64, w: f64, h: f64| Clip { x, y, width: w, height: h, radii: [0.0; 4], exclude: false, path: None, even_odd: false };
+        let frame = clip(0.0, 0.0, 1920.0, 1080.0);
+        let at = Affine::translate((100.0, 50.0));
+        let one = Affine::IDENTITY;
+        // A box well inside the frame needs no clip.
+        assert!(matches!(needed(&frame, Rect::new(200.0, 200.0, 300.0, 240.0), one, one), Needed::No));
+        // One a pixel from the edge does (its edge pixel is partly out).
+        assert!(matches!(needed(&frame, Rect::new(0.5, 200.0, 300.0, 240.0), one, one), Needed::Within(_)));
+        // Cut down to what the content reaches, in the group's units.
+        let Needed::Within(r) = needed(&clip(0.0, 0.0, 400.0, 400.0), Rect::new(450.0, 100.0, 600.0, 200.0), at, one) else { panic!() };
+        assert_eq!((r.x0, r.y0, r.x1, r.y1), (348.0, 48.0, 400.0, 152.0));
+        // Nothing of it in the clip: nothing to draw.
+        assert!(matches!(needed(&clip(0.0, 0.0, 100.0, 100.0), Rect::new(500.0, 500.0, 600.0, 600.0), one, one), Needed::Nothing));
+        // Round corners are kept whole, unless clear of the content.
+        let round = Clip { radii: [20.0; 4], ..clip(0.0, 0.0, 400.0, 400.0) };
+        assert!(matches!(needed(&round, Rect::new(5.0, 5.0, 100.0, 100.0), one, one), Needed::Yes));
+        assert!(matches!(needed(&round, Rect::new(30.0, 30.0, 100.0, 100.0), one, one), Needed::No));
+        // In a cell drawn at a quarter size, a pixel there is 4 of the frame's.
+        assert!(matches!(needed(&frame, Rect::new(2.0, 200.0, 300.0, 240.0), one, Affine::scale(0.25)), Needed::Within(_)));
+    }
 
     #[test]
     fn effects_scale_and_turn_with_their_group() {

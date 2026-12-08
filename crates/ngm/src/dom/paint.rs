@@ -1047,7 +1047,7 @@ fn covered(text: &mut crate::text::Text, nodes: &[Node], t: Affine) -> Option<KR
             Node::Rect { x, y, width, height, style, .. } => add(t.transform_rect_bbox(KRect::new(*x, *y, x + width, y + height).inflate(pad(style), pad(style)))),
             Node::Circle { cx, cy, r, style } => add(t.transform_rect_bbox(KRect::new(cx - r, cy - r, cx + r, cy + r).inflate(pad(style), pad(style)))),
             Node::Path { d, style } => add(t.transform_rect_bbox(BezPath::from_svg(d).ok()?.bounding_box().inflate(pad(style), pad(style)))),
-            Node::Text(n) => add(t.transform_rect_bbox(text.bounds(n))),
+            Node::Text(n) => add(t.transform_rect_bbox(text.ink(n))),
             Node::Image { x, y, width, height, repeat, .. } => {
                 let [x, y, width, height] = repeat.unwrap_or([*x, *y, *width, *height]);
                 add(t.transform_rect_bbox(KRect::new(x, y, x + width, y + height)));

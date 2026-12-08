@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::mpsc::{RecvTimeoutError, SyncSender, channel, sync_channel};
+use std::sync::mpsc::{RecvTimeoutError, SyncSender, TryRecvError, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -63,6 +63,24 @@ const X264_SLOTS: usize = 4;
 enum Work {
     Vt { frame: u64, pts: i64, keyframe: bool },
     X264 { frame: u64, pts: i64, keyframe: bool, slot: usize },
+}
+
+impl Work {
+    fn frame(&self) -> u64 {
+        match self {
+            Work::Vt { frame, .. } | Work::X264 { frame, .. } => *frame,
+        }
+    }
+}
+
+/// A frame drawn and converted, not yet sent to its encoder: what it is,
+/// what was drawn (to draw it again), its submission, and its pixel
+/// buffer (VideoToolbox's).
+struct Held {
+    work: Work,
+    nodes: Vec<crate::display::Node>,
+    index: wgpu::SubmissionIndex,
+    buffer: usize,
 }
 
 struct VtJob {
@@ -135,7 +153,29 @@ impl Drawer {
         Ok(())
     }
 
+    /// Frame `frame` drawn, and seen to have come out right.
     fn draw(&mut self, frame: u64, fps: f64) -> Result<(), String> {
+        let nodes = self.lower(frame)?;
+        self.paint(frame, fps, &nodes, true)
+    }
+
+    /// Frame `frame` drawn (`checked`: and seen to have come out right;
+    /// else `painter.verified` says).
+    fn paint(&mut self, frame: u64, fps: f64, nodes: &[crate::display::Node], checked: bool) -> Result<(), String> {
+        self.output.prepare(&self.painter.gpu.queue, frame, fps);
+        if checked {
+            self.painter.draw(nodes)?;
+        } else {
+            self.painter.draw_unchecked(nodes)?;
+        }
+        match self.painter.text.take_error() {
+            Some(e) => Err(format!("frame {frame}: {e}")),
+            None => Ok(()),
+        }
+    }
+
+    /// Frame `frame` run and laid out: what to draw.
+    fn lower(&mut self, frame: u64) -> Result<Vec<crate::display::Node>, String> {
         let result = self.instance.frame(frame)?;
         let faces = self.instance.take_fonts()?;
         self.add_fonts(&faces)?;
@@ -157,16 +197,10 @@ impl Drawer {
                 cues.lock().unwrap().extend(list);
             }
         }
-        let nodes = match result {
+        Ok(match result {
             Frame::Nodes(nodes) => nodes,
             Frame::Dom(dom) => dom::lower(&dom, &mut self.painter.text, &self.assets, &self.styles, self.size.0, self.size.1).map_err(|e| format!("frame {frame}: {e}"))?,
-        };
-        self.output.prepare(&self.painter.gpu.queue, frame, fps);
-        self.painter.draw(&nodes)?;
-        match self.painter.text.take_error() {
-            Some(e) => Err(format!("frame {frame}: {e}")),
-            None => Ok(()),
-        }
+        })
     }
 
     fn planes(&mut self, buffer: ffi::CVPixelBufferRef, w: u32, h: u32) -> Result<u32, String> {
@@ -398,18 +432,17 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
                 };
                 drop(setup_tx);
                 let result = (|| -> Result<(), String> {
-                    loop {
-                        let work = { work_rx.lock().unwrap().recv() };
-                        let Ok(work) = work else { return Ok(()) };
-                        let frame = match work {
-                            Work::Vt { frame, .. } | Work::X264 { frame, .. } => frame,
-                        };
-                        d.draw(frame, meta.fps)?;
+                    // Frame `work`, drawn, put where its encoder reads it (a
+                    // pixel buffer, the one given or a new one; an x264 slot).
+                    let convert = |d: &mut Drawer, work: &Work, buffer: Option<usize>| -> Result<(wgpu::SubmissionIndex, usize), String> {
                         let mut enc = d.painter.gpu.device.create_command_encoder(&Default::default());
                         match work {
-                            Work::Vt { pts, keyframe, .. } => {
+                            Work::Vt { .. } => {
                                 let session = session.as_ref().ok_or("no hardware encoder")?;
-                                let buffer = session.pixel_buffer()?;
+                                let buffer = match buffer {
+                                    Some(b) => b as ffi::CVPixelBufferRef,
+                                    None => session.pixel_buffer()?,
+                                };
                                 let id = match d.planes(buffer, meta.width, meta.height) {
                                     Ok(id) => id,
                                     Err(e) => {
@@ -419,21 +452,72 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
                                 };
                                 let (y, uv) = &d.planes[&id];
                                 d.output.nv12(&mut enc, y, uv);
-                                let index = d.painter.gpu.queue.submit([enc.finish()]);
-                                let job = VtJob { index, buffer: buffer as usize, pts, keyframe };
-                                if vt_tx.as_ref().ok_or("no hardware encoder")?.send(job).is_err() {
+                                Ok((d.painter.gpu.queue.submit([enc.finish()]), buffer as usize))
+                            }
+                            Work::X264 { slot, .. } => {
+                                d.output.i420(&mut enc);
+                                enc.copy_buffer_to_buffer(&d.output.i420_buffer, 0, &slots[*slot], 0, bytes);
+                                Ok((d.painter.gpu.queue.submit([enc.finish()]), 0))
+                            }
+                        }
+                    };
+                    // Sends a frame to its encoder once Vello is seen to have
+                    // had room for it; one that hadn't is drawn again first.
+                    let send = |d: &mut Drawer, held: Held| -> Result<(), String> {
+                        let Held { work, nodes, mut index, buffer } = held;
+                        if !d.painter.verified()? {
+                            d.paint(work.frame(), meta.fps, &nodes, true)?;
+                            index = convert(d, &work, Some(buffer))?.0;
+                        }
+                        match work {
+                            Work::Vt { pts, keyframe, .. } => {
+                                if vt_tx.as_ref().ok_or("no hardware encoder")?.send(VtJob { index, buffer, pts, keyframe }).is_err() {
                                     return Err("the hardware encoder thread stopped".into());
                                 }
                             }
                             Work::X264 { pts, keyframe, slot, .. } => {
-                                d.output.i420(&mut enc);
-                                enc.copy_buffer_to_buffer(&d.output.i420_buffer, 0, &slots[slot], 0, bytes);
-                                let index = d.painter.gpu.queue.submit([enc.finish()]);
                                 if x_tx.as_ref().ok_or("no x264")?.send(XJob { index, slot, pts, keyframe }).is_err() {
                                     return Err("the x264 thread stopped".into());
                                 }
                             }
                         }
+                        Ok(())
+                    };
+                    // The frame drawn last is held while the next is run and
+                    // laid out (the GPU draws it meanwhile), then checked and
+                    // sent. Waiting for the GPU after each frame instead cost
+                    // Dense a fifth of its speed.
+                    let mut held: Option<Held> = None;
+                    loop {
+                        let next = if held.is_none() {
+                            work_rx.lock().unwrap().recv().ok()
+                        } else {
+                            let polled = work_rx.lock().unwrap().try_recv();
+                            match polled {
+                                Ok(w) => Some(w),
+                                Err(TryRecvError::Disconnected) => None,
+                                Err(TryRecvError::Empty) => {
+                                    // No frame is held while waiting for work:
+                                    // the encoders take them in order.
+                                    send(&mut d, held.take().expect("held"))?;
+                                    work_rx.lock().unwrap().recv().ok()
+                                }
+                            }
+                        };
+                        let lowered = match next {
+                            Some(work) => {
+                                let nodes = d.lower(work.frame())?;
+                                Some((work, nodes))
+                            }
+                            None => None,
+                        };
+                        if let Some(h) = held.take() {
+                            send(&mut d, h)?;
+                        }
+                        let Some((work, nodes)) = lowered else { return Ok(()) };
+                        d.paint(work.frame(), meta.fps, &nodes, false)?;
+                        let (index, buffer) = convert(&mut d, &work, None)?;
+                        held = Some(Held { work, nodes, index, buffer });
                     }
                 })();
                 if let Err(e) = result {

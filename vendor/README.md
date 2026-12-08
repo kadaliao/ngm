@@ -47,3 +47,26 @@ under the Unlicense), as published on crates.io, with one change:
   Measured against Chromium: Features 0.69 to 0.65, Typography 1.50 to
   1.46, Type 2.45 to 2.40, Showcase 1.43 to 1.38 (mostly glyph edges).
   No difference in render time was measurable.
+
+## vello 0.12.1 and vello_encoding 0.12.1
+
+[Vello](https://github.com/linebender/vello) (MIT or Apache-2.0, see
+`vello/LICENSE-MIT` and `LICENSE-APACHE`), as published on crates.io, with
+its working buffers checked (changes marked `ngm:`):
+
+- Vello's bump allocated buffers (tiles, line segments, tile commands…)
+  have sizes picked by hand, and Vello doesn't look whether a frame fits:
+  a stage that runs out leaves the frame blank or with shapes missing,
+  and `segments` isn't even checked by the shaders. `render_to_texture`
+  now downloads the bump counters with each render (as Vello's own robust
+  path does, in the same submission), and `Renderer::verify` reads them
+  once the GPU is done: if any buffer was short, the room is made a
+  quarter more than it needed (twice as much where a stage ran out
+  without saying), and it says to render again (`vello/src/lib.rs`).
+- `RenderConfig::with_room` and `BufferSizes::with_room` make the buffers
+  at least that big (`vello_encoding/src/config.rs`); `Render::room`
+  carries it there (`vello/src/render.rs`).
+- The engine keeps the index of its last submission, to wait for it alone
+  (the queue is shared with other threads), and lends downloads out and
+  takes them back into its pool (`vello/src/wgpu_engine.rs`).
+

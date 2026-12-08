@@ -1044,6 +1044,63 @@ impl Text {
         Rect::new(x, y, x + w, y + h)
     }
 
+    /// Where the text may draw: its box, and what its glyphs (by their
+    /// font's bounding box), decorations and strokes reach out of it,
+    /// with a pixel for the baseline's rounding.
+    pub fn ink(&mut self, node: &TextNode) -> Rect {
+        use skrifa::MetadataProvider;
+        let spans = node.runs();
+        let mut fonts: HashMap<u32, (f64, f64)> = HashMap::new();
+        for d in spans.iter().flat_map(|s| &s.decorations) {
+            if !fonts.contains_key(&d.id) {
+                let m = self.box_metrics(d);
+                fonts.insert(d.id, m);
+            }
+        }
+        let (x, y, w, h) = self.origin(node);
+        let mut out = Rect::new(0.0, 0.0, w, h);
+        let layout = self.layout(node);
+        for line in layout.lines() {
+            let lm = line.metrics();
+            let mut starts: HashMap<u32, f64> = HashMap::new();
+            for item in line.items() {
+                if let PositionedLayoutItem::GlyphRun(run) = item {
+                    for d in spans.get(run.style().brush as usize).map_or(&[][..], |s| &s.decorations[..]) {
+                        let e = starts.entry(d.id).or_insert(f64::MAX);
+                        *e = e.min(run.offset() as f64);
+                    }
+                }
+            }
+            let end = (lm.offset + lm.advance - lm.hanging_advance) as f64;
+            for item in line.items() {
+                let PositionedLayoutItem::GlyphRun(run) = item else { continue };
+                let r = run.run();
+                let data = r.font();
+                let coords: Vec<skrifa::instance::NormalizedCoord> = r.normalized_coords().iter().map(|c| skrifa::instance::NormalizedCoord::from_bits(c.to_bits())).collect();
+                let size = r.font_size() as f64;
+                // A font without a bounding box: an em each way.
+                let bbox = skrifa::FontRef::from_index(data.data.as_ref(), data.index)
+                    .ok()
+                    .and_then(|f| f.metrics(skrifa::instance::Size::new(r.font_size()), skrifa::instance::LocationRef::new(&coords)).bounds)
+                    .map_or((-size, -size, 2.0 * size, 2.0 * size), |b| (b.x_min as f64, b.y_min as f64, b.x_max as f64, b.y_max as f64));
+                let span = spans.get(run.style().brush as usize);
+                let stroke = span.and_then(|s| s.stroke.as_ref()).map_or(0.0, |st| 2.0 * st.width as f64);
+                for g in run.positioned_glyphs() {
+                    let (gx, gy) = (g.x as f64, g.y as f64);
+                    out = out.union(Rect::new(gx + bbox.0, gy - bbox.3, gx + bbox.2, gy - bbox.1).inflate(stroke, stroke));
+                }
+                if let Some(span) = span.filter(|s| !s.decorations.is_empty()) {
+                    let at = Decorated { line_baseline: lm.baseline as f64, end, snap: None, fonts: &fonts, starts: &starts, opacity: 1.0 };
+                    for l in at.lines(&run, span).unwrap_or_default() {
+                        let (top, bottom) = l.band();
+                        out = out.union(Rect::new(l.x0.min(l.x1), top, l.x0.max(l.x1), bottom));
+                    }
+                }
+            }
+        }
+        out.inflate(1.0, 1.0) + vello::kurbo::Vec2::new(x, y)
+    }
+
     /// The ascent and the underline thickness of the font a box drawing
     /// text decorations has.
     fn box_metrics(&mut self, d: &Decoration) -> (f64, f64) {
@@ -1577,6 +1634,20 @@ mod tests {
         node.max_width = Some(width);
         let all = text_of(&runs(&node));
         text.layout(&node).lines().map(|l| all[l.text_range()].trim_end().to_string()).collect()
+    }
+
+    #[test]
+    fn ink_reaches_out_of_the_box() {
+        let mut text = Text::default();
+        // Lines lower than the glyphs: the ink is taller than the box.
+        let node: TextNode = serde_json::from_str(r#"{"text":"Ågjy","size":80,"font":"Arial","lineHeight":0.4,"x":10,"y":20}"#).unwrap();
+        let (b, ink) = (text.bounds(&node), text.ink(&node));
+        assert!(ink.y0 < b.y0 - 10.0 && ink.y1 > b.y1 + 10.0, "{b:?} {ink:?}");
+        assert!(ink.contains_rect(b));
+        // A wavy underline far below.
+        let deco = r##"{"text":"","size":20,"font":"Arial","spans":[{"text":"wave","decorations":[{"under":true,"style":"wavy","color":"#f00","thickness":{"px":3},"offset":30,"size":20,"id":1}]}]}"##;
+        let node: TextNode = serde_json::from_str(deco).unwrap();
+        assert!(text.ink(&node).y1 > text.bounds(&node).y1 + 20.0);
     }
 
     #[test]

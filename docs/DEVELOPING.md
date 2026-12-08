@@ -90,6 +90,8 @@ runtime/src/         the embedded JS: host.js (React reconciler host),
                      fonts.js, draw.js, canvas.js (<canvas> and its 2D
                      context, kept as the renderer's nodes)
 vendor/taffy         Taffy 0.16 with calc() (see vendor/README.md)
+vendor/vello*        Vello 0.12: curves flattened finer, working buffers
+                     checked (vendor/README.md)
 bench/               comparison projects (each a Remotion project) and tools
 ```
 
@@ -638,6 +640,23 @@ are noise: look at `uptime` first.
   (December 2026), at no measurable cost. Chromium's own circles and
   rounded corners are a little fuller still (Skia covers by distance
   from pixel centers).
+- **Vello's working buffers are of a set size and it doesn't check them**
+  (2M tiles, 2M line segments, 8M words of tile commands…): a frame
+  that needs more comes out black or with shapes missing. Its counters
+  come back with each frame (`vendor/vello`, `Renderer::verify`), and a
+  frame that ran out is drawn again with the room it was found to need.
+  In a render the frame drawn last is held while the next is run and
+  laid out, then checked and sent (`Held` in `pipeline.rs`); waiting for
+  the GPU after each frame cost Dense a fifth of its speed, holding costs
+  about 1%. What fills them is mostly what clips and layers cover, every
+  tile of it: a clip as big as the frame around each positioned box made
+  230 lines of text in a 1100×2140 frame come out black. So a clip that
+  cuts nothing its content touches is left out, one that does is cut
+  down to the content (`render::needed`, the same pixels either way),
+  and layers are as big as their content's ink (`Text::ink`: the glyphs
+  by their font's bounding box, decorations, strokes; the layout box
+  cut the tops of faded text whose line height was smaller than its
+  glyphs).
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma
