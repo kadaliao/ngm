@@ -1,0 +1,689 @@
+//! From an element's declarations to its computed style: the browser's
+//! defaults for the tag, then the element's own declarations (shorthands
+//! expanded, `var()` substituted), then inheritance from the parent.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use serde_json::{Map, Value};
+
+use super::css::{self, Length, Rgba, Shadow, Units};
+
+/// Properties React writes as bare numbers, without "px".
+const UNITLESS: &[&str] = &[
+    "animationIterationCount", "aspectRatio", "borderImageOutset", "borderImageSlice", "borderImageWidth", "boxFlex",
+    "boxFlexGroup", "boxOrdinalGroup", "columnCount", "columns", "flex", "flexGrow", "flexPositive", "flexShrink",
+    "flexNegative", "flexOrder", "gridArea", "gridRow", "gridRowEnd", "gridRowSpan", "gridRowStart", "gridColumn",
+    "gridColumnEnd", "gridColumnSpan", "gridColumnStart", "fontWeight", "lineClamp", "lineHeight", "opacity", "order",
+    "orphans", "scale", "tabSize", "widows", "zIndex", "zoom", "fillOpacity", "floodOpacity", "stopOpacity",
+    "strokeDasharray", "strokeDashoffset", "strokeMiterlimit", "strokeOpacity", "strokeWidth",
+];
+
+/// A React style object as CSS declarations, in order: numbers get "px"
+/// where React would add it; null, booleans and "" are dropped.
+pub fn declarations(style: &Map<String, Value>) -> Vec<(String, String)> {
+    style
+        .iter()
+        .filter_map(|(k, v)| {
+            let value = match v {
+                Value::Number(n) => {
+                    let f = n.as_f64()?;
+                    if k.starts_with("--") || UNITLESS.contains(&k.as_str()) || f == 0.0 { format!("{f}") } else { format!("{f}px") }
+                }
+                Value::String(s) if !s.trim().is_empty() => s.trim().to_string(),
+                _ => return None,
+            };
+            // React accepts vendor prefixes in both cases; CSS names them in camelCase here.
+            let key = k.strip_prefix("Webkit").or_else(|| k.strip_prefix("webkit")).map_or_else(|| k.clone(), |rest| format!("webkit{rest}"));
+            Some((key, value))
+        })
+        .collect()
+}
+
+/// `var(--name, fallback)` replaced from `vars`, at any depth.
+fn substitute(value: &str, vars: &HashMap<String, String>, depth: u32) -> Option<String> {
+    if !value.contains("var(") {
+        return Some(value.to_string());
+    }
+    if depth > 16 {
+        return None;
+    }
+    let start = value.find("var(")?;
+    let mut level = 0;
+    let mut end = None;
+    for (i, c) in value[start + 3..].char_indices() {
+        match c {
+            '(' => level += 1,
+            ')' => {
+                level -= 1;
+                if level == 0 {
+                    end = Some(start + 3 + i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let end = end?;
+    let inner = &value[start + 4..end];
+    let (name, fallback) = match inner.find(',') {
+        Some(i) => (inner[..i].trim(), Some(inner[i + 1..].trim())),
+        None => (inner.trim(), None),
+    };
+    let replacement = match vars.get(name) {
+        Some(v) => v.clone(),
+        None => fallback?.to_string(),
+    };
+    let replaced = format!("{}{}{}", &value[..start], replacement, &value[end + 1..]);
+    substitute(&replaced, vars, depth + 1)
+}
+
+/// Sides in CSS order: top, right, bottom, left.
+const SIDES: [&str; 4] = ["Top", "Right", "Bottom", "Left"];
+const CORNERS: [&str; 4] = ["TopLeft", "TopRight", "BottomRight", "BottomLeft"];
+
+/// One to four values for the four sides, CSS's way.
+fn four(value: &str) -> Option<[String; 4]> {
+    let v: Vec<&str> = css::split(value, ' ');
+    let (t, r, b, l) = match v.as_slice() {
+        [a] => (a, a, a, a),
+        [a, b] => (a, b, a, b),
+        [a, b, c] => (a, b, c, b),
+        [a, b, c, d] => (a, b, c, d),
+        _ => return None,
+    };
+    Some([t.to_string(), r.to_string(), b.to_string(), l.to_string()])
+}
+
+const BORDER_STYLES: &[&str] = &["none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset"];
+
+/// `2px solid red` as (width, style, color), each if given.
+fn border_parts(value: &str) -> (Option<String>, Option<String>, Option<String>) {
+    let (mut w, mut s, mut c) = (None, None, None);
+    for part in css::split(value, ' ') {
+        if BORDER_STYLES.contains(&part) {
+            s = Some(part.to_string());
+        } else if matches!(part, "thin" | "medium" | "thick") || css::length(part).is_some() {
+            w = Some(part.to_string());
+        } else {
+            c = Some(part.to_string());
+        }
+    }
+    (w, s, c)
+}
+
+/// The longhands a declaration sets.
+fn expand(name: &str, value: &str, out: &mut HashMap<String, String>) {
+    let mut set = |k: &str, v: &str| {
+        out.insert(k.to_string(), v.to_string());
+    };
+    match name {
+        "margin" | "padding" => {
+            if let Some(v) = four(value) {
+                for (side, v) in SIDES.iter().zip(&v) {
+                    set(&format!("{name}{side}"), v);
+                }
+            }
+        }
+        "inset" => {
+            if let Some(v) = four(value) {
+                for (side, v) in SIDES.iter().zip(&v) {
+                    set(&side.to_lowercase(), v);
+                }
+            }
+        }
+        "marginInline" | "paddingInline" | "marginBlock" | "paddingBlock" | "insetInline" | "insetBlock" => {
+            let v = css::split(value, ' ');
+            let (a, b) = (v.first().copied().unwrap_or("0"), v.get(1).or(v.first()).copied().unwrap_or("0"));
+            let base = name.trim_end_matches("Inline").trim_end_matches("Block");
+            let (s, e) = if name.ends_with("Inline") { ("Left", "Right") } else { ("Top", "Bottom") };
+            if base == "inset" {
+                set(&s.to_lowercase(), a);
+                set(&e.to_lowercase(), b);
+            } else {
+                set(&format!("{base}{s}"), a);
+                set(&format!("{base}{e}"), b);
+            }
+        }
+        "marginInlineStart" => set("marginLeft", value),
+        "marginInlineEnd" => set("marginRight", value),
+        "marginBlockStart" => set("marginTop", value),
+        "marginBlockEnd" => set("marginBottom", value),
+        "paddingInlineStart" => set("paddingLeft", value),
+        "paddingInlineEnd" => set("paddingRight", value),
+        "paddingBlockStart" => set("paddingTop", value),
+        "paddingBlockEnd" => set("paddingBottom", value),
+        "insetInlineStart" => set("left", value),
+        "insetInlineEnd" => set("right", value),
+        "border" | "borderTop" | "borderRight" | "borderBottom" | "borderLeft" => {
+            let (w, s, c) = border_parts(value);
+            let sides: Vec<&str> = if name == "border" { SIDES.to_vec() } else { vec![&name[6..]] };
+            for side in sides {
+                set(&format!("border{side}Width"), w.as_deref().unwrap_or("medium"));
+                set(&format!("border{side}Style"), s.as_deref().unwrap_or("none"));
+                set(&format!("border{side}Color"), c.as_deref().unwrap_or("currentcolor"));
+            }
+        }
+        "borderWidth" | "borderStyle" | "borderColor" => {
+            if let Some(v) = four(value) {
+                for (side, v) in SIDES.iter().zip(&v) {
+                    set(&format!("border{side}{}", &name[6..]), v);
+                }
+            }
+        }
+        "borderRadius" => {
+            let (h, v) = match value.split_once('/') {
+                Some((h, v)) => (h.trim(), Some(v.trim())),
+                None => (value, None),
+            };
+            let (Some(h), v) = (four(h), v.and_then(four)) else { return };
+            for (i, corner) in CORNERS.iter().enumerate() {
+                let r = match &v {
+                    Some(v) => format!("{} {}", h[i], v[i]),
+                    None => h[i].clone(),
+                };
+                set(&format!("border{corner}Radius"), &r);
+            }
+        }
+        "flex" => {
+            let parts = css::split(value, ' ');
+            let (grow, shrink, basis) = match parts.as_slice() {
+                ["none"] => ("0", "1", "auto"),
+                ["auto"] => ("1", "1", "auto"),
+                ["initial"] => ("0", "1", "auto"),
+                [one] if one.parse::<f32>().is_ok() => (*one, "1", "0%"),
+                [one] => ("1", "1", *one),
+                [g, s] if s.parse::<f32>().is_ok() => (*g, *s, "0%"),
+                [g, b] => (*g, "1", *b),
+                [g, s, b, ..] => (*g, *s, *b),
+                [] => return,
+            };
+            set("flexGrow", grow);
+            set("flexShrink", shrink);
+            set("flexBasis", basis);
+        }
+        "flexFlow" => {
+            for part in css::split(value, ' ') {
+                if part.starts_with("row") || part.starts_with("column") {
+                    set("flexDirection", part);
+                } else {
+                    set("flexWrap", part);
+                }
+            }
+        }
+        "gap" | "gridGap" => {
+            let v = css::split(value, ' ');
+            let row = v.first().copied().unwrap_or("0");
+            set("rowGap", row);
+            set("columnGap", v.get(1).copied().unwrap_or(row));
+        }
+        "gridRowGap" => set("rowGap", value),
+        "gridColumnGap" => set("columnGap", value),
+        "gridColumn" | "gridRow" => {
+            let (start, end) = match value.split_once('/') {
+                Some((a, b)) => (a.trim(), b.trim()),
+                None => (value, if value.starts_with("span") || value.parse::<i32>().is_err() { "auto" } else { "auto" }),
+            };
+            set(&format!("{name}Start"), start);
+            set(&format!("{name}End"), end);
+        }
+        "placeItems" | "placeContent" | "placeSelf" => {
+            let v = css::split(value, ' ');
+            let a = v.first().copied().unwrap_or("normal");
+            let what = &name[5..];
+            set(&format!("align{what}"), a);
+            set(&format!("justify{what}"), v.get(1).copied().unwrap_or(a));
+        }
+        "overflow" => {
+            let v = css::split(value, ' ');
+            let x = v.first().copied().unwrap_or("visible");
+            set("overflowX", x);
+            set("overflowY", v.get(1).copied().unwrap_or(x));
+        }
+        "background" => background(value, out),
+        "textDecoration" => {
+            let lines: Vec<&str> = css::split(value, ' ').into_iter().filter(|p| matches!(*p, "underline" | "line-through" | "overline" | "none")).collect();
+            set("textDecorationLine", &if lines.is_empty() { "none".to_string() } else { lines.join(" ") });
+        }
+        "webkitTextFillColor" => set("textFillColor", value),
+        "webkitBackgroundClip" => set("backgroundClip", value),
+        _ => set(name, value),
+    }
+}
+
+/// The `background` shorthand: layers of image, position / size, repeat,
+/// and a color in the last.
+fn background(value: &str, out: &mut HashMap<String, String>) {
+    let (mut images, mut sizes, mut positions, mut repeats) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut color = "transparent".to_string();
+    for layer in css::split(value, ',') {
+        let (mut image, mut size, mut position, mut repeat) = ("none".to_string(), "auto".to_string(), Vec::new(), "repeat".to_string());
+        let mut after_slash = false;
+        let mut size_parts = Vec::new();
+        for part in css::split(layer, ' ') {
+            let part = if let Some(rest) = part.strip_prefix('/') {
+                after_slash = true;
+                if rest.is_empty() {
+                    continue;
+                }
+                rest
+            } else {
+                part
+            };
+            if let Some((name, _)) = css::function(part).filter(|(n, _)| n.ends_with("gradient") || *n == "url") {
+                let _ = name;
+                image = part.to_string();
+            } else if matches!(part, "repeat" | "no-repeat" | "repeat-x" | "repeat-y" | "space" | "round") {
+                repeat = part.to_string();
+            } else if after_slash {
+                size_parts.push(part);
+            } else if matches!(part, "left" | "right" | "top" | "bottom" | "center") || css::length(part).is_some() {
+                position.push(part);
+            } else if let Some(p) = part.find('/') {
+                // `center/cover`
+                position.push(&part[..p]);
+                size_parts.push(&part[p + 1..]);
+                after_slash = true;
+            } else if css::color(part).is_some() || part == "currentcolor" {
+                color = part.to_string();
+            }
+        }
+        if !size_parts.is_empty() {
+            size = size_parts.join(" ");
+        }
+        images.push(image);
+        sizes.push(size);
+        positions.push(if position.is_empty() { "0% 0%".to_string() } else { position.join(" ") });
+        repeats.push(repeat);
+    }
+    out.insert("backgroundImage".into(), images.join(", "));
+    out.insert("backgroundSize".into(), sizes.join(", "));
+    out.insert("backgroundPosition".into(), positions.join(", "));
+    out.insert("backgroundRepeat".into(), repeats.join(", "));
+    out.insert("backgroundColor".into(), color);
+}
+
+/// The browser's style sheet, for the tags a video uses.
+fn defaults(tag: &str) -> &'static [(&'static str, &'static str)] {
+    match tag {
+        "div" | "section" | "article" | "header" | "footer" | "main" | "nav" | "aside" | "figure" | "figcaption" | "form"
+        | "address" | "details" | "summary" | "fieldset" | "dl" | "dt" | "html" | "body" | "center" | "table" | "tbody"
+        | "thead" | "tfoot" | "tr" | "td" | "th" | "caption" | "canvas" | "video" | "picture" | "iframe" | "li" => &[("display", "block")],
+        "p" => &[("display", "block"), ("marginTop", "1em"), ("marginBottom", "1em")],
+        "h1" => &[("display", "block"), ("fontSize", "2em"), ("fontWeight", "bold"), ("marginTop", "0.67em"), ("marginBottom", "0.67em")],
+        "h2" => &[("display", "block"), ("fontSize", "1.5em"), ("fontWeight", "bold"), ("marginTop", "0.83em"), ("marginBottom", "0.83em")],
+        "h3" => &[("display", "block"), ("fontSize", "1.17em"), ("fontWeight", "bold"), ("marginTop", "1em"), ("marginBottom", "1em")],
+        "h4" => &[("display", "block"), ("fontWeight", "bold"), ("marginTop", "1.33em"), ("marginBottom", "1.33em")],
+        "h5" => &[("display", "block"), ("fontSize", "0.83em"), ("fontWeight", "bold"), ("marginTop", "1.67em"), ("marginBottom", "1.67em")],
+        "h6" => &[("display", "block"), ("fontSize", "0.67em"), ("fontWeight", "bold"), ("marginTop", "2.33em"), ("marginBottom", "2.33em")],
+        "ul" | "ol" | "menu" => &[("display", "block"), ("marginTop", "1em"), ("marginBottom", "1em"), ("paddingLeft", "40px")],
+        "dd" => &[("display", "block"), ("marginLeft", "40px")],
+        "blockquote" => &[("display", "block"), ("marginTop", "1em"), ("marginBottom", "1em"), ("marginLeft", "40px"), ("marginRight", "40px")],
+        "pre" => &[("display", "block"), ("fontFamily", "monospace"), ("whiteSpace", "pre"), ("marginTop", "1em"), ("marginBottom", "1em")],
+        "hr" => &[("display", "block"), ("marginTop", "0.5em"), ("marginBottom", "0.5em"), ("borderWidth", "1px"), ("borderStyle", "inset"), ("borderColor", "gray")],
+        "b" | "strong" => &[("display", "inline"), ("fontWeight", "bold")],
+        "i" | "em" | "cite" | "var" | "dfn" => &[("display", "inline"), ("fontStyle", "italic")],
+        "u" | "ins" => &[("display", "inline"), ("textDecorationLine", "underline")],
+        "s" | "del" | "strike" => &[("display", "inline"), ("textDecorationLine", "line-through")],
+        "small" => &[("display", "inline"), ("fontSize", "0.83em")],
+        "code" | "kbd" | "samp" | "tt" => &[("display", "inline"), ("fontFamily", "monospace")],
+        "mark" => &[("display", "inline"), ("backgroundColor", "yellow"), ("color", "black")],
+        "sub" | "sup" => &[("display", "inline"), ("fontSize", "0.83em")],
+        "a" => &[("display", "inline"), ("color", "#0000ee"), ("textDecorationLine", "underline")],
+        "img" | "svg" => &[("display", "inline-block")],
+        "button" => &[("display", "inline-block")],
+        _ => &[("display", "inline")],
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Display {
+    Block,
+    Inline,
+    InlineBlock,
+    Flex,
+    Grid,
+    None,
+    Contents,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WhiteSpace {
+    Normal,
+    NoWrap,
+    Pre,
+    PreWrap,
+    PreLine,
+}
+
+impl WhiteSpace {
+    pub fn wraps(self) -> bool {
+        matches!(self, WhiteSpace::Normal | WhiteSpace::PreWrap | WhiteSpace::PreLine)
+    }
+}
+
+/// An element's style, with lengths left for layout to resolve.
+#[derive(Clone, Debug)]
+pub struct Computed {
+    /// Longhand declarations, `var()` substituted.
+    pub decls: HashMap<String, String>,
+    /// Custom properties, inherited.
+    pub vars: Rc<HashMap<String, String>>,
+    pub display: Display,
+    pub positioned: bool,
+    pub z_index: Option<i32>,
+    pub visible: bool,
+    pub opacity: f32,
+    // Inherited text properties.
+    pub color: Rgba,
+    pub font_family: Rc<str>,
+    pub font_size: f32,
+    pub font_weight: f32,
+    pub italic: bool,
+    /// A multiple of the font size; None is `normal`.
+    pub line_height: Option<f32>,
+    pub letter_spacing: f32,
+    pub text_align: Rc<str>,
+    pub text_transform: Rc<str>,
+    pub white_space: WhiteSpace,
+    pub text_shadows: Rc<Vec<Shadow>>,
+    /// Not inherited in CSS, but drawn across the inline content inside.
+    pub underline: bool,
+    pub strike: bool,
+    /// The fill of text when it differs from `color` (-webkit-text-fill-color).
+    pub text_fill: Option<Rgba>,
+}
+
+pub const ROOT_FONT_SIZE: f32 = 16.0;
+
+impl Computed {
+    /// The style of the root, before any element: the browser's.
+    pub fn root() -> Computed {
+        Computed {
+            decls: HashMap::new(),
+            vars: Rc::new(HashMap::new()),
+            display: Display::Block,
+            positioned: false,
+            z_index: None,
+            visible: true,
+            opacity: 1.0,
+            color: [0.0, 0.0, 0.0, 1.0],
+            font_family: "Times New Roman, Times, serif".into(),
+            font_size: ROOT_FONT_SIZE,
+            font_weight: 400.0,
+            italic: false,
+            line_height: None,
+            letter_spacing: 0.0,
+            text_align: "start".into(),
+            text_transform: "none".into(),
+            white_space: WhiteSpace::Normal,
+            text_shadows: Rc::new(Vec::new()),
+            underline: false,
+            strike: false,
+            text_fill: None,
+        }
+    }
+
+    /// An element's style, from its parent's, its tag and its declarations.
+    pub fn of(parent: &Computed, tag: &str, own: &[(String, String)], viewport: (f32, f32)) -> Computed {
+        // Custom properties first: other values refer to them.
+        let mut vars = parent.vars.clone();
+        if own.iter().any(|(k, _)| k.starts_with("--")) {
+            let mut v = (*vars).clone();
+            for (k, value) in own.iter().filter(|(k, _)| k.starts_with("--")) {
+                let resolved = substitute(value, &v, 0).unwrap_or_default();
+                v.insert(k.clone(), resolved);
+            }
+            vars = Rc::new(v);
+        }
+        let mut decls = HashMap::new();
+        for (k, v) in defaults(tag) {
+            expand(k, v, &mut decls);
+        }
+        for (k, v) in own.iter().filter(|(k, _)| !k.starts_with("--")) {
+            if let Some(v) = substitute(v, &vars, 0) {
+                expand(k, &v, &mut decls);
+            }
+        }
+        let get = |k: &str| decls.get(k).map(String::as_str).filter(|v| *v != "inherit" && *v != "unset");
+        // `initial` on an inherited property is the browser's own value.
+        let initial = Computed::root();
+        let parent = &if own.iter().any(|(_, v)| v == "initial") {
+            let mut p = parent.clone();
+            for (k, v) in own {
+                if v != "initial" {
+                    continue;
+                }
+                match k.as_str() {
+                    "fontFamily" => p.font_family = initial.font_family.clone(),
+                    "fontSize" => p.font_size = initial.font_size,
+                    "fontWeight" => p.font_weight = initial.font_weight,
+                    "fontStyle" => p.italic = false,
+                    "color" => p.color = initial.color,
+                    "lineHeight" => p.line_height = None,
+                    "letterSpacing" => p.letter_spacing = 0.0,
+                    "textAlign" => p.text_align = initial.text_align.clone(),
+                    "textTransform" => p.text_transform = initial.text_transform.clone(),
+                    "whiteSpace" => p.white_space = WhiteSpace::Normal,
+                    "textShadow" => p.text_shadows = initial.text_shadows.clone(),
+                    _ => {}
+                }
+            }
+            p
+        } else {
+            parent.clone()
+        };
+        let get = |k: &str| get(k).filter(|v| *v != "initial");
+        let font_size = match get("fontSize") {
+            Some(v) => font_size(v, parent.font_size, viewport).unwrap_or(parent.font_size),
+            None => parent.font_size,
+        };
+        let units = Units { font_size, root_font_size: ROOT_FONT_SIZE, viewport };
+        let color = match get("color") {
+            Some("currentcolor") | None => parent.color,
+            Some(v) => css::color(v).unwrap_or(parent.color),
+        };
+        let display = match get("display") {
+            Some("none") => Display::None,
+            Some("flex" | "inline-flex" | "-webkit-box" | "-webkit-flex") => Display::Flex,
+            Some("grid" | "inline-grid") => Display::Grid,
+            Some("inline") => Display::Inline,
+            Some("inline-block" | "inline-table") => Display::InlineBlock,
+            Some("contents") => Display::Contents,
+            _ => Display::Block,
+        };
+        let line_height = match get("lineHeight") {
+            None => parent.line_height,
+            Some("normal") => None,
+            Some(v) => match v.parse::<f32>() {
+                Ok(m) => Some(m),
+                Err(_) => css::length(v).and_then(|l| l.px(&units, font_size)).map(|px| px / font_size.max(1e-3)),
+            },
+        };
+        let letter_spacing = match get("letterSpacing") {
+            None => parent.letter_spacing,
+            Some("normal") => 0.0,
+            Some(v) => css::length(v).and_then(|l| l.px(&units, font_size)).unwrap_or(0.0),
+        };
+        let font_weight = match get("fontWeight") {
+            None => parent.font_weight,
+            Some("normal") => 400.0,
+            Some("bold") => 700.0,
+            Some("bolder") => if parent.font_weight < 600.0 { 700.0 } else { 900.0 },
+            Some("lighter") => if parent.font_weight > 500.0 { 400.0 } else { 100.0 },
+            Some(v) => v.parse().unwrap_or(parent.font_weight),
+        };
+        let lines = get("textDecorationLine");
+        let white_space = match get("whiteSpace").or_else(|| get("textWrap").filter(|v| *v == "nowrap")) {
+            None => parent.white_space,
+            Some("nowrap") => WhiteSpace::NoWrap,
+            Some("pre") => WhiteSpace::Pre,
+            Some("pre-wrap" | "break-spaces") => WhiteSpace::PreWrap,
+            Some("pre-line") => WhiteSpace::PreLine,
+            Some(_) => WhiteSpace::Normal,
+        };
+        Computed {
+            display,
+            positioned: matches!(get("position"), Some("absolute" | "relative" | "fixed" | "sticky")),
+            z_index: get("zIndex").and_then(|v| v.parse().ok()),
+            visible: match get("visibility") {
+                Some("hidden" | "collapse") => false,
+                Some("visible") => true,
+                _ => parent.visible,
+            },
+            opacity: get("opacity").and_then(|v| amount(v)).unwrap_or(1.0).clamp(0.0, 1.0),
+            color,
+            font_family: get("fontFamily").map_or_else(|| parent.font_family.clone(), |f| font_family(f).into()),
+            font_size,
+            font_weight,
+            italic: match get("fontStyle") {
+                Some("italic" | "oblique") => true,
+                Some(_) => false,
+                None => parent.italic,
+            },
+            line_height,
+            letter_spacing,
+            text_align: get("textAlign").map_or_else(|| parent.text_align.clone(), Rc::from),
+            text_transform: get("textTransform").map_or_else(|| parent.text_transform.clone(), Rc::from),
+            white_space,
+            text_shadows: match get("textShadow") {
+                Some(v) => Rc::new(css::shadows(v)),
+                None => parent.text_shadows.clone(),
+            },
+            underline: parent.underline || lines.is_some_and(|l| l.contains("underline")),
+            strike: parent.strike || lines.is_some_and(|l| l.contains("line-through")),
+            text_fill: match get("textFillColor") {
+                Some("currentcolor") => None,
+                Some(v) => css::color(v),
+                None => parent.text_fill,
+            },
+            vars,
+            decls,
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.decls.get(key).map(String::as_str)
+    }
+
+    pub fn units(&self, viewport: (f32, f32)) -> Units {
+        Units { font_size: self.font_size, root_font_size: ROOT_FONT_SIZE, viewport }
+    }
+
+    /// A color property, with currentcolor resolved.
+    pub fn color_of(&self, key: &str) -> Option<Rgba> {
+        match self.get(key)? {
+            "currentcolor" | "currentColor" => Some(self.color),
+            v => css::color(v),
+        }
+    }
+
+    /// Whether the element is drawn as a box of its own: something more
+    /// than text styling, so it can't be folded into a run of text.
+    pub fn has_box(&self) -> bool {
+        self.positioned
+            || ["backgroundColor", "backgroundImage", "boxShadow", "transform", "filter"].iter().any(|k| self.get(k).is_some_and(|v| v != "none" && v != "transparent"))
+            || SIDES.iter().any(|s| self.get(&format!("border{s}Style")).is_some_and(|v| v != "none" && v != "hidden"))
+            || SIDES.iter().any(|s| self.get(&format!("padding{s}")).is_some_and(|v| css::length(v).is_some_and(|l| l != Length::Px(0.0))))
+    }
+}
+
+/// A number, or a percentage as a fraction.
+pub fn amount(v: &str) -> Option<f32> {
+    match v.trim().strip_suffix('%') {
+        Some(p) => p.trim().parse::<f32>().ok().map(|p| p / 100.0),
+        None => v.trim().parse().ok(),
+    }
+}
+
+fn font_size(v: &str, parent: f32, viewport: (f32, f32)) -> Option<f32> {
+    let named = match v {
+        "xx-small" => Some(9.0),
+        "x-small" => Some(10.0),
+        "small" => Some(13.0),
+        "medium" => Some(16.0),
+        "large" => Some(18.0),
+        "x-large" => Some(24.0),
+        "xx-large" => Some(32.0),
+        "xxx-large" => Some(48.0),
+        "smaller" => Some(parent / 1.2),
+        "larger" => Some(parent * 1.2),
+        _ => None,
+    };
+    if named.is_some() {
+        return named;
+    }
+    // em and % are of the parent's size.
+    let units = Units { font_size: parent, root_font_size: ROOT_FONT_SIZE, viewport };
+    css::length(v)?.px(&units, parent)
+}
+
+/// A font-family list as the fonts know it: quotes off, CSS's generic
+/// names mapped to the system's.
+fn font_family(v: &str) -> String {
+    css::split(v, ',')
+        .into_iter()
+        .map(|f| {
+            let f = f.trim().trim_matches(|c| c == '"' || c == '\'');
+            match f {
+                "-apple-system" | "BlinkMacSystemFont" => "system-ui",
+                "ui-sans-serif" => "sans-serif",
+                "ui-serif" => "serif",
+                "ui-monospace" => "monospace",
+                other => other,
+            }
+            .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decls(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn shorthands_and_vars() {
+        let root = Computed::root();
+        let parent = Computed::of(&root, "div", &decls(&[("--gap", "12px"), ("color", "red")]), (100.0, 100.0));
+        let c = Computed::of(
+            &parent,
+            "div",
+            &decls(&[("margin", "1px 2px"), ("marginLeft", "5px"), ("border", "2px solid"), ("gap", "var(--gap)"), ("flex", "1")]),
+            (100.0, 100.0),
+        );
+        assert_eq!(c.get("marginLeft"), Some("5px"));
+        assert_eq!(c.get("marginRight"), Some("2px"));
+        assert_eq!(c.get("borderTopColor"), Some("currentcolor"));
+        assert_eq!(c.color_of("borderTopColor"), Some([1.0, 0.0, 0.0, 1.0]));
+        assert_eq!(c.get("columnGap"), Some("12px"));
+        assert_eq!(c.get("flexBasis"), Some("0%"));
+        let h1 = Computed::of(&c, "h1", &[], (100.0, 100.0));
+        assert_eq!((h1.font_size, h1.font_weight), (32.0, 700.0));
+    }
+
+    #[test]
+    fn react_numbers() {
+        let mut m = Map::new();
+        m.insert("width".into(), Value::from(10));
+        m.insert("opacity".into(), Value::from(0.5));
+        m.insert("WebkitBackgroundClip".into(), Value::from("text"));
+        let d = declarations(&m);
+        assert_eq!(d[0], ("width".to_string(), "10px".to_string()));
+        assert_eq!(d[1], ("opacity".to_string(), "0.5".to_string()));
+        assert_eq!(d[2].0, "webkitBackgroundClip");
+    }
+
+    #[test]
+    fn background_shorthand() {
+        let mut out = HashMap::new();
+        background("url(a.png) center / cover no-repeat, linear-gradient(red, blue) #000", &mut out);
+        assert_eq!(out["backgroundImage"], "url(a.png), linear-gradient(red, blue)");
+        assert_eq!(out["backgroundSize"], "cover, auto");
+        assert_eq!(out["backgroundColor"], "#000");
+    }
+}

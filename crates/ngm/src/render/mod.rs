@@ -14,13 +14,17 @@
 //! encoder takes, grading it on the way.
 
 pub mod effects;
+pub mod fold;
 pub mod output;
 
-use vello::kurbo::{Affine, BezPath, Circle, Point, Rect, RoundedRect, Shape, Stroke};
-use vello::peniko::{Brush, Color, ColorStop, Fill, Gradient, ImageAlphaType, ImageBrush, ImageData, ImageFormat, Mix};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use vello::kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, RoundedRect, RoundedRectRadii, Shape, Stroke};
+use vello::peniko::{Blob, Brush, Color, ColorStop, Compose, Fill, Gradient, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality, Mix};
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene, wgpu};
 
-use crate::display::{self, Effect, Group, Meta, Node, Paint, Style};
+use crate::display::{self, Clip, Effect, Group, Meta, Node, Paint, Style};
 use crate::gpu::Gpu;
 use crate::text::Text;
 use effects::{Effects, Tex};
@@ -48,6 +52,8 @@ struct Layer {
     /// How much smaller than the frame it is drawn (`effects::prescale`).
     scale: u32,
     cell: (u32, u32),
+    /// How many groups with effects it is inside.
+    depth: usize,
 }
 
 impl Layer {
@@ -69,8 +75,9 @@ pub struct Painter {
     _frame: wgpu::Texture,
     pub frame_view: wgpu::TextureView,
     tiers: Vec<Option<Tier>>,
-    main: Scene,
-    atlas: Scene,
+    /// The frame's scene, then the layers' by depth (see `emit`).
+    scenes: Vec<Scene>,
+    images: HashMap<String, ImageBrush>,
 }
 
 fn texture(gpu: &Gpu, label: &str, w: u32, h: u32, usage: wgpu::TextureUsages) -> wgpu::Texture {
@@ -144,8 +151,8 @@ impl Painter {
             _frame: frame,
             frame_view,
             tiers: TIERS.iter().map(|_| None).collect(),
-            main: Scene::new(),
-            atlas: Scene::new(),
+            scenes: Vec::new(),
+            images: HashMap::new(),
         })
     }
 
@@ -154,20 +161,28 @@ impl Painter {
         let mut out: Option<Rect> = None;
         let mut add = |r: Rect| out = Some(out.map_or(r, |o| o.union(r)));
         for node in nodes {
-            let pad = |s: &Style| if s.stroke.is_some() { s.stroke_width / 2.0 } else { 0.0 };
+            let pad = |s: &Style| if s.stroke.is_some() { s.stroke_width / 2.0 * if s.join.is_none() { 2.0 } else { 1.0 } } else { 0.0 };
             match node {
                 Node::Rect { x, y, width, height, style, .. } => add(transform.transform_rect_bbox(Rect::new(*x, *y, x + width, y + height).inflate(pad(style), pad(style)))),
                 Node::Circle { cx, cy, r, style } => add(transform.transform_rect_bbox(Circle::new((*cx, *cy), *r).bounding_box().inflate(pad(style), pad(style)))),
                 Node::Path { d, style } => {
                     let path = BezPath::from_svg(d).map_err(|e| format!("path {d:?}: {e}"))?;
-                    add((transform * path).bounding_box().inflate(pad(style) * transform.as_coeffs()[0].abs().max(1.0), pad(style)));
+                    add(transform.transform_rect_bbox(path.bounding_box().inflate(pad(style), pad(style))));
                 }
                 Node::Text(t) => add(transform.transform_rect_bbox(self.text.bounds(t))),
+                Node::Image { x, y, width, height, .. } => add(transform.transform_rect_bbox(Rect::new(*x, *y, x + width, y + height))),
                 Node::Group(g) => {
-                    if !g.effects.is_empty() {
-                        return Err("an effect group inside another isn't supported yet".into());
+                    let t = transform * g.transform();
+                    let reach: f64 = g.effects.iter().map(Effect::reach).sum::<f64>().ceil();
+                    let mut inner = self.bounds(&g.children, t)?.map(|b| b.inflate(reach, reach));
+                    // What a clip keeps out can't be seen.
+                    if let (Some(c), Some(b)) = (&g.clip, inner) {
+                        if !c.exclude {
+                            let kept = t.transform_rect_bbox(Rect::new(c.x, c.y, c.x + c.width, c.y + c.height));
+                            inner = Some(b.intersect(kept)).filter(|r| r.width() > 0.0 && r.height() > 0.0);
+                        }
                     }
-                    if let Some(r) = self.bounds(&g.children, transform * g.transform())? {
+                    if let Some(r) = inner {
                         add(r);
                     }
                 }
@@ -176,115 +191,175 @@ impl Painter {
         Ok(out)
     }
 
-    /// First walk: the area of every group with effects, in drawing order.
-    fn measure(&mut self, nodes: &[Node], transform: Affine, out: &mut Vec<Layer>) -> Result<(), String> {
+    /// First walk: the area of every group with effects, in drawing order
+    /// (a group before the groups inside it), and how deep each is.
+    fn measure(&mut self, nodes: &[Node], transform: Affine, depth: usize, out: &mut Vec<Layer>) -> Result<(), String> {
         for node in nodes {
             let Node::Group(g) = node else { continue };
-            let t = transform * g.transform();
-            if g.effects.is_empty() {
-                self.measure(&g.children, t, out)?;
+            if hidden(g) {
                 continue;
             }
-            let reach: f64 = g.effects.iter().map(Effect::reach).sum::<f64>().ceil();
-            let visible = Rect::new(-reach, -reach, self.width as f64 + reach, self.height as f64 + reach);
-            let area = self.bounds(&g.children, t)?.map(|b| b.inflate(reach, reach).intersect(visible).expand()).filter(|r| r.width() >= 1.0 && r.height() >= 1.0);
-            out.push(Layer { area, scale: effects::prescale(&g.effects), cell: (0, 0) });
+            let t = transform * g.transform();
+            if !g.effects.is_empty() {
+                let reach: f64 = g.effects.iter().map(Effect::reach).sum::<f64>().ceil();
+                let visible = Rect::new(-reach, -reach, self.width as f64 + reach, self.height as f64 + reach);
+                let area = self.bounds(&g.children, t)?.map(|b| b.inflate(reach, reach).intersect(visible).expand()).filter(|r| r.width() >= 1.0 && r.height() >= 1.0);
+                out.push(Layer { area, scale: effects::prescale(&g.effects), cell: (0, 0), depth });
+                self.measure(&g.children, t, depth + 1, out)?;
+            } else {
+                self.measure(&g.children, t, depth, out)?;
+            }
         }
         Ok(())
     }
 
+    /// A picture file, decoded the first time a frame shows it.
+    fn image(&mut self, src: &str) -> Result<ImageBrush, String> {
+        if let Some(b) = self.images.get(src) {
+            return Ok(b.clone());
+        }
+        let decoded = image::open(src).map_err(|e| format!("{src}: {e}"))?.into_rgba8();
+        let (width, height) = decoded.dimensions();
+        let data = ImageData { data: Blob::new(Arc::new(decoded.into_raw())), format: ImageFormat::Rgba8, alpha_type: ImageAlphaType::Alpha, width, height };
+        let brush = ImageBrush::new(data).with_quality(ImageQuality::High);
+        self.images.insert(src.to_string(), brush.clone());
+        Ok(brush)
+    }
+
     fn shape(&mut self, scene: &mut Scene, node: &Node, transform: Affine) -> Result<(), String> {
-        let draw = |scene: &mut Scene, shape: &dyn Fn(&mut Scene, Option<&Brush>, Option<(&Brush, f64)>), style: &Style| -> Result<(), String> {
+        let draw = |scene: &mut Scene, shape: &dyn Fn(&mut Scene, Option<&Brush>, Option<(&Brush, &Stroke)>), style: &Style| -> Result<(), String> {
             let fill = style.fill.as_ref().map(|p| brush(p, style.opacity)).transpose()?;
             let stroke = style.stroke.as_ref().map(|p| brush(p, style.opacity)).transpose()?;
-            shape(scene, fill.as_ref(), stroke.as_ref().map(|b| (b, style.stroke_width)));
+            let line = stroke.as_ref().map(|_| stroke_of(style));
+            shape(scene, fill.as_ref(), stroke.as_ref().zip(line.as_ref()));
             Ok(())
         };
-        fn paint(scene: &mut Scene, transform: Affine, shape: &impl Shape, fill: Option<&Brush>, stroke: Option<(&Brush, f64)>) {
+        let rule = |style: &Style| if style.even_odd { Fill::EvenOdd } else { Fill::NonZero };
+        fn paint(scene: &mut Scene, transform: Affine, shape: &impl Shape, rule: Fill, fill: Option<&Brush>, stroke: Option<(&Brush, &Stroke)>) {
             if let Some(b) = fill {
-                scene.fill(Fill::NonZero, transform, b, None, shape);
+                scene.fill(rule, transform, b, None, shape);
             }
-            if let Some((b, w)) = stroke {
-                scene.stroke(&Stroke::new(w), transform, b, None, shape);
+            if let Some((b, s)) = stroke {
+                scene.stroke(s, transform, b, None, shape);
             }
         }
         match node {
-            Node::Rect { x, y, width, height, radius, style } => {
+            Node::Rect { x, y, width, height, radius, radii, style } => {
                 let rect = Rect::new(*x, *y, x + width, y + height);
-                if *radius > 0.0 {
-                    let r = RoundedRect::from_rect(rect, *radius);
-                    draw(scene, &|s, f, k| paint(s, transform, &r, f, k), style)
+                let r = rule(style);
+                if let Some([tl, tr, br, bl]) = radii.filter(|r| r.iter().any(|v| *v > 0.0)) {
+                    let rounded = RoundedRect::from_rect(rect, RoundedRectRadii::new(tl, tr, br, bl));
+                    draw(scene, &|s, f, k| paint(s, transform, &rounded, r, f, k), style)
+                } else if *radius > 0.0 {
+                    let rounded = RoundedRect::from_rect(rect, *radius);
+                    draw(scene, &|s, f, k| paint(s, transform, &rounded, r, f, k), style)
                 } else {
-                    draw(scene, &|s, f, k| paint(s, transform, &rect, f, k), style)
+                    draw(scene, &|s, f, k| paint(s, transform, &rect, r, f, k), style)
                 }
             }
             Node::Circle { cx, cy, r, style } => {
                 let c = Circle::new(Point::new(*cx, *cy), *r);
-                draw(scene, &|s, f, k| paint(s, transform, &c, f, k), style)
+                let r = rule(style);
+                draw(scene, &|s, f, k| paint(s, transform, &c, r, f, k), style)
             }
             Node::Path { d, style } => {
                 let p = BezPath::from_svg(d).map_err(|e| format!("path {d:?}: {e}"))?;
-                draw(scene, &|s, f, k| paint(s, transform, &p, f, k), style)
+                let r = rule(style);
+                draw(scene, &|s, f, k| paint(s, transform, &p, r, f, k), style)
             }
             Node::Text(t) => {
                 let color = display::color(t.color.as_deref().unwrap_or("white"))?;
-                let color = color.multiply_alpha(t.opacity.clamp(0.0, 1.0) as f32);
-                self.text.draw(scene, t, transform, color);
+                self.text.draw(scene, t, transform, color, t.opacity.clamp(0.0, 1.0) as f32)
+            }
+            Node::Image { src, x, y, width, height, opacity } => {
+                let brush = self.image(src)?;
+                let (w, h) = (brush.image.width as f64, brush.image.height as f64);
+                if w == 0.0 || h == 0.0 || *width <= 0.0 || *height <= 0.0 {
+                    return Ok(());
+                }
+                let place = Affine::translate((*x, *y)) * Affine::scale_non_uniform(width / w, height / h);
+                let brush = if *opacity < 1.0 { brush.multiply_alpha(opacity.max(0.0) as f32) } else { brush };
+                scene.fill(Fill::NonZero, transform, &brush, Some(place), &Rect::new(*x, *y, x + width, y + height));
                 Ok(())
             }
             Node::Group(_) => unreachable!("groups are walked, not drawn"),
         }
     }
 
-    /// Second walk: content into `scene`; the children of groups with
-    /// effects into the source atlas, and their results back into `scene`.
-    fn emit(&mut self, scene: &mut Scene, nodes: &[Node], transform: Affine, layers: &[Layer], next: &mut usize, tier: usize) -> Result<(), String> {
+    /// Second walk. `scenes[0]` is the frame; `scenes[d + 1]` holds the
+    /// content of the groups with effects `d` deep, each in its cell. The
+    /// nodes are drawn into `scenes[at]`, which `base` maps the frame into;
+    /// `transform` places them in the frame.
+    #[allow(clippy::too_many_arguments)]
+    fn emit(&mut self, scenes: &mut Vec<Scene>, at: usize, nodes: &[Node], transform: Affine, base: Affine, layers: &[Layer], next: &mut usize, tier: usize) -> Result<(), String> {
         for node in nodes {
             let Node::Group(g) = node else {
-                self.shape(scene, node, transform)?;
+                self.shape(&mut scenes[at], node, base * transform)?;
                 continue;
             };
-            let t = transform * g.transform();
-            let faded = g.opacity < 1.0;
-            let whole = Rect::new(0.0, 0.0, self.width as f64, self.height as f64);
-            if g.effects.is_empty() {
-                if faded {
-                    scene.push_layer(Fill::NonZero, Mix::Normal, g.opacity.max(0.0) as f32, Affine::IDENTITY, &whole);
-                }
-                self.emit(scene, &g.children, t, layers, next, tier)?;
-                if faded {
-                    scene.pop_layer();
-                }
+            if hidden(g) {
                 continue;
             }
-            let layer = &layers[*next];
-            *next += 1;
-            let Some(area) = layer.area else { continue };
-            let (cx, cy) = (layer.cell.0 as f64, layer.cell.1 as f64);
-            let s = layer.scale as f64;
-            // The children, moved so the layer's area starts at its cell, and
-            // made smaller when the layer is drawn smaller.
-            let into_cell = Affine::translate((cx, cy)) * Affine::scale(1.0 / s) * Affine::translate((-area.x0, -area.y0)) * t;
-            let mut atlas = std::mem::take(&mut self.atlas);
-            let drawn = self.draw_children(&mut atlas, &g.children, into_cell);
-            self.atlas = atlas;
-            drawn?;
-            if faded {
-                scene.push_layer(Fill::NonZero, Mix::Normal, g.opacity.max(0.0) as f32, Affine::IDENTITY, &area);
+            let t = transform * g.transform();
+            let faded = g.opacity < 1.0;
+            let layered = g.effects.is_empty() && (faded || g.mask.is_some());
+            // Layers and clips cost Vello in every tile they cover: keep
+            // them to what the group draws.
+            let area = if layered || g.clip.as_ref().is_some_and(|c| c.exclude) { self.bounds(&g.children, t)? } else { None };
+            if layered && area.is_none() {
+                *next += count_layers(&g.children);
+                continue;
             }
-            let image = ImageBrush::new(self.tiers[tier].as_ref().expect("the tier is allocated before drawing").image.clone());
-            let from_cell = Affine::translate((area.x0, area.y0)) * Affine::scale(s) * Affine::translate((-cx, -cy));
-            scene.fill(Fill::NonZero, Affine::IDENTITY, &image, Some(from_cell), &area);
-            if faded {
-                scene.pop_layer();
+            if let Some(c) = &g.clip {
+                let reach = area.map(|a| t.inverse().transform_rect_bbox(a));
+                let (shape, fill) = clip_shape(c, reach);
+                scenes[at].push_clip_layer(fill, base * t, &shape);
+            }
+            if g.effects.is_empty() {
+                if let Some(area) = area.filter(|_| layered) {
+                    let area = area.inflate(1.0, 1.0);
+                    scenes[at].push_layer(Fill::NonZero, Mix::Normal, g.opacity.clamp(0.0, 1.0) as f32, base, &area);
+                    self.emit(scenes, at, &g.children, t, base, layers, next, tier)?;
+                    if let Some(mask) = &g.mask {
+                        // What the mask covers keeps what is under it.
+                        scenes[at].push_layer(Fill::NonZero, Compose::DestIn, 1.0, base, &area);
+                        self.emit(scenes, at, mask, t, base, layers, next, tier)?;
+                        scenes[at].pop_layer();
+                    }
+                    scenes[at].pop_layer();
+                } else {
+                    self.emit(scenes, at, &g.children, t, base, layers, next, tier)?;
+                }
+            } else {
+                let layer = &layers[*next];
+                *next += 1;
+                if let Some(area) = layer.area {
+                    let (cx, cy) = (layer.cell.0 as f64, layer.cell.1 as f64);
+                    let s = layer.scale as f64;
+                    // The children, moved so the layer's area starts at its
+                    // cell, and made smaller when the layer is drawn smaller.
+                    let into_cell = Affine::translate((cx, cy)) * Affine::scale(1.0 / s) * Affine::translate((-area.x0, -area.y0));
+                    self.emit(scenes, at + 1, &g.children, t, into_cell, layers, next, tier)?;
+                    let scene = &mut scenes[at];
+                    if faded {
+                        scene.push_layer(Fill::NonZero, Mix::Normal, g.opacity.max(0.0) as f32, base, &area);
+                    }
+                    let image = ImageBrush::new(self.tiers[tier].as_ref().expect("the tier is allocated before drawing").image.clone());
+                    let from_cell = Affine::translate((area.x0, area.y0)) * Affine::scale(s) * Affine::translate((-cx, -cy));
+                    scene.fill(Fill::NonZero, base, &image, Some(from_cell), &area);
+                    if faded {
+                        scene.pop_layer();
+                    }
+                } else {
+                    // Nothing of it shows; skip the layers inside it too.
+                    *next += count_layers(&g.children);
+                }
+            }
+            if g.clip.is_some() {
+                scenes[at].pop_layer();
             }
         }
         Ok(())
-    }
-
-    fn draw_children(&mut self, scene: &mut Scene, nodes: &[Node], transform: Affine) -> Result<(), String> {
-        let mut none = 0;
-        self.emit(scene, nodes, transform, &[], &mut none, 0)
     }
 
     /// Allocates the atlases of size `TIERS[i]` if no frame has used them yet.
@@ -308,9 +383,15 @@ impl Painter {
 
     /// Draws frame `nodes` into `frame_view`. Its GPU work is submitted
     /// before this returns.
+    ///
+    /// Groups with effects inside groups with effects take a round each
+    /// level: the innermost layers are drawn and worked on first, and
+    /// their results are drawn into the layers around them.
     pub fn draw(&mut self, nodes: &[Node]) -> Result<(), String> {
+        let folded = fold::fold(nodes);
+        let nodes = folded.as_deref().unwrap_or(nodes);
         let mut layers = Vec::new();
-        self.measure(nodes, Affine::IDENTITY, &mut layers)?;
+        self.measure(nodes, Affine::IDENTITY, 0, &mut layers)?;
         let sizes: Vec<(u32, u32)> = layers.iter().filter_map(Layer::size).collect();
         let mut tier = 0;
         let mut extent = (0, 0);
@@ -330,20 +411,27 @@ impl Painter {
             let largest = sizes.iter().fold((0, 0), |(w, h), &(a, b)| (w.max(a), h.max(b)));
             self.effects.reserve(&self.gpu.device, largest)?;
         }
-        self.atlas.reset();
-        let mut main = std::mem::take(&mut self.main);
-        main.reset();
+        let depths = layers.iter().map(|l| l.depth + 1).max().unwrap_or(0);
+        let mut scenes = std::mem::take(&mut self.scenes);
+        scenes.resize_with(scenes.len().max(depths + 1), Scene::new);
+        for s in &mut scenes {
+            s.reset();
+        }
         let mut next = 0;
-        let emitted = self.emit(&mut main, nodes, Affine::IDENTITY, &layers, &mut next, tier);
-        self.main = main;
-        emitted?;
+        let emitted = self.emit(&mut scenes, 0, nodes, Affine::IDENTITY, Affine::IDENTITY, &layers, &mut next, tier);
+        let drawn = emitted.and_then(|()| self.render(&scenes, nodes, &layers, depths, tier, extent));
+        self.scenes = scenes;
+        drawn
+    }
 
+    fn render(&mut self, scenes: &[Scene], nodes: &[Node], layers: &[Layer], depths: usize, tier: usize, extent: (u32, u32)) -> Result<(), String> {
         let gpu = self.gpu.clone();
-        if !sizes.is_empty() {
+        let groups = effect_groups(nodes);
+        for depth in (0..depths).rev() {
             let params = RenderParams { base_color: Color::TRANSPARENT, width: extent.0, height: extent.1, antialiasing_method: AaConfig::Area };
-            let t = self.tiers[tier].as_ref().expect("allocated above");
-            self.vello.render_to_texture(&gpu.device, &gpu.queue, &self.atlas, &t.source_view, &params).map_err(|e| format!("Vello: {e}"))?;
-            for (g, l) in effect_groups(nodes).into_iter().zip(&layers) {
+            let t = self.tiers[tier].as_ref().expect("allocated in draw");
+            self.vello.render_to_texture(&gpu.device, &gpu.queue, &scenes[depth + 1], &t.source_view, &params).map_err(|e| format!("Vello: {e}"))?;
+            for (g, l) in groups.iter().zip(layers).filter(|(_, l)| l.depth == depth) {
                 if let Some(size) = l.size() {
                     self.effects.layer(&g.effects, l.cell, size, tier, l.scale)?;
                 }
@@ -351,24 +439,79 @@ impl Painter {
             let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("effects") });
             self.effects.record(&gpu.device, &gpu.queue, &mut encoder);
             gpu.queue.submit([encoder.finish()]);
-            self.vello.mark_override_image_dirty(&self.tiers[tier].as_ref().expect("allocated above").image);
+            self.vello.mark_override_image_dirty(&self.tiers[tier].as_ref().expect("allocated in draw").image);
         }
         let params = RenderParams { base_color: self.background, width: self.width, height: self.height, antialiasing_method: AaConfig::Area };
-        self.vello.render_to_texture(&gpu.device, &gpu.queue, &self.main, &self.frame_view, &params).map_err(|e| format!("Vello: {e}"))
+        self.vello.render_to_texture(&gpu.device, &gpu.queue, &scenes[0], &self.frame_view, &params).map_err(|e| format!("Vello: {e}"))
     }
 }
 
-/// Every group with effects, in drawing order (the order `measure` finds them).
+/// How a style's stroke is drawn.
+fn stroke_of(style: &Style) -> Stroke {
+    let mut s = Stroke::new(style.stroke_width);
+    s = match style.cap.as_deref() {
+        Some("round") => s.with_caps(Cap::Round),
+        Some("square") => s.with_caps(Cap::Square),
+        _ => s,
+    };
+    s = match style.join.as_deref() {
+        Some("round") => s.with_join(Join::Round),
+        Some("bevel") => s.with_join(Join::Bevel),
+        _ => s,
+    };
+    if let Some(dash) = style.dash.as_ref().filter(|d| d.iter().any(|v| *v > 0.0)) {
+        s = s.with_dashes(style.dash_offset, dash.iter().copied());
+    }
+    s
+}
+
+/// Whether nothing of a group can show: fully transparent, or scaled to
+/// nothing. The walks skip such groups, and all of them alike.
+fn hidden(g: &Group) -> bool {
+    g.opacity <= 0.0 || g.transform().determinant().abs() < 1e-12
+}
+
+/// How many groups with effects `nodes` hold, at any depth.
+fn count_layers(nodes: &[Node]) -> usize {
+    nodes
+        .iter()
+        .map(|n| match n {
+            Node::Group(g) => usize::from(!g.effects.is_empty()) + count_layers(&g.children),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// A clip's outline, and the fill rule that makes it one: a group with an
+/// `exclude` clip draws everywhere but inside the shape; everywhere means
+/// `reach`, what the group's content covers in its own units.
+fn clip_shape(c: &Clip, reach: Option<Rect>) -> (BezPath, Fill) {
+    let [tl, tr, br, bl] = c.radii;
+    let rect = Rect::new(c.x, c.y, c.x + c.width, c.y + c.height);
+    let inner = RoundedRect::from_rect(rect, RoundedRectRadii::new(tl, tr, br, bl));
+    if !c.exclude {
+        return (inner.to_path(0.1), Fill::NonZero);
+    }
+    let outer = reach.map_or(Rect::new(-1e5, -1e5, 1e5, 1e5), |r| r.union(rect).inflate(2.0, 2.0));
+    let mut path = outer.to_path(0.1);
+    path.extend(inner.path_elements(0.1));
+    (path, Fill::EvenOdd)
+}
+
+/// Every group with effects, in drawing order, a group before those inside
+/// it (the order `measure` finds them).
 fn effect_groups(nodes: &[Node]) -> Vec<&Group> {
     let mut out = Vec::new();
     fn walk<'a>(nodes: &'a [Node], out: &mut Vec<&'a Group>) {
         for node in nodes {
             if let Node::Group(g) = node {
-                if g.effects.is_empty() {
-                    walk(&g.children, out);
-                } else {
+                if hidden(g) {
+                    continue;
+                }
+                if !g.effects.is_empty() {
                     out.push(g);
                 }
+                walk(&g.children, out);
             }
         }
     }

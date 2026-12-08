@@ -7,7 +7,7 @@
 //
 // bench/remotion draws the same scene with React and CSS.
 
-import { circle, composition, ease, glow, group, interpolate, linear, progress, rect, shadow, spring, text } from "ngm";
+import { circle, composition, ease, glow, group, interpolate, linear, progress, rect, shadow, spring, text } from "ngm/draw";
 
 const W = 1920;
 const H = 1080;

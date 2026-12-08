@@ -1,47 +1,14 @@
-// The authoring library a composition imports as "ngm". Everything here
-// builds plain objects; the renderer reads them as JSON once per frame.
-// A frame must depend only on its time: no state carried between frames,
-// since frames are drawn in parallel and out of order.
+// The drawing API a composition imports as "ngm/draw": functions that build
+// the renderer's own nodes, positioned by hand, with no React and no layout.
+// Its `render(t)` gets the time in seconds and returns nodes. A frame must
+// depend only on its time: frames are drawn in parallel and out of order.
 
-const flat = (items, out = []) => {
+export const flat = (items, out = []) => {
   for (const item of items) {
     if (Array.isArray(item)) flat(item, out);
     else if (item !== null && item !== undefined && item !== false) out.push(item);
   }
   return out;
-};
-
-/** Declares the video this module renders. */
-export function composition(spec) {
-  for (const key of ["width", "height", "fps", "render"]) {
-    if (spec[key] === undefined) throw new Error(`composition: ${key} is required`);
-  }
-  if (spec.duration === undefined && spec.durationInFrames === undefined) {
-    throw new Error("composition: give duration (seconds) or durationInFrames");
-  }
-  globalThis.__ngm = spec;
-  return spec;
-}
-
-globalThis.__ngm_meta = () => {
-  const c = globalThis.__ngm;
-  if (!c) throw new Error("the module never called composition()");
-  const frames = c.durationInFrames ?? Math.round(c.duration * c.fps);
-  return JSON.stringify({
-    width: c.width,
-    height: c.height,
-    fps: c.fps,
-    frames,
-    background: c.background ?? "#000000",
-    finish: c.finish ?? {},
-  });
-};
-
-globalThis.__ngm_frame = (i) => {
-  const c = globalThis.__ngm;
-  const frames = c.durationInFrames ?? Math.round(c.duration * c.fps);
-  const info = { frame: i, fps: c.fps, width: c.width, height: c.height, frames, duration: frames / c.fps };
-  return JSON.stringify(flat([c.render(i / c.fps, info)]));
 };
 
 // ---------------------------------------------------------------- nodes

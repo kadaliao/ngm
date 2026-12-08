@@ -2,37 +2,48 @@
 
 Code-driven video, drawn on the GPU.
 
-A composition is a TypeScript function from time to a picture. ngm runs it
-in an embedded JavaScript engine, draws each frame with
+Compositions are React components, written the way
+[Remotion](https://www.remotion.dev) writes them: ngm runs them in an
+embedded JavaScript engine, lays out their elements as a browser would
+(CSS boxes, flexbox, grid, text), draws each frame with
 [Vello](https://github.com/linebender/vello), and encodes it in the same
 process: no browser, no screenshots, no pipe to `ffmpeg`.
 
-```ts
-import { composition, group, rect, shadow, spring, text } from "ngm";
+```tsx
+import { AbsoluteFill, Composition, registerRoot, spring, useCurrentFrame, useVideoConfig } from "remotion";
 
-export default composition({
-  width: 1920,
-  height: 1080,
-  fps: 30,
-  duration: 3,
-  background: "#0b1023",
-  render: (t) => {
-    const s = spring(t - 0.2);
-    return group({ y: (1 - s) * 80, opacity: s, effects: [shadow({ y: 20, blur: 40, color: "#000a" })] }, [
-      rect({ x: 660, y: 390, width: 600, height: 300, radius: 32, fill: "#1e293b" }),
-      text("Hello", { x: 960, y: 480, size: 96, weight: 800, align: "center", color: "#f8fafc" }),
-    ]);
-  },
-});
+const Hello = () => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const s = spring({ frame, fps });
+  return (
+    <AbsoluteFill style={{ background: "#0b1023", justifyContent: "center", alignItems: "center" }}>
+      <div style={{ padding: "48px 96px", borderRadius: 32, background: "#1e293b", boxShadow: "0 20px 40px #000a",
+                    transform: `translateY(${(1 - s) * 80}px)`, opacity: s,
+                    fontFamily: "system-ui", fontSize: 96, fontWeight: 800, color: "#f8fafc" }}>
+        Hello
+      </div>
+    </AbsoluteFill>
+  );
+};
+
+registerRoot(() => <Composition id="Hello" component={Hello} width={1920} height={1080} fps={30} durationInFrames={90} />);
 ```
 
 ```sh
-ngm render hello.ts -o hello.mp4      # the whole video
-ngm still hello.ts --time 1.5 -o a.png  # one frame, as the encoder sees it
+ngm render hello.tsx -o hello.mp4            # the whole video
+ngm still hello.tsx --time 1.5 -o a.png      # one frame, as the encoder sees it
+ngm render src/index.ts Cards -o cards.mp4   # an existing Remotion project's entry and composition
 ```
 
+"remotion" is an alias of "ngm", so components written for Remotion run
+with their imports unchanged, as long as they keep to what ngm supports
+(below). There is also a lower-level drawing API, "ngm/draw", a function
+from time to shapes.
+
 **Status:** early. macOS on Apple silicon only, H.264 MP4 only, no audio
-yet. The drawing model and the API will change.
+or video yet, no npm packages yet, and no stylesheets or class names yet
+(so no Tailwind): styles are inline. The API will change.
 
 ## Why
 
@@ -42,8 +53,8 @@ works with everything the web can draw, and it is slow: a large part of
 each frame goes to style and layout, capturing a screenshot, and moving
 it between processes on its way to the encoder.
 
-ngm keeps the authoring model (a frame is a pure function of time, written
-in TypeScript) and replaces the rest:
+ngm keeps the authoring model (React components, a frame a pure function
+of its number) and replaces the rest:
 
 - **One GPU pass per frame for drawing.** Vello renders paths, gradients
   and text on the GPU. Groups with effects (blur, drop shadow, glow) are
@@ -75,16 +86,68 @@ are untested), a recent stable Rust, and x264 for the default build:
 ```sh
 brew install x264
 cargo build --release
-./target/release/ngm render examples/hello.ts -o hello.mp4
+./target/release/ngm render examples/hello.tsx -o hello.mp4
 ```
 
 `cargo build --release --no-default-features` builds without x264 (the
 hardware encoder only).
 
-Compositions import from `"ngm"`; `types/ngm.d.ts` declares the module for
-editors and `tsc`. TypeScript types are stripped when the file is loaded
-([oxc](https://oxc.rs)); there is no bundler yet, so a composition is one
-file and cannot import npm packages.
+An entry file either registers compositions, as a Remotion project's does
+(`registerRoot` with `<Composition>`, `<Still>`, `<Folder>`), or exports
+one. `ngm render <entry> [id]` renders the composition with that id (the
+first without one); `--props '{"title": "Hi"}'` (or a JSON file) overrides
+its `defaultProps`.
+
+An entry imports its own files by relative path, and these modules:
+
+| | |
+|---|---|
+| `"ngm"`, `"remotion"` | `useCurrentFrame`, `useVideoConfig`, `interpolate`, `interpolateColors`, `spring`, `measureSpring`, `Easing`, `random`, `AbsoluteFill`, `Sequence`, `Series`, `Loop`, `Freeze`, `Img`, `staticFile` (files in `public/`), `registerRoot`, `Composition`, `Still`, `Folder`, `getInputProps`, `delayRender` |
+| `"react"` | React 19, as the runtime embeds it |
+| `"ngm/draw"` | the drawing API (below) |
+
+Pictures (PNG, JPEG, WebP, GIF) can also be imported as files: `import
+logo from "./logo.png"` gives its path. TypeScript and JSX are compiled
+when a file is loaded ([oxc](https://oxc.rs)); npm packages can't be
+imported yet.
+
+What the layout and drawing understand, from inline styles:
+
+| | |
+|---|---|
+| Layout | block, flexbox and grid ([Taffy](https://github.com/DioxusLabs/taffy)); `position` relative and absolute; margins, padding, borders, `box-sizing`, `min-`/`max-` sizes, `aspect-ratio`, `display: none`/`contents`, `z-index` |
+| Boxes | background colors, linear and radial gradients and pictures (`background-size`, `-position`, `-repeat`); borders (solid, dashed, dotted, per-side colors); `border-radius` (elliptical too); `box-shadow` (inset too); `overflow: hidden` |
+| Text | runs of text with inline elements (`<b>`, `<span style>`…) in one paragraph; font family, size, weight, style; `line-height`, `letter-spacing`, `text-align`, `text-transform`, `white-space`, `text-decoration`, `text-shadow`; `background-clip: text` |
+| Effects | `opacity`, `transform` (2D; `translate`, `rotate`, `scale` too) with `transform-origin`; `filter`: `blur`, `drop-shadow`, `brightness`, `contrast`, `saturate`, `grayscale`, `sepia`, `invert`, `hue-rotate`, `opacity` |
+| Other | `<img>` with `object-fit` and `object-position`; inline `<svg>` (shapes, paths, groups, transforms, strokes with caps, joins and dashes, gradients); CSS colors including `hsl()`, `oklch()` and names; custom properties and `var()` |
+
+To check the CSS against Chromium, [`bench/remotion/src/Features.tsx`](bench/remotion/src/Features.tsx)
+has a tile for each feature above; `python3 bench/compare.py Features`
+renders it with both and reports the difference (now 3/255 on average,
+nearly all of it text anti-aliasing).
+
+Not yet: stylesheets and `className`, npm packages, `<Audio>`, `<Video>`,
+web fonts, 3D transforms, `calc()`, `mix-blend-mode`, masks, inline boxes
+with their own backgrounds inside a line of text, and `position: absolute`
+relative to an ancestor further up than the parent.
+
+The drawing API, `"ngm/draw"`, is a function from time to shapes, for when
+there is no layout to do (`types/ngm.d.ts` declares it):
+
+```ts
+import { composition, group, rect, shadow, spring, text } from "ngm/draw";
+
+export default composition({
+  width: 1920, height: 1080, fps: 30, duration: 3, background: "#0b1023",
+  render: (t) => {
+    const s = spring(t - 0.2);
+    return group({ y: (1 - s) * 80, opacity: s, effects: [shadow({ y: 20, blur: 40, color: "#000a" })] }, [
+      rect({ x: 660, y: 390, width: 600, height: 300, radius: 32, fill: "#1e293b" }),
+      text("Hello", { x: 960, y: 480, size: 96, weight: 800, align: "center", color: "#f8fafc" }),
+    ]);
+  },
+});
+```
 
 | | |
 |---|---|
@@ -187,6 +250,22 @@ How it was measured:
   19). That affects both renderers, but numbers on an idle machine will
   differ. Runs of one configuration were within 15% of each other.
 
+The scenes above use ngm's drawing API. ngm also renders the Remotion
+project itself, unchanged (`ngm render bench/remotion/src/index.ts Cards`):
+the frames come out within 2/255 on average of Remotion's own (cards; 4/255
+for dense, where text is anti-aliased differently), and the times, medians
+of three runs on the same machine, are:
+
+| | encoder | cards | dense |
+|---|---|---:|---:|
+| ngm, the Remotion project | x264 veryfast, CRF 18 | 2.9 s | 4.3 s |
+| ngm, the Remotion project | VideoToolbox, 8 Mbit/s | 3.0 s | 3.7 s |
+
+So for these scenes, keeping the React code costs between nothing and a
+fifth of ngm's time, and leaves it 2.4 to 2.8 times as fast as tuned
+Remotion. Running React and laying out the page takes about 1 ms a frame on
+cards and 5 ms on dense (350 elements), on each drawing thread.
+
 To run it: `cargo build --release`, `npm install` in `bench/remotion`, then
 `python3 bench/run.py --scene cards` (or `dense`; also `--runs`,
 `--only ngm|remotion`).
@@ -226,15 +305,20 @@ ffmpeg), on the dense scene:
   source-available: free for individuals, non-profits and companies of up
   to three people; larger for-profit companies need a paid company license.
 
-What Remotion has that ngm doesn't: the whole web platform (CSS layout,
-any React component or npm package, images, video, audio, Lottie, SVG), a
-preview studio, cloud rendering, and years of use in production. ngm
-draws what its own API offers, and nothing else yet.
+What Remotion has that ngm doesn't: the whole web platform (all of CSS,
+stylesheets and Tailwind, any npm package, video, audio, web fonts,
+Lottie, WebGL), a preview studio, cloud rendering, and years of use in
+production. ngm draws the part of CSS listed under "Using it", and nothing
+else yet.
 
 ## License
 
 ngm is licensed under either of [Apache License, Version 2.0](LICENSE-APACHE)
 or [MIT license](LICENSE-MIT), at your option.
+
+The runtime embeds [React](https://react.dev) and react-reconciler
+(MIT, Copyright (c) Meta Platforms, Inc. and affiliates); their license
+notice is kept in the bundled runtime (`crates/ngm/src/script/runtime.js`).
 
 The default build links [x264](https://www.videolan.org/developers/x264.html),
 which is GPL-2.0-or-later, so a binary built with the `x264` feature (the

@@ -259,13 +259,29 @@ impl Effects {
         let (mut cur, mut other) = (Tex::A, Tex::B);
         for (i, effect) in effects.iter().enumerate() {
             let last = i + 1 == effects.len();
+            let (dst, kernel, dst_origin) = if last { (Tex::Result(result), Kernel::CompositeFinal, (sx, sy)) } else { (other, Kernel::Composite, (0.0, 0.0)) };
+            if let Effect::Color { matrix: m, opacity } = effect {
+                let row = |r: usize| [m[r * 4] as f32, m[r * 4 + 1] as f32, m[r * 4 + 2] as f32, m[r * 4 + 3] as f32];
+                self.push(
+                    kernel,
+                    cur,
+                    cur,
+                    dst,
+                    [[w, h, w, h], [0.0, 0.0, dst_origin.0, dst_origin.1], row(0), [0.0, *opacity as f32, 1.0, 4.0], row(2), row(1)],
+                )?;
+                if !last {
+                    std::mem::swap(&mut cur, &mut other);
+                }
+                continue;
+            }
             let (radius, kind, offset, color, strength) = match effect {
                 Effect::Blur { radius } => (*radius, 0.0, (0.0, 0.0), None, 1.0),
-                Effect::Shadow { x, y, blur, color } => (*blur, 1.0, (*x, *y), Some(crate::display::color(color)?), 1.0),
+                Effect::Shadow { x, y, blur, color, only } => (*blur, if *only { 3.0 } else { 1.0 }, (*x, *y), Some(crate::display::color(color)?), 1.0),
                 Effect::Glow { radius, color, strength } => {
                     let c = color.as_deref().map(crate::display::color).transpose()?;
                     (*radius, 2.0, (0.0, 0.0), c, *strength)
                 }
+                Effect::Color { .. } => unreachable!("handled above"),
             };
             let s = scale as f64;
             let sigma = radius.max(0.0) / 2.0 / s;
@@ -302,7 +318,6 @@ impl Effects {
                 }
             };
             let tint = color.map(straight).unwrap_or([0.0; 4]);
-            let (dst, kernel, dst_origin) = if last { (Tex::Result(result), Kernel::CompositeFinal, (sx, sy)) } else { (other, Kernel::Composite, (0.0, 0.0)) };
             self.push(
                 kernel,
                 cur,

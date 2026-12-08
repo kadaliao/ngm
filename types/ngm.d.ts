@@ -1,7 +1,7 @@
 // Types for the "ngm" module that compositions import. The renderer
 // provides the module itself; this file is for editors and `tsc`.
 
-declare module "ngm" {
+declare module "ngm/draw" {
   /** `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `white`, `black` or `transparent`. */
   export type Color = string;
   export type Stop = Color | [offset: number, color: Color];

@@ -1,0 +1,120 @@
+// Everything ngm embeds, as one module ("ngm:runtime"). The modules a
+// composition imports ("ngm", "ngm/draw", "react", "react/jsx-runtime")
+// re-export parts of it, so React exists once however it is imported.
+//
+// The renderer talks to it through two globals:
+//   __ngm_meta(id)   the composition to render (by id, or the first): JSON
+//   __ngm_frame(i)   frame i: {"nodes": [...]} from the drawing API, or
+//                    {"dom": [...]} from React, as JSON
+
+import * as React from "react";
+import { createElement as h, Fragment } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+import { createRoot, serialize } from "./host.js";
+import { flat } from "./draw.js";
+import { TimelineContext, setInputProps } from "./video.js";
+
+export { React, jsx, jsxs, Fragment };
+export * from "./video.js";
+export * as draw from "./draw.js";
+
+// ---------------------------------------------------------------- compositions
+
+const compositions = [];
+
+function frameCount(spec) {
+  const frames = spec.durationInFrames ?? (spec.duration !== undefined ? Math.round(spec.duration * spec.fps) : undefined);
+  if (frames === undefined) throw new Error(`composition ${spec.id ?? ""}: give durationInFrames (or duration in seconds)`);
+  return frames;
+}
+
+function check(spec) {
+  for (const key of ["width", "height", "fps"]) {
+    if (spec[key] === undefined) throw new Error(`composition ${spec.id ?? ""}: ${key} is required`);
+  }
+  if (!spec.component && !spec.render) throw new Error(`composition ${spec.id ?? ""}: give component (React) or render (ngm/draw)`);
+  frameCount(spec);
+}
+
+/**
+ * Declares a video in a single file: `export default composition({...})`
+ * with `component` (React) or `render` (ngm/draw), width, height, fps and
+ * durationInFrames (or duration in seconds).
+ */
+export function composition(spec) {
+  check(spec);
+  compositions.push({ id: spec.id ?? "main", ...spec });
+  return spec;
+}
+
+// Remotion-style registration: registerRoot(Root), where Root renders
+// <Composition>s (in <Folder>s). Rendering it once collects them.
+let pendingRoot = null;
+
+export function registerRoot(Root) {
+  pendingRoot = Root;
+}
+
+function collect(spec) {
+  const { id, component, lazyComponent, durationInFrames, fps, width, height, defaultProps, calculateMetadata } = spec;
+  if (calculateMetadata) throw new Error(`composition ${id}: calculateMetadata isn't supported yet`);
+  if (!component) throw new Error(`composition ${id}: give component${lazyComponent ? " (lazyComponent isn't supported yet)" : ""}`);
+  const c = { id, component, durationInFrames, fps, width, height, defaultProps };
+  check(c);
+  compositions.push(c);
+  return null;
+}
+
+export const Composition = (props) => collect(props);
+export const Still = (props) => collect({ durationInFrames: 1, fps: 30, ...props });
+export const Folder = ({ children }) => h(Fragment, null, children);
+
+function registered() {
+  if (pendingRoot) {
+    const root = createRoot();
+    root.render(h(pendingRoot));
+    pendingRoot = null;
+  }
+  if (!compositions.length) throw new Error("the module declares no composition: export default composition({...}) or call registerRoot()");
+  return compositions;
+}
+
+// ---------------------------------------------------------------- frames
+
+let current = null;
+let root = null;
+
+globalThis.__ngm_meta = (id, props) => {
+  const all = registered();
+  const spec = id ? all.find((c) => c.id === id) : all[0];
+  if (!spec) throw new Error(`no composition ${id}; there are: ${all.map((c) => c.id).join(", ")}`);
+  const input = props ? JSON.parse(props) : {};
+  setInputProps(input);
+  current = { ...spec, props: { ...(spec.defaultProps ?? {}), ...input } };
+  return JSON.stringify({
+    id: spec.id,
+    ids: all.map((c) => c.id),
+    width: spec.width,
+    height: spec.height,
+    fps: spec.fps,
+    frames: frameCount(spec),
+    background: spec.background ?? "#000000",
+    finish: spec.finish ?? {},
+  });
+};
+
+globalThis.__ngm_frame = (i) => {
+  const c = current;
+  if (!c) throw new Error("__ngm_meta() first");
+  const frames = frameCount(c);
+  if (c.render) {
+    const info = { frame: i, fps: c.fps, width: c.width, height: c.height, frames, duration: frames / c.fps };
+    return JSON.stringify({ nodes: flat([c.render(i / c.fps, info)]) });
+  }
+  root ??= createRoot();
+  const config = { id: c.id, width: c.width, height: c.height, fps: c.fps, durationInFrames: frames, defaultProps: c.defaultProps ?? {}, props: c.props };
+  const timeline = { frame: i, config };
+  const stage = { position: "relative", width: c.width, height: c.height, overflow: "hidden" };
+  root.render(h(TimelineContext.Provider, { value: timeline }, h("div", { style: stage }, h(c.component, c.props))));
+  return '{"dom":' + serialize(root.container) + "}";
+};

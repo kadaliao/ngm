@@ -1,0 +1,162 @@
+// A React renderer whose host instances are plain objects: { type, props,
+// children } for elements, { text } for text. Once a frame is committed the
+// tree is turned into JSON for the renderer (see `serialize`).
+
+import { createContext } from "react";
+import Reconciler from "react-reconciler";
+import { DefaultEventPriority, LegacyRoot } from "react-reconciler/constants";
+
+function withoutChildren(props) {
+  const out = {};
+  for (const key in props) {
+    if (key !== "children") out[key] = props[key];
+  }
+  return out;
+}
+
+const remove = (list, item) => {
+  const i = list.indexOf(item);
+  if (i >= 0) list.splice(i, 1);
+};
+const insert = (list, item, before) => {
+  remove(list, item);
+  const i = list.indexOf(before);
+  if (i >= 0) list.splice(i, 0, item);
+  else list.push(item);
+};
+
+let priority = DefaultEventPriority;
+
+const config = {
+  supportsMutation: true,
+  supportsPersistence: false,
+  supportsHydration: false,
+  isPrimaryRenderer: true,
+  noTimeout: -1,
+  NotPendingTransition: null,
+  HostTransitionContext: createContext(null),
+
+  createInstance: (type, props) => ({ type, props: withoutChildren(props), children: [] }),
+  createTextInstance: (text) => ({ text }),
+  appendInitialChild: (parent, child) => parent.children.push(child),
+  appendChild: (parent, child) => {
+    remove(parent.children, child);
+    parent.children.push(child);
+  },
+  appendChildToContainer: (container, child) => {
+    remove(container.children, child);
+    container.children.push(child);
+  },
+  insertBefore: (parent, child, before) => insert(parent.children, child, before),
+  insertInContainerBefore: (container, child, before) => insert(container.children, child, before),
+  removeChild: (parent, child) => remove(parent.children, child),
+  removeChildFromContainer: (container, child) => remove(container.children, child),
+  commitUpdate: (instance, type, oldProps, newProps) => {
+    instance.props = withoutChildren(newProps);
+  },
+  commitTextUpdate: (instance, oldText, newText) => {
+    instance.text = newText;
+  },
+  resetTextContent() {},
+  clearContainer: (container) => {
+    container.children = [];
+  },
+  hideInstance: (instance) => {
+    instance.hidden = true;
+  },
+  unhideInstance: (instance) => {
+    instance.hidden = false;
+  },
+  hideTextInstance: (instance) => {
+    instance.hidden = true;
+  },
+  unhideTextInstance: (instance) => {
+    instance.hidden = false;
+  },
+
+  finalizeInitialChildren: () => false,
+  shouldSetTextContent: () => false,
+  getRootHostContext: () => null,
+  getChildHostContext: (context) => context,
+  getPublicInstance: (instance) => instance,
+  prepareForCommit: () => null,
+  resetAfterCommit() {},
+  preparePortalMount() {},
+  detachDeletedInstance() {},
+  scheduleTimeout: (f, ms) => setTimeout(f, ms),
+  cancelTimeout: (id) => clearTimeout(id),
+  getCurrentEventPriority: () => priority,
+  setCurrentUpdatePriority: (p) => {
+    priority = p;
+  },
+  getCurrentUpdatePriority: () => priority,
+  resolveUpdatePriority: () => priority,
+  shouldAttemptEagerTransition: () => false,
+  trackSchedulerEvent() {},
+  resolveEventType: () => null,
+  resolveEventTimeStamp: () => -1.1,
+  requestPostPaintCallback() {},
+  maySuspendCommit: () => false,
+  preloadInstance: () => true,
+  startSuspendingCommit() {},
+  suspendInstance() {},
+  waitForCommitToBeReady: () => null,
+  resetFormInstance() {},
+};
+
+const reconciler = Reconciler(config);
+
+const report = (error) => {
+  throw error;
+};
+
+/** A place to render into, kept across frames like a browser tab. */
+export function createRoot() {
+  const container = { children: [] };
+  const root = reconciler.createContainer(container, LegacyRoot, null, false, null, "", report, report, report, null);
+  return {
+    container,
+    render(element) {
+      reconciler.updateContainerSync(element, root, null, null);
+      reconciler.flushSyncWork();
+      reconciler.flushPassiveEffects();
+    },
+  };
+}
+
+// Props other than style that the renderer may read: every one with a plain
+// value (attributes, SVG presentation attributes, className), but not event
+// handlers, refs or children.
+const SKIPPED = new Set(["children", "style", "key", "ref", "dangerouslySetInnerHTML"]);
+
+function serializeNode(node, out) {
+  if (node.hidden) return;
+  if (node.text !== undefined) {
+    if (node.text !== "") out.push(String(node.text));
+    return;
+  }
+  const props = node.props;
+  const element = { t: node.type };
+  if (props.style) element.s = props.style;
+  let attributes;
+  for (const key in props) {
+    const v = props[key];
+    if (SKIPPED.has(key) || v === undefined || v === null || v === false) continue;
+    const type = typeof v;
+    if (type !== "string" && type !== "number" && type !== "boolean") continue;
+    if (type === "function" || (key.length > 2 && key[0] === "o" && key[1] === "n" && key[2] >= "A" && key[2] <= "Z")) continue;
+    (attributes ??= {})[key] = v;
+  }
+  if (attributes) element.a = attributes;
+  const children = [];
+  for (const child of node.children) serializeNode(child, children);
+  if (children.length) element.c = children;
+  out.push(element);
+}
+
+/** The committed tree under `container`, as JSON. */
+export function serialize(container) {
+  const out = [];
+  for (const child of container.children) serializeNode(child, out);
+  return JSON.stringify(out);
+}

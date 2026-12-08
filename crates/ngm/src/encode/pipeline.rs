@@ -22,7 +22,8 @@ use crate::display::Meta;
 use crate::gpu::{Gpu, wrap_plane};
 use crate::render::Painter;
 use crate::render::output::Output;
-use crate::script::{Instance, Script};
+use crate::dom::{self, Assets};
+use crate::script::{Frame, Instance, Script};
 
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -96,6 +97,8 @@ fn interactive() {
 /// passes, and the IOSurface planes it has wrapped.
 struct Drawer {
     instance: Instance,
+    assets: Assets,
+    size: (f32, f32),
     painter: Painter,
     output: Output,
     planes: HashMap<u32, (wgpu::TextureView, wgpu::TextureView)>,
@@ -104,13 +107,18 @@ struct Drawer {
 impl Drawer {
     fn new(gpu: Gpu, script: &Script, meta: &Meta) -> Result<Drawer, String> {
         let instance = Instance::new(script)?;
+        instance.meta(meta.id.as_deref(), meta.props.as_deref())?;
         let painter = Painter::new(gpu, meta)?;
         let output = Output::new(&painter.gpu.device, &painter.frame_view, meta.width, meta.height, meta.finish);
-        Ok(Drawer { instance, painter, output, planes: HashMap::new() })
+        let assets = Assets::new(script.public.clone());
+        Ok(Drawer { instance, assets, size: (meta.width as f32, meta.height as f32), painter, output, planes: HashMap::new() })
     }
 
     fn draw(&mut self, frame: u64, fps: u32) -> Result<(), String> {
-        let nodes = self.instance.frame(frame)?;
+        let nodes = match self.instance.frame(frame)? {
+            Frame::Nodes(nodes) => nodes,
+            Frame::Dom(dom) => dom::lower(&dom, &mut self.painter.text, &self.assets, self.size.0, self.size.1).map_err(|e| format!("frame {frame}: {e}"))?,
+        };
         self.output.prepare(&self.painter.gpu.queue, frame, fps);
         self.painter.draw(&nodes)
     }

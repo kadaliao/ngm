@@ -7,8 +7,14 @@ const USAGE: &str = "\
 ngm: code-driven video, drawn on the GPU
 
 usage:
-  ngm render <composition.ts> [-o out.mp4] [options]
-  ngm still <composition.ts> [--frame N | --time SECONDS] [-o out.png]
+  ngm render <entry.tsx> [composition-id] [-o out.mp4] [options]
+  ngm still <entry.tsx> [composition-id] [--frame N | --time SECONDS] [-o out.png]
+
+The entry is a file that registers compositions (registerRoot, as in
+Remotion) or exports one; without an id, the first is used.
+
+options:
+  --props JSON|FILE  input props, over the composition's defaultProps
 
 render options:
   --encoder hybrid|hardware|x264   who encodes (default hybrid: both at once)
@@ -29,12 +35,14 @@ fn main() {
 
 struct Options {
     input: PathBuf,
+    composition: Option<String>,
     out: Option<PathBuf>,
     flags: Vec<(String, String)>,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
     let mut input = None;
+    let mut composition = None;
     let mut out = None;
     let mut flags = Vec::new();
     let mut it = args.iter();
@@ -46,11 +54,13 @@ fn parse(args: &[String]) -> Result<Options, String> {
             flags.push((name.to_string(), value.clone()));
         } else if input.is_none() {
             input = Some(PathBuf::from(a));
+        } else if composition.is_none() {
+            composition = Some(a.clone());
         } else {
             return Err(format!("unexpected argument {a}\n\n{USAGE}"));
         }
     }
-    Ok(Options { input: input.ok_or(format!("no composition given\n\n{USAGE}"))?, out, flags })
+    Ok(Options { input: input.ok_or(format!("no composition given\n\n{USAGE}"))?, composition, out, flags })
 }
 
 impl Options {
@@ -63,6 +73,17 @@ impl Options {
             Some(v) => v.parse().map_err(|_| format!("--{name}: not a number: {v}")),
             None => Ok(default),
         }
+    }
+
+    /// The composition the options pick, with its props.
+    fn meta(&self, script: &Script) -> Result<ngm::display::Meta, String> {
+        let props = match self.get("props") {
+            None => None,
+            Some(v) if v.trim_start().starts_with('{') => Some(v.to_string()),
+            Some(path) => Some(std::fs::read_to_string(path).map_err(|e| format!("--props {path}: {e}"))?),
+        };
+        let id = self.composition.as_deref().or(self.get("composition"));
+        Instance::new(script)?.meta(id, props.as_deref())
     }
 
     fn check(&self, known: &[&str]) -> Result<(), String> {
@@ -100,9 +121,9 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 fn render(o: &Options) -> Result<(), String> {
-    o.check(&["encoder", "workers", "preset", "crf", "bitrate", "chunk"])?;
+    o.check(&["encoder", "workers", "preset", "crf", "bitrate", "chunk", "props", "composition"])?;
     let script = Script::load(&o.input)?;
-    let meta = Instance::new(&script)?.meta()?;
+    let meta = o.meta(&script)?;
     let (vt, x264) = match o.get("encoder").unwrap_or(if cfg!(feature = "x264") { "hybrid" } else { "hardware" }) {
         "hybrid" => (true, true),
         "hardware" => (true, false),
@@ -141,9 +162,9 @@ fn render(o: &Options) -> Result<(), String> {
 }
 
 fn still(o: &Options) -> Result<(), String> {
-    o.check(&["frame", "time"])?;
+    o.check(&["frame", "time", "props", "composition"])?;
     let script = Script::load(&o.input)?;
-    let meta = Instance::new(&script)?.meta()?;
+    let meta = o.meta(&script)?;
     let frame = match o.get("time") {
         Some(t) => (t.parse::<f64>().map_err(|_| format!("--time: not a number: {t}"))? * meta.fps as f64).round() as u64,
         None => o.number("frame", 0)?,

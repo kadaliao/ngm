@@ -6,7 +6,7 @@
 //
 // bench/remotion/src/Dense.tsx draws the same scene with React and CSS.
 
-import { blur, circle, composition, glow, group, linear, progress, rect, shadow, text } from "ngm";
+import { blur, circle, composition, glow, group, linear, progress, rect, shadow, text } from "ngm/draw";
 
 const W = 1920;
 const H = 1080;

@@ -12,6 +12,15 @@ use vello::peniko::Color;
 #[derive(Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Meta {
+    /// The composition's id (React compositions), and every id the
+    /// entry registers.
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub ids: Vec<String>,
+    /// Input props, as JSON, given on the command line.
+    #[serde(skip)]
+    pub props: Option<String>,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
@@ -64,6 +73,20 @@ pub struct Style {
     pub stroke_width: f64,
     #[serde(default = "one")]
     pub opacity: f64,
+    /// butt (default), round or square.
+    #[serde(default)]
+    pub cap: Option<String>,
+    /// miter (default), round or bevel.
+    #[serde(default)]
+    pub join: Option<String>,
+    /// Dash lengths, and how far into them the stroke starts.
+    #[serde(default)]
+    pub dash: Option<Vec<f64>>,
+    #[serde(default)]
+    pub dash_offset: f64,
+    /// Fill with the even-odd rule instead of nonzero.
+    #[serde(default)]
+    pub even_odd: bool,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -76,6 +99,9 @@ pub enum Node {
         height: f64,
         #[serde(default)]
         radius: f64,
+        /// Per corner, clockwise from the top left; overrides `radius`.
+        #[serde(default)]
+        radii: Option<[f64; 4]>,
         #[serde(flatten)]
         style: Style,
     },
@@ -93,6 +119,16 @@ pub enum Node {
         style: Style,
     },
     Text(TextNode),
+    /// A picture file, stretched over the box.
+    Image {
+        src: String,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        #[serde(default = "one")]
+        opacity: f64,
+    },
     Group(Group),
 }
 
@@ -119,8 +155,50 @@ pub struct TextNode {
     pub max_width: Option<f32>,
     #[serde(default)]
     pub letter_spacing: f32,
+    /// Line height as a multiple of the size; None uses the font's own.
+    #[serde(default)]
+    pub line_height: Option<f32>,
+    #[serde(default)]
+    pub italic: bool,
     #[serde(default = "one")]
     pub opacity: f64,
+    /// Runs of text styled their own way, laid out together; when given,
+    /// they replace `text`, and each takes its defaults from the node.
+    #[serde(default)]
+    pub spans: Vec<Span>,
+}
+
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Span {
+    pub text: String,
+    #[serde(default)]
+    pub size: Option<f32>,
+    #[serde(default)]
+    pub weight: Option<f32>,
+    #[serde(default)]
+    pub font: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub italic: Option<bool>,
+    #[serde(default)]
+    pub letter_spacing: Option<f32>,
+    /// Lines through the text: underline and line-through.
+    #[serde(default)]
+    pub underline: bool,
+    #[serde(default)]
+    pub strike: bool,
+}
+
+impl TextNode {
+    /// The runs to lay out: the spans, or the whole text as one.
+    pub fn runs(&self) -> Vec<Span> {
+        if !self.spans.is_empty() {
+            return self.spans.clone();
+        }
+        vec![Span { text: self.text.clone(), ..Span::default() }]
+    }
 }
 
 fn default_size() -> f32 {
@@ -152,12 +230,39 @@ pub struct Group {
     pub opacity: f64,
     #[serde(default)]
     pub effects: Vec<Effect>,
+    /// Replaces x, y, rotate, scale and the origin: [a, b, c, d, e, f].
+    #[serde(default)]
+    pub matrix: Option<[f64; 6]>,
+    /// Draws only inside (or, with `exclude`, outside) this shape, in the
+    /// group's own units.
+    #[serde(default)]
+    pub clip: Option<Clip>,
+    /// Shows the children only where these nodes cover (by their alpha),
+    /// as CSS's `background-clip: text` does.
+    #[serde(default)]
+    pub mask: Option<Vec<Node>>,
     #[serde(default)]
     pub children: Vec<Node>,
 }
 
+#[derive(Deserialize, Debug, Clone)]
+pub struct Clip {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    /// Per corner, clockwise from the top left.
+    #[serde(default)]
+    pub radii: [f64; 4],
+    #[serde(default)]
+    pub exclude: bool,
+}
+
 impl Group {
     pub fn transform(&self) -> Affine {
+        if let Some(m) = self.matrix {
+            return Affine::new(m);
+        }
         let origin = Point::new(self.origin_x, self.origin_y).to_vec2();
         Affine::translate((self.x, self.y))
             * Affine::translate(origin)
@@ -181,6 +286,17 @@ pub enum Effect {
         y: f64,
         blur: f64,
         color: String,
+        /// The shadow alone, without the content that casts it.
+        #[serde(default)]
+        only: bool,
+    },
+    /// Each pixel's color through a matrix, in display (sRGB-encoded)
+    /// values: rows for red, green and blue, each [r, g, b, offset]; and
+    /// alpha scaled by `opacity`. What CSS's color filters come to.
+    Color {
+        matrix: [f64; 12],
+        #[serde(default = "one")]
+        opacity: f64,
     },
     Glow {
         radius: f64,
@@ -197,6 +313,7 @@ impl Effect {
         match self {
             Effect::Blur { radius } | Effect::Glow { radius, .. } => radius * 1.5,
             Effect::Shadow { x, y, blur, .. } => blur * 1.5 + x.abs().max(y.abs()),
+            Effect::Color { .. } => 0.0,
         }
     }
 }

@@ -3,7 +3,7 @@
 //
 //   ngm render examples/hello.ts -o hello.mp4
 
-import { circle, composition, ease, glow, group, interpolate, linear, progress, rect, shadow, spring, text } from "ngm";
+import { circle, composition, ease, glow, group, interpolate, linear, progress, rect, shadow, spring, text } from "ngm/draw";
 
 const W = 1920;
 const H = 1080;
