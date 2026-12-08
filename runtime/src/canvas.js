@@ -7,6 +7,8 @@
 // What isn't done throws, saying what: text, pictures, patterns, shadows,
 // filters, reading pixels back.
 
+import { Element } from "./element.js";
+
 const TAU = Math.PI * 2;
 const IDENTITY = [1, 0, 0, 1, 0, 0];
 
@@ -958,11 +960,9 @@ function dimension(v, fallback) {
 }
 
 /** A <canvas> host instance: an element the renderer serializes, and what a ref gets. */
-export class CanvasElement {
+export class CanvasElement extends Element {
   constructor(props) {
-    this.type = "canvas";
-    this.props = props;
-    this.children = [];
+    super("canvas", props);
     this.__w = dimension(props.width, 300);
     this.__h = dimension(props.height, 150);
     this.__context = null;
@@ -971,9 +971,9 @@ export class CanvasElement {
     return { w: this.__w, h: this.__h };
   }
   /** React set new props: a changed width or height resets the bitmap. */
-  __update(props) {
-    const old = this.props;
-    this.props = props;
+  __update(old, props) {
+    super.__update(old, props);
+    if (this.__context === undefined) return;
     if (props.width !== old.width) this.width = dimension(props.width, 300);
     if (props.height !== old.height) this.height = dimension(props.height, 150);
   }
@@ -1016,9 +1016,6 @@ export class CanvasElement {
     if (kind === "webgpu") throw new Error("ngm can't draw WebGPU; a <canvas> takes only the \"2d\" context");
     if (kind === "bitmaprenderer") throw notDone("show an ImageBitmap (\"bitmaprenderer\")");
     return null;
-  }
-  getBoundingClientRect() {
-    throw new Error("ngm can't tell where an element is laid out from JavaScript yet (getBoundingClientRect)");
   }
   toDataURL() {
     throw notDone("read the picture back (toDataURL)");

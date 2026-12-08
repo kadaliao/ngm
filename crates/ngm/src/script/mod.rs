@@ -331,7 +331,10 @@ impl Script {
         let mut out = String::new();
         for line in message.lines() {
             let trimmed = line.trim_start();
-            if trimmed.starts_with("at ") && (trimmed.contains("(ngm:") || trimmed.contains(" ngm:") || trimmed.contains("<anonymous>")) {
+            // ngm's own frames go, and anonymous ones that aren't in a
+            // file (an arrow function in useEffect is in one).
+            let in_file = files.iter().any(|f| trimmed.contains(&*f.to_string_lossy()));
+            if trimmed.starts_with("at ") && (trimmed.contains("(ngm:") || trimmed.contains(" ngm:") || (trimmed.contains("<anonymous>") && !in_file)) {
                 continue;
             }
             let mut line = line.to_string();
@@ -1270,5 +1273,48 @@ mod tests {
         );
         let e = Script::load(&path).map(|_| ()).unwrap_err();
         assert!(e.contains("other.tsx:2:22: useBufferState from \"remotion\"") && e.ends_with("useVideoConfig"), "{e}");
+    }
+
+    #[test]
+    fn refs_are_elements_with_live_styles() {
+        let dir = temp("refs");
+        let path = write(
+            &dir,
+            "index.tsx",
+            r##"import { useEffect, useRef, useState } from "react";
+            import { Composition, registerRoot, useCurrentFrame } from "remotion";
+            const Video = () => {
+              const frame = useCurrentFrame();
+              const a = useRef(null), b = useRef(null);
+              const [ready, setReady] = useState("no");
+              useEffect(() => {
+                a.current.style.filter = `blur(${frame}px)`;
+                a.current.style.width = 100; // dropped, as Chromium drops it
+                a.current.style.setProperty("background-color", "red");
+                b.current.textContent = "word " + frame;
+                b.current.classList.add("x");
+                setReady("yes");
+              }, [frame]);
+              return <div style={{ color: "blue", width: frame ? undefined : 50 }} ref={a}>
+                <span ref={b} /><i>{ready}</i>
+              </div>;
+            };
+            registerRoot(() => <Composition id="V" component={Video} width={320} height={180} fps={30} durationInFrames={9} />);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(None, None).unwrap();
+        let json = |f| match instance.frame(f).unwrap() {
+            Frame::Dom(dom) => serde_json::to_string(&dom).unwrap(),
+            _ => panic!(),
+        };
+        let first = json(0);
+        assert!(first.contains(r#""s":{"color":"blue","width":50,"filter":"blur(0px)","backgroundColor":"red"}"#), "{first}");
+        assert!(first.contains(r#"{"t":"span","a":{"className":"x"},"c":["word 0"]}"#), "{first}");
+        // A state set in an effect is drawn, as Chromium has it before its screenshot.
+        assert!(first.contains(r#""c":["yes"]"#), "{first}");
+        // React takes away the width it set; what the page set stays, changed.
+        let next = json(3);
+        assert!(next.contains(r#""s":{"color":"blue","filter":"blur(3px)","backgroundColor":"red"}"#), "{next}");
     }
 }

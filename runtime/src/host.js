@@ -1,19 +1,13 @@
-// A React renderer whose host instances are plain objects: { type, props,
-// children } for elements, { text } for text. Once a frame is committed the
-// tree is turned into JSON for the renderer (see `serialize`).
+// A React renderer whose host instances are elements (element.js: type,
+// live props and inline style, children) and { text } for text. Once a
+// frame is committed the tree is turned into JSON for the renderer (see
+// `serialize`).
 
 import { createContext } from "react";
 import Reconciler from "react-reconciler";
 import { CanvasElement } from "./canvas.js";
+import { Element } from "./element.js";
 import { DefaultEventPriority, LegacyRoot } from "react-reconciler/constants";
-
-function withoutChildren(props) {
-  const out = {};
-  for (const key in props) {
-    if (key !== "children") out[key] = props[key];
-  }
-  return out;
-}
 
 const remove = (list, item) => {
   const i = list.indexOf(item);
@@ -37,7 +31,7 @@ const config = {
   NotPendingTransition: null,
   HostTransitionContext: createContext(null),
 
-  createInstance: (type, props) => (type === "canvas" ? new CanvasElement(withoutChildren(props)) : { type, props: withoutChildren(props), children: [] }),
+  createInstance: (type, props) => (type === "canvas" ? new CanvasElement(props) : new Element(type, props)),
   createTextInstance: (text) => ({ text }),
   appendInitialChild: (parent, child) => parent.children.push(child),
   appendChild: (parent, child) => {
@@ -52,10 +46,7 @@ const config = {
   insertInContainerBefore: (container, child, before) => insert(container.children, child, before),
   removeChild: (parent, child) => remove(parent.children, child),
   removeChildFromContainer: (container, child) => remove(container.children, child),
-  commitUpdate: (instance, type, oldProps, newProps) => {
-    if (instance instanceof CanvasElement) instance.__update(withoutChildren(newProps));
-    else instance.props = withoutChildren(newProps);
-  },
+  commitUpdate: (instance, type, oldProps, newProps) => instance.__update(oldProps, newProps),
   commitTextUpdate: (instance, oldText, newText) => {
     instance.text = newText;
   },
@@ -134,26 +125,26 @@ const raise = () => {
 export function createRoot() {
   const container = { children: [] };
   const root = reconciler.createContainer(container, LegacyRoot, null, false, null, "", uncaught, caught, recoverable, null);
+  // Updates made since (a state set in an effect, or when data arrived),
+  // committed. React schedules them with the scheduler, which runs on
+  // timers: those due now run (a few rounds, as each commit may schedule
+  // effects), as they would in the browser before its screenshot.
+  const flush = () => {
+    for (let i = 0; i < 1000; i++) {
+      reconciler.flushSyncWork();
+      reconciler.flushPassiveEffects();
+      if (!globalThis.__ngm_run_timer?.(false)) break;
+    }
+    reconciler.flushSyncWork();
+    raise();
+  };
   return {
     container,
     render(element) {
       reconciler.updateContainerSync(element, root, null, null);
-      reconciler.flushSyncWork();
-      reconciler.flushPassiveEffects();
-      raise();
+      flush();
     },
-    // Updates made since (a state set when data arrived), committed.
-    // React schedules them with the scheduler, which runs on timers: those
-    // due now run (a few rounds, as each commit may schedule effects).
-    flush() {
-      for (let i = 0; i < 1000; i++) {
-        reconciler.flushSyncWork();
-        reconciler.flushPassiveEffects();
-        if (!globalThis.__ngm_run_timer?.(false)) break;
-      }
-      reconciler.flushSyncWork();
-      raise();
-    },
+    flush,
   };
 }
 
@@ -170,7 +161,10 @@ function serializeNode(node, out) {
   }
   const props = node.props;
   const element = { t: node.type };
-  if (props.style) element.s = props.style;
+  for (const _ in node.__style) {
+    element.s = node.__style;
+    break;
+  }
   let attributes;
   for (const key in props) {
     const v = props[key];

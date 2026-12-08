@@ -314,6 +314,14 @@ its pixels back (`getImageData`, `toDataURL`), which ngm can't do: it draws
 on the GPU after the frame is made. WebGL is an error.
 [`Canvas.tsx`](bench/remotion/src/Canvas.tsx) is the test (about 0.5/255).
 
+A ref to an element is an element, as on a page: what an effect sets on
+it (`ref.current.style.filter = …`, `style.setProperty()`, `textContent`,
+`setAttribute()`, `classList`) is drawn, and stays until React changes the
+same thing. A state set in an effect is drawn in the same frame, as in
+Chromium's screenshot. What needs the page laid out (`getBoundingClientRect`,
+`offsetWidth`, `getBBox`, `getTotalLength`), `element.animate()` and
+scrolling stop the render.
+
 Pictures are scaled as Chromium scales them: up, bilinearly; shrunk to
 half or less, from copies halved as often as fits, so a large photo
 shown small or zooming doesn't shimmer; with `image-rendering:

@@ -86,6 +86,7 @@ crates/ngm/src/
                      aac.rs (AudioToolbox)
   preview.rs .html   `ngm preview`: std-only HTTP server and the page
 runtime/src/         the embedded JS: host.js (React reconciler host),
+                     element.js (what a ref gets: live attributes and style),
                      index.js (compositions, frames), video.js (Remotion API),
                      fonts.js, draw.js, canvas.js (<canvas> and its 2D
                      context, kept as the renderer's nodes)
@@ -196,6 +197,16 @@ are noise: look at `uptime` first.
   a promise callback goes to the scheduler, which runs on `setTimeout`.
   `host.js` `flush()` runs the timers that are due before a waiting frame
   is read.
+- **A ref is an element whose attributes and inline style are live**
+  (`runtime/src/element.js`). React's new props are applied as React DOM
+  applies them, only what differs from its last props (a style key it
+  drops is removed), so what an effect set (`style.filter`, `textContent`)
+  stays until React changes the same property; Remotion's projects set
+  styles that way. A number where CSS wants a length is ignored, as
+  Chromium ignores `style.width = 100` (the value before stays). After a
+  render, the timers due now run until none are left (`host.js` `flush`):
+  React schedules a state set in an effect on one, and Chromium has run it
+  before Remotion's screenshot.
 - **React swallows what `onUncaughtError` throws** (it rethrows it in a
   `setTimeout`). `host.js` keeps the error and throws it after the render;
   without that, a throwing component gives a blank frame and no error.
