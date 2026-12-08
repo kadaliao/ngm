@@ -223,7 +223,7 @@ styles (about 0.5/255);
 [`Decorations.tsx`](bench/remotion/src/Decorations.tsx) for text
 decorations (about 3.4/255, nearly all of it the text itself);
 [`Breaks.tsx`](bench/remotion/src/Breaks.tsx) for where lines break
-(about 2.8/255); [`Grids.tsx`](bench/remotion/src/Grids.tsx) for grids
+(about 3.0/255); [`Grids.tsx`](bench/remotion/src/Grids.tsx) for grids
 placed by name and `order` (about 0.2/255);
 [`Perspective.tsx`](bench/remotion/src/Perspective.tsx) for boxes turned
 in perspective (about 0.6/255);

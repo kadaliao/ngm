@@ -1061,6 +1061,16 @@ pub struct Computed {
     pub color: Rgba,
     pub font_family: Rc<str>,
     pub font_size: f32,
+    /// The family is `monospace` and nothing else, which Chromium sizes
+    /// from keywords smaller (`font_keyword`, `font_basis`).
+    pub monospace: bool,
+    /// A font size given as a keyword (an index into `KEYWORD_SIZES`),
+    /// and inherited as one.
+    pub font_keyword: Option<usize>,
+    /// For a font size that comes from a keyword (that keyword, or a
+    /// multiple of one by `em`, `%`, `smaller` or `larger`), its size in a
+    /// family that isn't `monospace`; None for one given absolutely.
+    pub font_basis: Option<f32>,
     pub font_weight: f32,
     pub italic: bool,
     /// A multiple of the font size; None is `normal`.
@@ -1159,6 +1169,9 @@ impl Computed {
             color: [0.0, 0.0, 0.0, 1.0],
             font_family: "Times New Roman, Times, serif".into(),
             font_size: ROOT_FONT_SIZE,
+            monospace: false,
+            font_keyword: Some(3),
+            font_basis: Some(ROOT_FONT_SIZE),
             font_weight: 400.0,
             italic: false,
             line_height: None,
@@ -1253,8 +1266,15 @@ impl Computed {
                     continue;
                 }
                 match k.as_str() {
-                    "fontFamily" => p.font_family = initial.font_family.clone(),
-                    "fontSize" => p.font_size = initial.font_size,
+                    "fontFamily" => {
+                        p.font_family = initial.font_family.clone();
+                        p.monospace = false;
+                    }
+                    "fontSize" => {
+                        p.font_size = initial.font_size;
+                        p.font_keyword = initial.font_keyword;
+                        p.font_basis = initial.font_basis;
+                    }
                     "fontWeight" => p.font_weight = initial.font_weight,
                     "fontStyle" => p.italic = false,
                     "color" => p.color = initial.color,
@@ -1281,9 +1301,24 @@ impl Computed {
             parent.clone()
         };
         let get = |k: &str| get(k).filter(|v| *v != "initial");
-        let font_size = match get("fontSize") {
-            Some(v) => font_size(v, parent.font_size, parent.root_font_size, viewport).unwrap_or(parent.font_size),
-            None => parent.font_size,
+        let monospace = get("fontFamily").map_or(parent.monospace, |f| matches!(css::split(f, ',').as_slice(), [one] if one.trim().eq_ignore_ascii_case("monospace")));
+        // Sizes from keywords are smaller in monospace (Chromium's
+        // default fixed-width size is 13px to the 16px of the rest).
+        let (font_keyword, font_basis, given) = match get("fontSize").map(str::trim) {
+            None => (parent.font_keyword, parent.font_basis, None),
+            Some(v) => match keyword_size(v) {
+                Some(k) => (Some(k), Some(KEYWORD_SIZES[k].0), None),
+                None => match (relative_size(v), parent.font_basis) {
+                    (Some(f), Some(b)) => (None, Some(b * f), None),
+                    (Some(f), None) => (None, None, Some(parent.font_size * f)),
+                    (None, _) => (None, None, Some(font_size(v, parent.font_size, parent.root_font_size, viewport).unwrap_or(parent.font_size))),
+                },
+            },
+        };
+        let font_size = match (font_keyword, font_basis, given) {
+            (Some(k), _, _) => if monospace { KEYWORD_SIZES[k].1 } else { KEYWORD_SIZES[k].0 },
+            (None, Some(b), _) => if monospace { b * 13.0 / 16.0 } else { b },
+            (_, _, given) => given.unwrap_or(parent.font_size),
         };
         let root_font_size = if tag == "html" { font_size } else { parent.root_font_size };
         let units = Units { font_size, root_font_size, viewport };
@@ -1466,6 +1501,9 @@ impl Computed {
             color,
             font_family: get("fontFamily").map_or_else(|| parent.font_family.clone(), |f| font_family(f).into()),
             font_size,
+            monospace,
+            font_keyword,
+            font_basis,
             font_weight,
             italic: match get("fontStyle") {
                 Some("italic" | "oblique") => true,
@@ -1629,22 +1667,43 @@ pub fn amount(v: &str) -> Option<f32> {
     }
 }
 
+/// font-size's keywords, xx-small to xxx-large, in Chromium's sizes: in
+/// most families, and in `monospace` alone.
+pub const KEYWORD_SIZES: [(f32, f32); 8] = [(9.0, 9.0), (10.0, 10.0), (13.0, 12.0), (16.0, 13.0), (18.0, 16.0), (24.0, 20.0), (32.0, 26.0), (48.0, 39.0)];
+
+fn keyword_size(v: &str) -> Option<usize> {
+    ["xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"]
+        .iter()
+        .position(|k| v.eq_ignore_ascii_case(k))
+        .or_else(|| v.eq_ignore_ascii_case("-webkit-xxx-large").then_some(7))
+        .or_else(|| v.eq_ignore_ascii_case("initial").then_some(3))
+}
+
+/// A font size that is a multiple of the parent's, and keeps its being
+/// from a keyword: `em`, `%` (in calc() too, alone), `smaller`, `larger`.
+/// calc() with anything else, rem, min() and the rest don't.
+fn relative_size(v: &str) -> Option<f32> {
+    let v = v.to_ascii_lowercase();
+    match v.as_str() {
+        "smaller" => return Some(1.0 / 1.2),
+        "larger" => return Some(1.2),
+        _ => {}
+    }
+    if let Some(n) = v.strip_suffix("em").filter(|n| !n.ends_with('r')) {
+        return css::number(n);
+    }
+    let p = v.strip_prefix("calc(").and_then(|p| p.strip_suffix(')')).unwrap_or(&v);
+    p.trim().strip_suffix('%').and_then(css::number).map(|n| n / 100.0)
+}
+
 fn font_size(v: &str, parent: f32, root: f32, viewport: (f32, f32)) -> Option<f32> {
-    let named = match v {
-        "xx-small" => Some(9.0),
-        "x-small" => Some(10.0),
-        "small" => Some(13.0),
-        "medium" => Some(16.0),
-        "large" => Some(18.0),
-        "x-large" => Some(24.0),
-        "xx-large" => Some(32.0),
-        "xxx-large" => Some(48.0),
-        "smaller" => Some(parent / 1.2),
-        "larger" => Some(parent * 1.2),
-        _ => None,
-    };
-    if named.is_some() {
-        return named;
+    match v {
+        "smaller" => return Some(parent / 1.2),
+        "larger" => return Some(parent * 1.2),
+        _ => {}
+    }
+    if let Some(k) = keyword_size(v) {
+        return Some(KEYWORD_SIZES[k].0);
     }
     // em and % are of the parent's size.
     let units = Units { font_size: parent, root_font_size: root, viewport };
@@ -1736,6 +1795,56 @@ mod tests {
         assert_eq!((l.get("marginLeft"), l.get("display")), (Some("3px"), Some("inline-flex")));
         let d = at(&[("textDecoration", "underline wavy #f00 2px")]);
         assert_eq!((d.get("textDecorationStyle"), d.get("textDecorationColor"), d.get("textDecorationThickness")), (Some("wavy"), Some("#f00"), Some("2px")));
+    }
+
+    #[test]
+    fn monospace_sizes_from_keywords() {
+        // Measured in Remotion's Chromium: each chain of declarations,
+        // outermost first, and the innermost's font size.
+        let root = Computed::root();
+        let size = |chain: &[&[(&str, &str)]]| {
+            let mut c = Computed::of(&root, "body", &decls(&[]), (100.0, 100.0));
+            for pairs in chain {
+                c = Computed::of(&c, "div", &decls(pairs), (100.0, 100.0));
+            }
+            c.font_size
+        };
+        let mono = ("fontFamily", "monospace");
+        let cases: &[(&[&[(&str, &str)]], f32)] = &[
+            (&[&[mono]], 13.0),
+            (&[&[("fontSize", "40px")], &[mono]], 40.0),
+            (&[&[("fontFamily", "monospace, monospace")]], 16.0),
+            (&[&[("fontFamily", "Menlo, monospace")]], 16.0),
+            (&[&[("fontFamily", "MONOSPACE")]], 13.0),
+            (&[&[("fontFamily", "'monospace'")]], 16.0),
+            (&[&[mono, ("fontSize", "2em")]], 26.0),
+            (&[&[mono, ("fontSize", "150%")]], 19.5),
+            (&[&[mono, ("fontSize", "calc(200%)")]], 26.0),
+            (&[&[mono, ("fontSize", "calc(2em)")]], 32.0),
+            (&[&[mono, ("fontSize", "clamp(10px, 2em, 100px)")]], 32.0),
+            (&[&[mono, ("fontSize", "calc(10px + 1em)")]], 26.0),
+            (&[&[("fontSize", "large")], &[mono]], 16.0),
+            (&[&[mono, ("fontSize", "small")]], 12.0),
+            (&[&[mono, ("fontSize", "xxx-large")]], 39.0),
+            (&[&[mono], &[("fontFamily", "Arial")]], 16.0),
+            (&[&[("fontSize", "40px")], &[mono], &[("fontFamily", "Arial")]], 40.0),
+            (&[&[mono], &[("fontSize", "smaller"), ("fontFamily", "Arial")]], 16.0 / 1.2),
+            (&[&[mono, ("fontSize", "larger")]], 15.6),
+            (&[&[mono, ("fontSize", "1.5em")], &[("fontSize", "1.5em")]], 29.25),
+            (&[&[mono, ("fontSize", "1.5em")], &[("fontSize", "1.5em")], &[("fontFamily", "Arial")]], 36.0),
+            (&[&[("fontSize", "x-large")], &[("fontSize", "2em")], &[mono]], 39.0),
+            (&[&[("fontSize", "2em")], &[mono]], 26.0),
+            (&[&[("fontSize", "20px")], &[("fontSize", "medium")], &[mono]], 13.0),
+            (&[&[("fontSize", "40px")], &[mono], &[("fontSize", "0.5em")]], 20.0),
+            (&[&[("fontSize", "40px")], &[mono], &[("fontSize", "2rem")]], 32.0),
+            (&[&[mono], &[("fontSize", "0.5em")]], 6.5),
+        ];
+        for (chain, want) in cases {
+            assert!((size(chain) - want).abs() < 1e-3, "{chain:?}: {} not {want}", size(chain));
+        }
+        // The root's size is the rem.
+        let html = Computed::of(&root, "html", &decls(&[mono]), (100.0, 100.0));
+        assert_eq!((html.font_size, html.root_font_size), (13.0, 13.0));
     }
 
     #[test]

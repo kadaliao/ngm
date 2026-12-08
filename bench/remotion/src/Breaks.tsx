@@ -1,6 +1,7 @@
 // A compatibility check like Features: where lines break and how wide
 // text is (overflow-wrap, word-break, line-break, word-spacing,
-// text-wrap, text-indent, hyphens: none), each case in a narrow box drawn
+// text-wrap, text-indent, hyphens: none; and monospace text at sizes from
+// keywords, which Chromium makes smaller), each case in a narrow box drawn
 // with an outline, to compare ngm's render with Chromium's
 // (`bench/compare.py Breaks`).
 
@@ -67,5 +68,10 @@ export const Breaks = () => (
     <Case label="ko: word-break keep-all" width={150} style={{ wordBreak: "keep-all" }}>{KO}</Case>
     <Case label="ja: keep-all" width={150} style={{ wordBreak: "keep-all" }}>{JA}</Case>
     <Case label="ja: break-all" width={150} style={{ wordBreak: "break-all" }}>{JA}</Case>
+    <Case label="<code>, default size" style={{ fontSize: "medium" }}>Call <code>render()</code>, press <kbd>K</kbd></Case>
+    <Case label="<pre>, default size" style={{ fontSize: "medium" }}><pre style={{ margin: 0 }}>{"fn main() {\n  go();\n}"}</pre></Case>
+    <Case label="<code> in 1.5em" style={{ fontSize: "1.5em" }}>Size <code>x + y</code></Case>
+    <Case label="monospace, monospace" style={{ fontSize: "medium", fontFamily: "monospace, monospace" }}>Both 16px</Case>
+    <Case label="<code> in 22px" style={{}}>Stays <code>22px</code></Case>
   </AbsoluteFill>
 );

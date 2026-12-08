@@ -162,7 +162,7 @@ until explained:
 | Transforms | bench/remotion | 60 | 0.40 |
 | Borders | bench/remotion | 0 | 0.50 |
 | Decorations | bench/remotion | 0 | 3.39 |
-| Breaks | bench/remotion | 0 | 2.78 |
+| Breaks | bench/remotion | 0 | 2.98 |
 | Grids | bench/remotion | 0 | 0.24 |
 | Perspective | bench/remotion | 0 | 0.55 |
 
@@ -372,6 +372,14 @@ are noise: look at `uptime` first.
   the frame from there through the inverse, bilinearly on premultiplied
   sRGB values (as Chromium's compositor filters). Groups in
   perspective inside it take a round each, as effects do.
+- **Monospace text sized by keywords is smaller** (`style.rs`,
+  `KEYWORD_SIZES`), measured from Chromium: where the family is
+  `monospace` and nothing else (not `monospace, monospace`), a keyword
+  size is 9, 10, 12, 13, 16, 20, 26 or 39px; a size that is a multiple
+  of a keyword's (`em`, `%`, `calc()` of a percentage alone, `smaller`,
+  `larger`) is 13/16 of what it is in other families. px, rem and
+  calc() of lengths aren't touched: `<code>` in 40px text stays 40px,
+  in an `<h1>` of the default 2em it is 26px, at the default 13px.
 - **A box's own opacity is its group's**: text takes only the opacity of
   the inline elements it is in (`Piece::alpha`). Text straight in a faded
   box was faded twice.
@@ -391,7 +399,6 @@ are noise: look at `uptime` first.
   `min-`/`max-` sizes (Taffy takes lengths there). All stop the render.
 - `word-break: keep-all` in Japanese: ICU4X breaks between 々 and a
   small kana, Chromium doesn't.
-- Chromium's 13px default size for `font-family: monospace` alone.
 - `transform-style: preserve-3d`, a box in perspective that passes behind
   the viewer, floats (see README "Not yet").
 - In a stacking context, the flow is painted box by box (background, then
