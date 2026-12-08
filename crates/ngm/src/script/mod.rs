@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use oxc::allocator::Allocator;
-use oxc::codegen::Codegen;
+use oxc::codegen::{Codegen, CodegenOptions};
 use oxc::parser::Parser;
 use oxc::semantic::SemanticBuilder;
 use oxc::span::SourceType;
@@ -174,6 +174,9 @@ pub struct Script {
     /// The folder `staticFile()` names files in: the project's `public/`.
     pub public: PathBuf,
     compiled: Arc<Mutex<HashMap<PathBuf, String>>>,
+    /// For each compiled file: where its code came from, as (line, column
+    /// compiled, line, column written), 0-based, in order.
+    maps: Arc<Mutex<HashMap<PathBuf, Arc<Vec<[u32; 4]>>>>>,
     commonjs: Arc<Mutex<HashMap<PathBuf, bool>>>,
     styles: Arc<Mutex<HashMap<(Vec<PathBuf>, u32, u32), crate::dom::sheet::Styles>>>,
 }
@@ -183,7 +186,7 @@ impl Script {
         let entry = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
         let dir = entry.parent().unwrap_or(Path::new("/")).to_path_buf();
         let project = dir.ancestors().find(|d| d.join("package.json").is_file()).unwrap_or(&dir).to_path_buf();
-        let script = Script { entry: entry.clone(), public: project.join("public"), project, compiled: Arc::default(), commonjs: Arc::default(), styles: Arc::default() };
+        let script = Script { entry: entry.clone(), public: project.join("public"), project, compiled: Arc::default(), maps: Arc::default(), commonjs: Arc::default(), styles: Arc::default() };
         // Compile the entry now, so its errors show before anything starts.
         script.source(&entry)?;
         Ok(script)
@@ -236,16 +239,88 @@ impl Script {
                 // Packages ship plain JavaScript already.
                 source
             } else {
-                compile(path, &source)?
+                let (js, map) = compile(path, &source)?;
+                self.maps.lock().unwrap().insert(path.to_path_buf(), Arc::new(map));
+                js
             }
         };
         self.compiled.lock().unwrap().insert(path.to_path_buf(), js.clone());
         Ok(js)
     }
+
+    /// Where a place in a compiled file (1-based line and column, as
+    /// QuickJS gives them) was in the file as written.
+    fn original(&self, path: &Path, line: u32, col: u32) -> Option<(u32, u32)> {
+        let map = self.maps.lock().unwrap().get(path)?.clone();
+        let (l, c) = (line.checked_sub(1)?, col.saturating_sub(1));
+        let i = map.partition_point(|t| (t[0], t[1]) <= (l, c));
+        let t = map.get(i.checked_sub(1)?)?;
+        (t[0] == l).then_some((t[2] + 1, t[3] + 1))
+    }
+
+    /// An error as the person who wrote the code wants it: places in their
+    /// files as written (not compiled), the runtime's own frames left out,
+    /// paths from the project, and the first line of theirs shown.
+    pub fn explain(&self, message: &str) -> String {
+        let files: Vec<PathBuf> = self.maps.lock().unwrap().keys().cloned().collect();
+        let mut first: Option<(PathBuf, u32, u32)> = None;
+        let mut out = String::new();
+        for line in message.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("at ") && (trimmed.contains("(ngm:") || trimmed.contains(" ngm:") || trimmed.contains("<anonymous>")) {
+                continue;
+            }
+            let mut line = line.to_string();
+            for f in &files {
+                let name = f.to_string_lossy();
+                let mut from = 0;
+                while let Some(at) = line[from..].find(&*name).map(|i| i + from) {
+                    let rest = &line[at + name.len()..];
+                    let nums: Vec<&str> = rest.strip_prefix(':').map(|r| r.splitn(3, |c: char| !c.is_ascii_digit()).take(2).collect()).unwrap_or_default();
+                    let parsed = match nums.as_slice() {
+                        [l, c] if rest[1 + l.len()..].starts_with(':') => l.parse::<u32>().ok().zip(c.parse::<u32>().ok()).map(|p| (p, 2 + l.len() + c.len())),
+                        _ => None,
+                    };
+                    let shown = f.strip_prefix(&self.project).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| name.to_string());
+                    let (replacement, used) = match parsed.and_then(|((l, c), used)| self.original(f, l, c).map(|o| (o, used))) {
+                        Some(((l, c), used)) => {
+                            if first.is_none() && !in_node_modules(f) {
+                                first = Some((f.clone(), l, c));
+                            }
+                            (format!("{shown}:{l}:{c}"), used)
+                        }
+                        None => (shown, 0),
+                    };
+                    line.replace_range(at..at + name.len() + used, &replacement);
+                    from = at + replacement.len();
+                }
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+        let mut out = out.trim_end().to_string();
+        if let Some((path, l, c)) = first {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                let lines: Vec<&str> = text.lines().collect();
+                let width = (l + 1).to_string().len();
+                out.push_str("\n");
+                for n in l.saturating_sub(2).max(1)..=(l + 1).min(lines.len() as u32) {
+                    let mark = if n == l { ">" } else { " " };
+                    out.push_str(&format!("\n {mark} {n:>width$} | {}", lines[n as usize - 1]));
+                    if n == l {
+                        let pad: String = lines[n as usize - 1].chars().take(c as usize - 1).map(|ch| if ch == '\t' { '\t' } else { ' ' }).collect();
+                        out.push_str(&format!("\n   {:>width$} | {pad}^", ""));
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
-/// TypeScript and JSX to plain JavaScript; nothing else is lowered.
-fn compile(path: &Path, source: &str) -> Result<String, String> {
+/// TypeScript and JSX to plain JavaScript (nothing else is lowered), and
+/// where each piece came from.
+fn compile(path: &Path, source: &str) -> Result<(String, Vec<[u32; 4]>), String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     if !matches!(ext, "ts" | "mts" | "tsx" | "jsx" | "js" | "mjs") {
         return Err(format!("{}: can't import a .{ext} file (yet)", path.display()));
@@ -262,7 +337,11 @@ fn compile(path: &Path, source: &str) -> Result<String, String> {
     if let Some(e) = transformed.diagnostics.errors().next() {
         return Err(format!("{}: {}", path.display(), e.clone().with_source_code(source.to_string())));
     }
-    Ok(Codegen::new().build(&program).code)
+    let options = CodegenOptions { source_map_path: Some(path.to_path_buf()), ..CodegenOptions::default() };
+    let out = Codegen::new().with_options(options).build(&program);
+    let mut map: Vec<[u32; 4]> = out.map.map(|m| m.get_tokens().map(|t| [t.get_dst_line(), t.get_dst_col(), t.get_src_line(), t.get_src_col()]).collect()).unwrap_or_default();
+    map.sort_unstable();
+    Ok((out.code, map))
 }
 
 struct Modules {
@@ -340,7 +419,7 @@ fn commonjs_source(script: &Script, path: &str) -> Result<String, String> {
         if !script.is_commonjs(p) {
             return Err(format!("{path} is an ES module, which require() can't load; import it instead"));
         }
-        if in_node_modules(p) { text } else { compile(p, &text)? }
+        if in_node_modules(p) { text } else { compile(p, &text)?.0 }
     };
     Ok(format!("(function (exports, require, module, __filename, __dirname) {{\n{body}\n}})"))
 }
@@ -397,6 +476,8 @@ pub struct Instance {
     pub stylesheets: Vec<PathBuf>,
     /// Fonts the code handed over as bytes, by number.
     font_bytes: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
+    /// For errors: where the compiled code came from.
+    script: Script,
 }
 
 fn js_error(ctx: &rquickjs::Ctx, e: rquickjs::Error) -> String {
@@ -406,6 +487,10 @@ fn js_error(ctx: &rquickjs::Ctx, e: rquickjs::Error) -> String {
 
 impl Instance {
     pub fn new(script: &Script) -> Result<Instance, String> {
+        Instance::start(script).map_err(|e| script.explain(&e))
+    }
+
+    fn start(script: &Script) -> Result<Instance, String> {
         let runtime = Runtime::new().map_err(|e| e.to_string())?;
         runtime.set_max_stack_size(4 << 20);
         runtime.set_loader(Modules { script: script.clone() }, Modules { script: script.clone() });
@@ -490,18 +575,21 @@ impl Instance {
             let files: Vec<String> = ctx.eval("__ngm_css_files").map_err(|e| js_error(&ctx, e))?;
             Ok(files.into_iter().map(PathBuf::from).collect())
         })?;
-        Ok(Instance { _runtime: runtime, context, stylesheets, font_bytes })
+        Ok(Instance { _runtime: runtime, context, stylesheets, font_bytes, script: script.clone() })
     }
 
     /// Picks the composition (by id, or the first), gives it `props` (a
     /// JSON object) over its defaults, and returns it. Call it before
     /// `frame`.
     pub fn meta(&self, id: Option<&str>, props: Option<&str>) -> Result<Meta, String> {
-        let json: String = self.context.with(|ctx| {
-            let f: Function = ctx.globals().get("__ngm_meta").map_err(|e| js_error(&ctx, e))?;
-            let first: String = f.call((id, props)).map_err(|e| js_error(&ctx, e))?;
-            settle(&ctx, first, "__ngm_meta_result", "calculateMetadata()")
-        })?;
+        let json: String = self
+            .context
+            .with(|ctx| {
+                let f: Function = ctx.globals().get("__ngm_meta").map_err(|e| js_error(&ctx, e))?;
+                let first: String = f.call((id, props)).map_err(|e| js_error(&ctx, e))?;
+                settle(&ctx, first, "__ngm_meta_result", "calculateMetadata()")
+            })
+            .map_err(|e| self.script.explain(&e))?;
         let mut meta: Meta = serde_json::from_str(&json).map_err(|e| format!("composition: {e}"))?;
         meta.props = props.map(str::to_string);
         Ok(meta)
@@ -516,7 +604,7 @@ impl Instance {
                 drain(&ctx)?;
                 settle(&ctx, first, "__ngm_frame_settle", "the component")
             })
-            .map_err(|e| format!("frame {index}: {e}"))?;
+            .map_err(|e| format!("frame {index}: {}", self.script.explain(&e)))?;
         serde_json::from_str(&json).map_err(|e| format!("frame {index}: {e}"))
     }
 }
@@ -658,6 +746,52 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ngm-test-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn errors_point_at_the_code_as_written() {
+        let dir = temp("errors");
+        let path = write(
+            &dir,
+            "E.tsx",
+            "import { composition } from \"ngm\";\n\ntype P = { a?: { b: number } };\nconst C = ({ a }: P) => {\n  return <div>{a.b}</div>;\n};\nexport default composition({ component: C, width: 8, height: 8, fps: 30, durationInFrames: 1 });\n",
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(None, None).unwrap();
+        let Err(e) = instance.frame(0) else { panic!("no error") };
+        assert!(e.contains("E.tsx:5:16"), "{e}");
+        assert!(e.contains("> 5 |   return <div>{a.b}</div>;"), "{e}");
+        assert!(!e.contains("ngm:runtime"), "{e}");
+    }
+
+    #[test]
+    fn data_waits_for_promises_and_timers() {
+        let dir = temp("data");
+        std::fs::create_dir_all(dir.join("public")).unwrap();
+        std::fs::write(dir.join("package.json"), "{}").unwrap();
+        std::fs::write(dir.join("public/n.json"), "{\"frames\": 12, \"word\": \"late\"}").unwrap();
+        let path = write(
+            &dir,
+            "D.tsx",
+            r##"import { Composition, registerRoot, delayRender, continueRender, staticFile } from "remotion";
+            import { useState, useEffect } from "react";
+            const C = ({ word }: { word: string }) => {
+              const [h] = useState(() => delayRender("timer"));
+              const [w, setW] = useState("");
+              useEffect(() => { setTimeout(() => { setW(word); continueRender(h); }, 5000); }, []);
+              return <div>{w}</div>;
+            };
+            registerRoot(() => <Composition id="D" component={C} width={8} height={8} fps={30} defaultProps={{ word: "" }}
+              calculateMetadata={async () => { const d = await (await fetch(staticFile("n.json"))).json(); return { durationInFrames: d.frames, props: { word: d.word } }; }} />);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(instance.meta(None, None).unwrap().frames, 12);
+        let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
+        assert!(format!("{dom:?}").contains("late"), "{dom:?}");
+        assert!(started.elapsed().as_secs() < 2, "a timer waited in real time");
     }
 
     #[test]

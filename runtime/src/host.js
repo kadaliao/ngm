@@ -114,7 +114,8 @@ const uncaught = (error, info) => {
   if (failure) return;
   failure = error instanceof Error ? error : new Error(String(error));
   const stack = info?.componentStack?.trim();
-  if (stack) failure.message += `\n  in the component tree:\n    ${stack.split("\n").slice(0, 8).map((l) => l.trim()).join("\n    ")}`;
+  // After the error's own stack, so the place it was thrown comes first.
+  if (stack) failure.stack = `${failure.stack ?? ""}\n  in the component tree:\n    ${stack.split("\n").slice(0, 8).map((l) => l.trim()).join("\n    ")}`;
 };
 // An error boundary caught it: the page shows the fallback; say so.
 const caught = (error) => console.warn(`an error boundary caught: ${error?.message ?? error}`);
