@@ -283,7 +283,7 @@ fn expand(name: &str, value: &str, out: &mut HashMap<String, String>) {
         }
         "background" => background(value, out),
         // Lines, style, color and thickness; what isn't given is reset.
-        "textDecoration" | "webkitTextDecoration" => {
+        "textDecoration" => {
             if WIDE.contains(&value) {
                 for k in ["textDecorationLine", "textDecorationStyle", "textDecorationColor", "textDecorationThickness"] {
                     set(k, value);
@@ -539,7 +539,7 @@ const WEBKIT_ALIASES: &[&str] = &[
     "webkitTextEmphasis", "webkitTextEmphasisColor", "webkitTextEmphasisPosition", "webkitTextEmphasisStyle",
     "webkitTextSizeAdjust", "webkitTransform", "webkitTransformOrigin", "webkitTransformStyle", "webkitTransition",
     "webkitTransitionDelay", "webkitTransitionDuration", "webkitTransitionProperty", "webkitTransitionTimingFunction",
-    "webkitUserSelect", "webkitHyphens", "webkitBorderImage",
+    "webkitUserSelect", "webkitBorderImage",
 ];
 
 /// The `font` shorthand: style, variant, weight and stretch in any order,
@@ -588,7 +588,7 @@ fn font(value: &str, out: &mut HashMap<String, String>) {
 /// The `font` shorthand's parts: what comes before the size (as
 /// longhands), the size, the line height and the family.
 #[allow(clippy::type_complexity)]
-fn font_parts(value: &str) -> Option<(Vec<(&'static str, &str)>, &str, Option<&str>, String)> {
+pub(super) fn font_parts(value: &str) -> Option<(Vec<(&'static str, &str)>, &str, Option<&str>, String)> {
     let words = css::split(value, ' ');
     let is_size = |w: &str| {
         let size = w.split('/').next().unwrap_or(w);
@@ -747,8 +747,23 @@ fn background(value: &str, out: &mut HashMap<String, String>) {
 fn defaults(tag: &str) -> &'static [(&'static str, &'static str)] {
     match tag {
         "div" | "section" | "article" | "header" | "footer" | "main" | "nav" | "aside" | "figure" | "figcaption" | "form"
-        | "address" | "details" | "summary" | "fieldset" | "dl" | "dt" | "html" | "body" | "center" | "table" | "tbody"
-        | "thead" | "tfoot" | "tr" | "td" | "th" | "caption" | "li" => &[("display", "block")],
+        | "address" | "details" | "summary" | "fieldset" | "dl" | "dt" | "html" | "body" | "center" | "legend" | "search"
+        | "hgroup" | "dialog" => &[("display", "block")],
+        "li" => &[("display", "list-item")],
+        // Laid out as Chromium does, which ngm doesn't: the check names them.
+        "table" => &[("display", "table")],
+        "caption" => &[("display", "table-caption")],
+        "thead" => &[("display", "table-header-group")],
+        "tbody" => &[("display", "table-row-group")],
+        "tfoot" => &[("display", "table-footer-group")],
+        "tr" => &[("display", "table-row")],
+        "td" | "th" => &[("display", "table-cell")],
+        "col" => &[("display", "table-column")],
+        "colgroup" => &[("display", "table-column-group")],
+        "ruby" => &[("display", "ruby")],
+        "rt" => &[("display", "ruby-text")],
+        "rp" | "area" | "datalist" | "param" | "track" | "source" => &[("display", "none")],
+        "ol" => &[("display", "block"), ("marginTop", "1em"), ("marginBottom", "1em"), ("paddingLeft", "40px"), ("listStyleType", "decimal")],
         "p" => &[("display", "block"), ("marginTop", "1em"), ("marginBottom", "1em")],
         "h1" => &[("display", "block"), ("fontSize", "2em"), ("fontWeight", "bold"), ("marginTop", "0.67em"), ("marginBottom", "0.67em")],
         "h2" => &[("display", "block"), ("fontSize", "1.5em"), ("fontWeight", "bold"), ("marginTop", "0.83em"), ("marginBottom", "0.83em")],
@@ -756,11 +771,14 @@ fn defaults(tag: &str) -> &'static [(&'static str, &'static str)] {
         "h4" => &[("display", "block"), ("fontWeight", "bold"), ("marginTop", "1.33em"), ("marginBottom", "1.33em")],
         "h5" => &[("display", "block"), ("fontSize", "0.83em"), ("fontWeight", "bold"), ("marginTop", "1.67em"), ("marginBottom", "1.67em")],
         "h6" => &[("display", "block"), ("fontSize", "0.67em"), ("fontWeight", "bold"), ("marginTop", "2.33em"), ("marginBottom", "2.33em")],
-        "ul" | "ol" | "menu" => &[("display", "block"), ("marginTop", "1em"), ("marginBottom", "1em"), ("paddingLeft", "40px")],
+        "ul" | "menu" => &[("display", "block"), ("marginTop", "1em"), ("marginBottom", "1em"), ("paddingLeft", "40px")],
         "dd" => &[("display", "block"), ("marginLeft", "40px")],
         "blockquote" => &[("display", "block"), ("marginTop", "1em"), ("marginBottom", "1em"), ("marginLeft", "40px"), ("marginRight", "40px")],
         "pre" => &[("display", "block"), ("fontFamily", "monospace"), ("whiteSpace", "pre"), ("marginTop", "1em"), ("marginBottom", "1em")],
-        "hr" => &[("display", "block"), ("marginTop", "0.5em"), ("marginBottom", "0.5em"), ("borderWidth", "1px"), ("borderStyle", "inset"), ("borderColor", "gray")],
+        "hr" => &[
+            ("display", "block"), ("marginTop", "0.5em"), ("marginBottom", "0.5em"), ("marginLeft", "auto"), ("marginRight", "auto"),
+            ("borderWidth", "1px"), ("borderStyle", "inset"), ("color", "gray"), ("overflowX", "hidden"), ("overflowY", "hidden"),
+        ],
         "b" | "strong" => &[("display", "inline"), ("fontWeight", "bold")],
         "i" | "em" | "cite" | "var" | "dfn" => &[("display", "inline"), ("fontStyle", "italic")],
         "u" | "ins" => &[("display", "inline"), ("textDecorationLine", "underline")],
@@ -774,7 +792,15 @@ fn defaults(tag: &str) -> &'static [(&'static str, &'static str)] {
         "style" | "script" | "head" | "title" | "meta" | "link" | "template" | "noscript" | "base" | "audio" => &[("display", "none")],
         // Pictures stand in lines of text as boxes (`Computed::atomic`).
         "img" | "svg" | "canvas" | "video" | "iframe" => &[("display", "inline-block")],
-        "button" => &[("display", "inline-block")],
+        // Chromium's own button: it takes nothing of the text around it.
+        "button" => &[
+            ("display", "inline-block"), ("fontSize", "13.3333px"), ("fontFamily", "Arial"), ("fontWeight", "normal"),
+            ("fontStyle", "normal"), ("lineHeight", "normal"), ("letterSpacing", "normal"), ("wordSpacing", "normal"),
+            ("textTransform", "none"), ("textIndent", "0"), ("textShadow", "none"), ("textAlign", "center"),
+            ("color", "black"), ("backgroundColor", "#efefef"), ("paddingTop", "1px"), ("paddingBottom", "1px"),
+            ("paddingLeft", "6px"), ("paddingRight", "6px"), ("borderWidth", "2px"), ("borderStyle", "outset"),
+            ("borderColor", "black"), ("boxSizing", "border-box"), ("appearance", "auto"),
+        ],
         _ => &[("display", "inline")],
     }
 }
@@ -870,6 +896,9 @@ pub struct Computed {
     pub text_transform: Rc<str>,
     pub white_space: WhiteSpace,
     pub text_shadows: Rc<Vec<Shadow>>,
+    /// list-style-type and list-style-image, inherited: what a list
+    /// item's marker would be.
+    pub list_style: Rc<(String, String)>,
     /// Not inherited in CSS, but drawn across the inline content inside.
     pub underline: bool,
     pub strike: bool,
@@ -946,6 +975,7 @@ impl Computed {
             text_transform: "none".into(),
             white_space: WhiteSpace::Normal,
             text_shadows: Rc::new(Vec::new()),
+            list_style: Rc::new(("disc".into(), "none".into())),
             underline: false,
             strike: false,
             text_fill: None,
@@ -999,8 +1029,18 @@ impl Computed {
             expand(k, v, &mut decls);
         }
         for (k, v) in own.iter().filter(|(k, _)| !k.starts_with("--")) {
-            if let Some(v) = substitute(v, &lookup, 0) {
-                expand(k, &v, &mut decls);
+            if let Some(mut sub) = substitute(v, &lookup, 0) {
+                // Parentheses left open are closed where the value ends.
+                let open = sub.matches('(').count().saturating_sub(sub.matches(')').count());
+                sub.push_str(&")".repeat(open));
+                // A value Chromium drops is void: the cascade falls back
+                // past it. One that is wrong only once var() is filled in
+                // is `unset`, as CSS has it.
+                match super::support::valid(k, &sub) {
+                    Some(false) if v.contains("var(") => expand(k, "unset", &mut decls),
+                    Some(false) => {}
+                    _ => expand(k, &sub, &mut decls),
+                }
             }
         }
 
@@ -1119,6 +1159,10 @@ impl Computed {
             text_shadows: match get("textShadow") {
                 Some(v) => Rc::new(css::shadows(v)),
                 None => parent.text_shadows.clone(),
+            },
+            list_style: match (get("listStyleType"), get("listStyleImage")) {
+                (None, None) => parent.list_style.clone(),
+                (t, i) => Rc::new((t.unwrap_or(&parent.list_style.0).to_string(), i.unwrap_or(&parent.list_style.1).to_string())),
             },
             underline: parent.underline || lines.is_some_and(|l| l.contains("underline")),
             strike: parent.strike || lines.is_some_and(|l| l.contains("line-through")),

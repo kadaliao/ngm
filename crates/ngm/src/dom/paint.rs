@@ -1741,7 +1741,8 @@ impl Lowering<'_, '_> {
         if widths.iter().all(|w| *w <= 0.0) {
             return;
         }
-        let colors: Vec<Option<Rgba>> = SIDES.iter().map(|side| s.color_of(&format!("border{side}Color"))).collect();
+        // A border's color is the text's unless given.
+        let colors: Vec<Option<Rgba>> = SIDES.iter().map(|side| s.color_of(&format!("border{side}Color")).or(Some(s.color))).collect();
         let styles: Vec<&str> = SIDES.iter().map(|side| s.get(&format!("border{side}Style")).unwrap_or("none")).collect();
         let first = colors.iter().zip(&widths).find(|(_, w)| **w > 0.0).and_then(|(c, _)| *c);
         let same = colors.iter().zip(&widths).all(|(c, w)| *w <= 0.0 || *c == first);

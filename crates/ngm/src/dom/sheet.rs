@@ -51,6 +51,9 @@ pub struct Sheet {
     pub properties: Vec<(String, Registered)>,
     /// The declarations of each @font-face.
     pub font_faces: Vec<Vec<Decl>>,
+    /// The names @keyframes rules give: an animation of any other name
+    /// does nothing.
+    pub keyframes: Vec<String>,
 }
 
 /// Where `@import`ed sheets come from: their text, by the name written.
@@ -78,7 +81,7 @@ impl Sheet {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.rules.is_empty() && self.properties.is_empty()
+        self.rules.is_empty() && self.properties.is_empty() && self.keyframes.is_empty()
     }
 }
 
@@ -375,6 +378,7 @@ impl Reader<'_, '_> {
                 self.sheet.font_faces.push(decls);
             }
             ("import", None) => self.import(rest, layer),
+            ("keyframes" | "-webkit-keyframes", Some(_)) => self.sheet.keyframes.push(rest.trim_matches(|c| c == '"' || c == '\'').to_string()),
             // Bodies that apply to no element of a frame: animations run
             // on the frame number, not a clock; containers aren't queried.
             _ => {}
@@ -801,6 +805,11 @@ impl Styles {
 
     pub fn is_empty(&self) -> bool {
         self.sheets.iter().all(|s| s.is_empty())
+    }
+
+    /// Whether a @keyframes rule gives this name.
+    pub fn has_keyframes(&self, name: &str) -> bool {
+        self.sheets.iter().any(|s| s.keyframes.iter().any(|k| k == name))
     }
 
     /// These sheets and then `more`.

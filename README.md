@@ -244,8 +244,16 @@ flex or grid), on <div class="card">`), rather than leaving it out of the
 picture. Every property Remotion's Chromium knows is accounted for: drawn,
 without effect in a video (`cursor`, `transition`, `user-select`…), or not
 done yet, in which case a value that looks the same as leaving it out
-(`float: none`) is let through. CSS animations (`animation-name`) are an
-error too: they run on a clock, not the frame.
+(`float: none`) is let through. CSS animations (an `animation` with
+`@keyframes` of its name) are an error too: they run on a clock, not the
+frame. So are elements Chromium draws with the system's look: form
+controls, and a `<button>` with no background or border of its own.
+
+CSS that Chromium itself throws away, such as a misspelled value
+(`display: flexx`) or a function it doesn't know, is thrown away the
+same way and never an error: a project that renders in Remotion renders
+in ngm. Which values Chromium takes is checked against Chromium itself
+(`crates/ngm/src/dom/css-data.mjs`).
 
 Not yet: perspective (`perspective` and `perspective()` with 3D turns), floats, writing modes, multi-column layout, and
 `:hover`-style states (a video has none).

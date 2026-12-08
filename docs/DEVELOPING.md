@@ -19,6 +19,24 @@ people changing it.
   failed, file missing), a `delayRender()` never continued, a component
   that throws: each stops the render with an error saying what and where.
   A wrong video is worse than no video.
+- **Where the line is: would Remotion's Chromium draw this frame
+  differently?** Only then does ngm stop. So:
+  1. CSS that Chromium drops (a misspelled value, a property it doesn't
+     know, a selector it can't read) ngm drops the same way: the
+     declaration is void and the cascade falls back past it. Never an
+     error: a project that renders in Remotion must render in ngm.
+     ngm tells a mistake from something it hasn't done by rules checked
+     against Chromium (`CSS.supports`, `dom/css-data.mjs`); what it
+     can't tell apart counts as not done.
+  2. CSS that changes nothing in a frame (`cursor`, `user-select`,
+     `transition`, which only acts when a style changes between frames,
+     and Remotion documents that as broken) is let through.
+  3. CSS that changes the frame and that ngm can't draw stops the
+     render, naming the property, the value and the element. So do
+     elements Chromium draws with the system's look (an unstyled
+     `<button>`, form controls) and CSS animations, which move on a
+     clock from page load: in Remotion the element moves, if not with
+     the frame; in ngm it wouldn't move at all.
 - macOS on Apple silicon only, for now.
 
 ## Layout
@@ -49,7 +67,10 @@ crates/ngm/src/
     style.rs         computed style; UA defaults; font-family mapping;
                      shorthands and other names to the longhands read
     support.rs       every CSS property Chromium knows: read, inert, or
-                     not done (an error unless set to a harmless value)
+                     not done (an error unless set to a harmless value);
+                     which values Chromium drops, for those
+    css-data.mjs     writes css.data: Chromium's CSS.supports() for a pool
+                     of values, which support.rs's test checks against
     css.rs           values: lengths, colors, gradients, calc()
     paint.rs         Taffy layout -> display list; inline boxes
     svg.rs           inline <svg>
@@ -242,6 +263,17 @@ are noise: look at `uptime` first.
   names it too (`font: menu`). When a property gets done, take it off
   the list. The bench projects double as the test that nothing is
   flagged that shouldn't be: render them all after changing the lists.
+- **A typo isn't a thing not done.** Before the check, `support::valid`
+  drops what Chromium would (`display: flexx`, `transform: wobble(2)`),
+  for every property the check could stop on; `css.data` holds
+  Chromium's verdict on about 520 values for each, and a test holds
+  `valid` to all of them. Grammar alone isn't enough, Chromium has its
+  own: `rotate: 0` is dropped but `rotate(0)` taken, `calc(10px)` is no
+  `overflow-clip-margin`, a value with a `(` left open is closed and
+  taken. Adding a property to the check means adding it (and values
+  that probe it) to `css-data.mjs` and running it. A value made wrong
+  by `var()` becomes `unset`, as CSS has it. Boolean attributes
+  (`hidden={true}`) arrive as JSON `true`; `attr()` reads them as "".
 
 - **A transform list is multiplied out in 3D, then flattened** (`css::matrix4`,
   `css::project`). Flattening each function on its own is wrong:

@@ -1066,8 +1066,11 @@ pub fn transforms(s: &str) -> Option<Vec<Transform>> {
         return Some(Vec::new());
     }
     let mut out = Vec::new();
-    for f in split(s, ' ') {
+    // `rotate(1deg)scale(2)` is two functions too.
+    let spaced = s.replace(')', ") ");
+    for f in split(&spaced, ' ') {
         let (name, args) = function(f)?;
+        let name = name.to_ascii_lowercase();
         let a: Vec<&str> = split(args, ',').into_iter().flat_map(|p| split(p, ' ')).collect();
         let n = |i: usize| a.get(i).and_then(|v| v.parse::<f64>().ok());
         // Scales take percentages too.
@@ -1076,15 +1079,15 @@ pub fn transforms(s: &str) -> Option<Vec<Transform>> {
         let ang = |i: usize| a.get(i).and_then(|v| angle(v));
         let zero = || Length::Px(0.0);
         let count = |want: usize| (a.len() == want).then_some(());
-        out.push(match name {
+        out.push(match name.as_str() {
             "translate" => Transform::Translate(l(0)?, if a.len() > 1 { l(1)? } else { zero() }, zero()),
             "translate3d" => {
                 count(3)?;
                 Transform::Translate(l(0)?, l(1)?, l(2)?)
             }
-            "translateX" => Transform::Translate(l(0)?, zero(), zero()),
-            "translateY" => Transform::Translate(zero(), l(0)?, zero()),
-            "translateZ" => Transform::Translate(zero(), zero(), l(0)?),
+            "translatex" => Transform::Translate(l(0)?, zero(), zero()),
+            "translatey" => Transform::Translate(zero(), l(0)?, zero()),
+            "translatez" => Transform::Translate(zero(), zero(), l(0)?),
             "scale" => {
                 let x = k(0)?;
                 Transform::Scale(x, if a.len() > 1 { k(1)? } else { x }, 1.0)
@@ -1093,19 +1096,19 @@ pub fn transforms(s: &str) -> Option<Vec<Transform>> {
                 count(3)?;
                 Transform::Scale(k(0)?, k(1)?, k(2)?)
             }
-            "scaleX" => Transform::Scale(k(0)?, 1.0, 1.0),
-            "scaleY" => Transform::Scale(1.0, k(0)?, 1.0),
-            "scaleZ" => Transform::Scale(1.0, 1.0, k(0)?),
-            "rotate" | "rotateZ" => Transform::Rotate(0.0, 0.0, 1.0, ang(0)?),
-            "rotateX" => Transform::Rotate(1.0, 0.0, 0.0, ang(0)?),
-            "rotateY" => Transform::Rotate(0.0, 1.0, 0.0, ang(0)?),
+            "scalex" => Transform::Scale(k(0)?, 1.0, 1.0),
+            "scaley" => Transform::Scale(1.0, k(0)?, 1.0),
+            "scalez" => Transform::Scale(1.0, 1.0, k(0)?),
+            "rotate" | "rotatez" => Transform::Rotate(0.0, 0.0, 1.0, ang(0)?),
+            "rotatex" => Transform::Rotate(1.0, 0.0, 0.0, ang(0)?),
+            "rotatey" => Transform::Rotate(0.0, 1.0, 0.0, ang(0)?),
             "rotate3d" => {
                 count(4)?;
                 Transform::Rotate(n(0)?, n(1)?, n(2)?, ang(3)?)
             }
             "skew" => Transform::Skew(ang(0)?, if a.len() > 1 { ang(1)? } else { 0.0 }),
-            "skewX" => Transform::Skew(ang(0)?, 0.0),
-            "skewY" => Transform::Skew(0.0, ang(0)?),
+            "skewx" => Transform::Skew(ang(0)?, 0.0),
+            "skewy" => Transform::Skew(0.0, ang(0)?),
             "matrix" => {
                 count(6)?;
                 Transform::Matrix([n(0)?, n(1)?, n(2)?, n(3)?, n(4)?, n(5)?])

@@ -52,6 +52,53 @@ pub struct Element {
     pub c: Vec<DomNode>,
 }
 
+/// What ngm can't draw of an element as Chromium does, by what it is:
+/// other pages, form controls, list markers, a native button.
+fn unsupported_element(el: &Element, style: &Computed, own: &[(String, String)]) -> Result<(), String> {
+    let why = match el.t.as_str() {
+        "iframe" | "embed" | "object" | "frame" | "frameset" | "portal" | "fencedframe" => "ngm can't show another page or plugin yet",
+        "input" | "textarea" | "select" | "progress" | "meter" => "ngm can't draw form controls yet; draw it with elements of your own",
+        "details" => "ngm can't draw <details> yet (closed, it hides all but its <summary>)",
+        "dialog" => "ngm can't draw an open <dialog> yet",
+        "q" => "ngm can't draw <q>'s quotation marks yet; write them in the text",
+        "center" => "ngm can't do <center> yet; use text-align: center",
+        "marquee" => "ngm can't draw <marquee>",
+        "math" => "ngm can't lay out MathML yet",
+        "font" if ["face", "color", "size"].iter().any(|a| el.attr(a).is_some()) => "ngm can't read <font>'s attributes; use CSS",
+        "audio" | "video" if el.attr("controls").is_some() => "ngm can't draw a player's controls",
+        // Unstyled, a button is drawn by the system (rounded, shaded);
+        // a background or border of its own makes it a plain box.
+        "button" => {
+            let styled = own.iter().any(|(k, _)| k.starts_with("background") || (k.starts_with("border") && !k.contains("Radius")));
+            if styled || style.get("appearance") == Some("none") {
+                return Ok(());
+            }
+            "ngm can't draw a <button> as the system does; give it a background or a border, or `appearance: none`"
+        }
+        _ => {
+            // A list item's marker.
+            let (ty, image) = &*style.list_style;
+            if style.get("display") == Some("list-item") && (ty != "none" || image != "none") {
+                return Err(format!("ngm can't draw list markers yet (`list-style-type: {ty}`); set `list-style: none` and draw them yourself"));
+            }
+            return Ok(());
+        }
+    };
+    Err(why.to_string())
+}
+
+/// Whether a box's width and height don't come from what it holds:
+/// given as lengths or percentages, or (the width) a block stretched
+/// across the block it is in.
+fn fixed_size(style: &Computed, parent: &Computed) -> (bool, bool) {
+    let given = |k: &str| style.get(k).is_some_and(|v| css::length(v).is_some_and(|l| !matches!(l, css::Length::Auto)));
+    let stretched = style.display == Show::Block
+        && !style.atomic
+        && !matches!(style.get("position"), Some("absolute" | "fixed"))
+        && matches!(parent.display, Show::Block);
+    (given("width") || stretched, given("height"))
+}
+
 /// An element as an error names it: `<div id="x" class="a b">`.
 fn describe(el: &Element) -> String {
     let mut s = format!("<{}", el.t);
@@ -90,6 +137,8 @@ impl Element {
         match self.a.get(name)? {
             Value::String(s) => Some(s.clone()),
             Value::Number(n) => Some(n.to_string()),
+            // `hidden={true}`: there, as an empty attribute.
+            Value::Bool(true) => Some(String::new()),
             _ => None,
         }
     }
@@ -269,6 +318,17 @@ impl<'d> Builder<'d, '_> {
     /// `el`'s computed style; an error for what ngm can't draw of it.
     fn style(&self, el: &Element, parent: &Computed) -> Result<Computed, String> {
         let mut own = Vec::new();
+        // What the browser's sheet does by attribute, as the lowest-ranked
+        // declarations.
+        let hidden = el.attr("hidden").is_some_and(|v| v != "until-found")
+            || (el.t == "dialog" && el.attr("open").is_none())
+            || (el.t == "input" && el.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("hidden")));
+        if hidden {
+            own.push(("display".to_string(), "none".to_string()));
+        }
+        if el.t == "abbr" && el.attr("title").is_some() {
+            own.push(("textDecoration".to_string(), "underline dotted".to_string()));
+        }
         // Width and height attributes are styles of the lowest rank.
         if matches!(el.t.as_str(), "svg" | "img" | "video" | "canvas") {
             for key in ["width", "height"] {
@@ -283,13 +343,17 @@ impl<'d> Builder<'d, '_> {
             Some(node) if !self.styles.is_empty() => own.extend(self.styles.cascade(&self.tree, node, inline)),
             _ => own.extend(inline),
         }
-        let style = Computed::of(parent, &el.t, &own, self.viewport);
+        // A link is one with somewhere to go.
+        let tag = if el.t == "a" && el.attr("href").is_none() { "span" } else { el.t.as_str() };
+        let style = Computed::of(parent, tag, &own, self.viewport);
         // What isn't shown can't be drawn wrong.
         if style.display != Show::None {
+            unsupported_element(el, &style, &own).map_err(|e| format!("{e}, on {}", describe(el)))?;
             let mut decls: Vec<_> = style.decls.iter().collect();
             decls.sort();
+            let cx = support::Context { keyframes: &|n| self.styles.has_keyframes(n), page: false, fixed: fixed_size(&style, parent) };
             for (k, v) in decls {
-                support::check(k, v).map_err(|e| format!("{e}, on {}", describe(el)))?;
+                support::check(k, v, &cx).map_err(|e| format!("{e}, on {}", describe(el)))?;
             }
             paint::check_transform(&style, parent, self.viewport).map_err(|e| format!("{e}, on {}", describe(el)))?;
         }
@@ -799,8 +863,9 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
     let page = |b: &Builder, node: usize, tag: &str, parent: &Computed| -> Result<Computed, String> {
         let own = b.styles.cascade(&b.tree, node, Vec::new());
         let style = Computed::of(parent, tag, &own, (width, height));
+        let cx = support::Context { keyframes: &|n| b.styles.has_keyframes(n), page: true, fixed: fixed_size(&style, parent) };
         for (k, v) in &style.decls {
-            support::check(k, v).map_err(|e| format!("{e}, on <{tag}>"))?;
+            support::check(k, v, &cx).map_err(|e| format!("{e}, on <{tag}>"))?;
         }
         Ok(style)
     };
@@ -1077,7 +1142,31 @@ mod tests {
         let under = |t: &str| lower(&format!(r##"[{{"t":"div","s":{{"perspective":"800px"}},"c":[{{"t":"div","s":{{"transform":"{t}"}}}}]}}]"##));
         assert!(under("rotate(30deg) scale(2)").is_ok());
         assert!(under("rotateY(30deg)").unwrap_err().contains("under the parent's `perspective: 800px`"));
-        assert!(lower(r##"[{"t":"div","s":{"transform":"wobble(2)"}}]"##).unwrap_err().starts_with("ngm can't read `transform: wobble(2)`"));
+        // What Chromium drops (misspelled, a function it doesn't know)
+        // is dropped, never an error.
+        for (k, v) in [("transform", "wobble(2)"), ("display", "flexx"), ("float", "lefft"), ("textDecorationColor", "redd"), ("animation", "spin 1s 2s 3s")] {
+            assert!(lower(&format!(r##"[{{"t":"div","s":{{"{k}":"{v}"}}}}]"##)).is_ok(), "{k}: {v}");
+        }
+        assert!(lower(r##"[{"t":"div","s":{"transform":"ROTATE(10deg)scale(2)"}}]"##).is_ok());
+        // Elements Chromium draws with the system's look stop; styled, or
+        // not shown, they don't.
+        let el = |json: &str| lower(json);
+        assert!(el(r##"[{"t":"button","c":["Go"]}]"##).unwrap_err().contains("<button>"));
+        assert!(el(r##"[{"t":"button","s":{"background":"#222","color":"white"},"c":["Go"]}]"##).is_ok());
+        assert!(el(r##"[{"t":"button","s":{"appearance":"none"},"c":["Go"]}]"##).is_ok());
+        assert!(el(r##"[{"t":"input"}]"##).unwrap_err().contains("form controls"));
+        assert!(el(r##"[{"t":"input","a":{"type":"hidden"}}]"##).is_ok());
+        assert!(el(r##"[{"t":"div","a":{"hidden":true},"c":[{"t":"input"}]}]"##).is_ok());
+        assert!(el(r##"[{"t":"dialog","c":["x"]}]"##).is_ok());
+        assert!(el(r##"[{"t":"dialog","a":{"open":true},"c":["x"]}]"##).is_err());
+        assert!(el(r##"[{"t":"video","a":{"controls":true}}]"##).unwrap_err().contains("controls"));
+        assert!(el(r##"[{"t":"ul","c":[{"t":"li","c":["one"]}]}]"##).unwrap_err().contains("list-style-type: disc"));
+        assert!(el(r##"[{"t":"ul","s":{"listStyle":"none"},"c":[{"t":"li","c":["one"]}]}]"##).is_ok());
+        assert!(el(r##"[{"t":"a","c":["no href: plain text"]}]"##).is_ok());
+        // What it takes and ngm can't read stops.
+        assert!(lower(r##"[{"t":"div","s":{"transform":"matrix(calc(1), 0, 0, 1, 0, 0)"}}]"##).unwrap_err().starts_with("ngm can't read `transform: matrix(calc(1)"));
+        let e = lower(r##"[{"t":"div","s":{"textDecoration":"underline wavy red"}}]"##).unwrap_err();
+        assert!(e.contains("text-decoration-"), "{e}");
         assert!(lower(r##"[{"t":"div","s":{"float":"none","cursor":"pointer","transition":"all 1s"}}]"##).is_ok());
     }
 
