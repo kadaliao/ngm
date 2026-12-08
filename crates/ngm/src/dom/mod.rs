@@ -1731,6 +1731,7 @@ fn text_node(spans: Vec<display::Span>, inlines: Vec<display::Inline>, block: &C
         line_height: block.line_height,
         italic: block.italic,
         opacity: 1.0,
+        blurred: false,
         spans,
         // -webkit-line-clamp, on a vertical -webkit-box.
         clamp: (block.get("display") == Some("-webkit-box") && block.get("webkitBoxOrient") == Some("vertical"))

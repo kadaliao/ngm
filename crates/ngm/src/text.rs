@@ -9,9 +9,9 @@ use std::sync::Arc;
 use parley::{Alignment, AlignmentOptions, BreakReason, FontContext, FontFamily, FontFeatures, FontStyle, FontVariations, FontWeight, IndentOptions, InlineBox, Layout, LayoutContext, LineHeight, PositionedLayoutItem, TextStyle, VerticalAlign, YieldData};
 
 use crate::display::{Atomic, Breaks, Decoration, Leading, LineBreak, LineStyle, OverflowWrap, Thickness, VAlign, WordBreak, WrapStyle};
-use vello::kurbo::{Affine, BezPath, Circle, Join, PathEl, Point, Rect, Shape, Stroke};
+use vello::kurbo::{Affine, BezPath, Circle, Diagonal2, Join, PathEl, Point, Rect, Shape, Stroke};
 use vello::peniko::{Color, Fill, StyleRef};
-use vello::{Glyph, Scene};
+use vello::{FontEmbolden, Glyph, Scene};
 
 use crate::display::TextNode;
 
@@ -1122,6 +1122,7 @@ impl Text {
             line_height: None,
             italic: d.italic,
             opacity: 1.0,
+            blurred: false,
             spans: Vec::new(),
             clamp: None,
             ellipsis: None,
@@ -1212,27 +1213,46 @@ impl Text {
                 }
                 let paint = colors.get(i).copied().unwrap_or(color);
                 let coords: Vec<i16> = r.normalized_coords().iter().map(|c| c.to_bits()).collect();
-                // Where the text is only moved (not turned, skewed or
-                // scaled), Skia puts the baseline on whole device pixels,
-                // halves down the page; only along the line are glyphs
-                // placed between pixels. Measured in Chromium: SVG text at
-                // y = 40.49 is drawn at 40, at 40.5 at 41. Scaled text it
-                // draws where it falls (Dense's cards: closer unrounded).
+                // Where a glyph goes in the page's pixels: Skia puts a
+                // glyph it masks on quarter pixels (halves up), and where
+                // the text isn't turned or skewed its baseline on whole
+                // pixels (halves down the page). Measured in Chromium: SVG
+                // text at y = 40.49 is drawn at 40, at 40.5 at 41; a stem
+                // at x + 0.125 is drawn at x + 0.25. Larger glyphs, filled
+                // as paths, only have their baseline put on whole pixels,
+                // where the text is only moved.
                 let k = transform.as_coeffs();
                 let moved = k[0] == 1.0 && k[1] == 0.0 && k[2] == 0.0 && k[3] == 1.0;
+                let level = k[1] == 0.0 && k[2] == 0.0;
+                let raster = Raster::of(r.font_size() as f64, &k);
+                let quarter = |v: f64| (v * 4.0 + 0.5).floor() / 4.0;
+                let whole = |v: f64| (v + 0.5).floor();
+                let inverse = transform.inverse();
                 let glyphs: Vec<Glyph> = run
                     .positioned_glyphs()
                     .map(|g| {
-                        let y = if moved { (g.y as f64 + k[5] + 0.5).floor() - k[5] } else { g.y as f64 };
-                        Glyph { id: g.id, x: g.x, y: y as f32 }
+                        let at = Point::new(g.x as f64, g.y as f64);
+                        let p = if raster.masked && transform.determinant() != 0.0 {
+                            let d = transform * at;
+                            let d = if level { Point::new(quarter(d.x), whole(d.y)) } else { Point::new(quarter(d.x), quarter(d.y)) };
+                            inverse * d
+                        } else if moved {
+                            Point::new(at.x, whole(at.y + k[5]) - k[5])
+                        } else {
+                            at
+                        };
+                        Glyph { id: g.id, x: p.x as f32, y: p.y as f32 }
                     })
                     .collect();
                 let draw = |scene: &mut Scene, style: StyleRef<'_>, brush: Color| {
+                    let fill = matches!(style, StyleRef::Fill(_));
                     scene
                         .draw_glyphs(r.font())
                         .font_size(r.font_size())
                         .transform(transform)
                         .normalized_coords(&coords)
+                        .font_embolden(if fill { raster.embolden } else { FontEmbolden::default() })
+                        .coverage(raster.coverage(brush, fill, node.blurred))
                         .brush(brush)
                         .draw(style, glyphs.iter().copied());
                 };
@@ -1260,6 +1280,75 @@ impl Text {
         }
         Ok(())
     }
+}
+
+/// How Chromium's Skia on macOS rasterizes a run's glyphs, measured. Up
+/// to 256px on either axis (font size times the transform's scale there)
+/// each glyph is a mask: CoreGraphics draws it smoothed, which grows its
+/// outline by a box (d = 0.0062 of the size in pixels, at most 0.312px,
+/// each way across and 2d upward), and Skia bends the mask's coverage by
+/// a table chosen from the text's color (`luminance`, `bend` in vello's
+/// fine.wgsl). Larger glyphs are filled as paths, exactly.
+struct Raster {
+    masked: bool,
+    embolden: FontEmbolden,
+}
+
+impl Raster {
+    fn of(size: f64, k: &[f64; 6]) -> Raster {
+        let (sx, sy) = ((k[0] * k[0] + k[1] * k[1]).sqrt(), (k[2] * k[2] + k[3] * k[3]).sqrt());
+        let masked = size * sx <= 256.0 && size * sy <= 256.0;
+        if !masked || sx == 0.0 || sy == 0.0 {
+            return Raster { masked, embolden: FontEmbolden::default() };
+        }
+        // The size CoreGraphics dilates by: measured, under rotate(θ) it
+        // is the size times √|cos 2θ| (none at 45°), which is
+        // √|ad + bc| of the transform.
+        let device = size * (k[0] * k[3] + k[1] * k[2]).abs().sqrt();
+        let d = (0.0062 * device).min(0.312);
+        // A box in the page's pixels (each side of a turned stem moves
+        // by d·(|cos θ| + |sin θ|)), all of its height above: the glyph
+        // grows by 2d at the top and not at all at the bottom (measured:
+        // its middle is d higher). The glyph's space is y up.
+        let mut embolden = FontEmbolden::new(Diagonal2::new(d, d));
+        embolden.frame = Some([k[0], k[1], -k[2], -k[3]]);
+        embolden.shift = [0.0, -d];
+        Raster { masked, embolden }
+    }
+
+    /// The coverage code `fine` bends glyphs by (vello's
+    /// `Style::FLAGS_COVERAGE_MASK`): a fill is CoreGraphics' (bit 2) put
+    /// through the table for `brush` (bit 3, its level in bits 0 and 1);
+    /// under a blur (a text shadow's) Skia uses no table; a stroke is drawn
+    /// from the outline, not by CoreGraphics.
+    fn coverage(&self, brush: Color, fill: bool, blurred: bool) -> u8 {
+        if !self.masked {
+            return 0;
+        }
+        let level = luminance(brush);
+        match (fill, blurred) {
+            (true, true) => 4,
+            (true, false) => 4 | 8 | level,
+            (false, true) => 0,
+            (false, false) => 8 | level,
+        }
+    }
+}
+
+/// Which of Skia's four tables masks of text in `color` go through on
+/// macOS, where text is smoothed in gray: each channel halved (CoreGraphics
+/// smooths black text with a gamma of 2.0, white with 1.0, and Skia makes
+/// up for it so), all made one of 8 levels, their luminance taken
+/// (`SkComputeLuminance`) and made a level again. Measured from Chromium
+/// for all 512 colors of 8 levels a channel.
+fn luminance(color: Color) -> u8 {
+    let level = |v: u32| {
+        let l = v >> 5;
+        (l << 5) | (l << 2) | (l >> 1)
+    };
+    let rgba = color.to_rgba8();
+    let [r, g, b] = [rgba.r, rgba.g, rgba.b].map(|c| level(u32::from(c) / 2));
+    (level((r * 54 + g * 183 + b * 19) >> 8) >> 5) as u8
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1634,6 +1723,58 @@ mod tests {
         node.max_width = Some(width);
         let all = text_of(&runs(&node));
         text.layout(&node).lines().map(|l| all[l.text_range()].trim_end().to_string()).collect()
+    }
+
+    #[test]
+    fn glyphs_are_masked_as_chromium_masks_them() {
+        let hex = |s: &str| {
+            let v = u32::from_str_radix(s, 16).unwrap();
+            Color::from_rgba8((v >> 16) as u8, (v >> 8) as u8, v as u8, 255)
+        };
+        // The table each color is bent by, as Chromium's were measured
+        // (all 512 colors of 8 levels a channel agree).
+        for (c, level) in [
+            ("000000", 0),
+            ("383838", 0),
+            ("404040", 1),
+            ("787878", 1),
+            ("808080", 2),
+            ("b8b8b8", 2),
+            ("c0c0c0", 3),
+            ("ffffff", 3),
+            ("ff0000", 0),
+            ("0000ff", 0),
+            ("006000", 0),
+            ("008000", 1),
+            ("00c000", 2),
+            ("00ffff", 2),
+            ("ffff00", 3),
+            ("ff8000", 2),
+            ("7f3fbf", 0),
+        ] {
+            assert_eq!(luminance(hex(c)), level, "#{c}");
+        }
+        let moved = [1.0, 0.0, 0.0, 1.0, 10.0, 20.0];
+        let r = Raster::of(24.0, &moved);
+        assert!(r.masked);
+        assert!((r.embolden.amount.xx - 0.0062 * 24.0).abs() < 1e-9);
+        assert_eq!(r.embolden.shift, [0.0, -0.0062 * 24.0]);
+        assert_eq!(Raster::of(100.0, &moved).embolden.amount.xx, 0.312);
+        // Black is CoreGraphics' curve through black's table; white
+        // through white's; a blurred shadow's has no table; a stroke is
+        // drawn from the outline.
+        assert_eq!(r.coverage(hex("000000"), true, false), 12);
+        assert_eq!(r.coverage(hex("ffffff"), true, false), 15);
+        assert_eq!(r.coverage(hex("ffffff"), true, true), 4);
+        assert_eq!(r.coverage(hex("808080"), false, false), 10);
+        // Over 256px: a path, as it is.
+        let big = Raster::of(257.0, &moved);
+        assert!(!big.masked && big.coverage(hex("000000"), true, false) == 0);
+        assert!(!Raster::of(130.0, &[2.0, 0.0, 0.0, 2.0, 0.0, 0.0]).masked);
+        assert!(Raster::of(256.0, &moved).masked);
+        // Turned 45°, CoreGraphics doesn't dilate at all.
+        let (s, c) = (45f64.to_radians().sin(), 45f64.to_radians().cos());
+        assert!(Raster::of(100.0, &[c, s, -s, c, 0.0, 0.0]).embolden.amount.xx < 1e-6);
     }
 
     #[test]

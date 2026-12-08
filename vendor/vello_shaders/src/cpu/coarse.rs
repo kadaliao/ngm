@@ -84,7 +84,7 @@ impl TileState {
             self.alloc_cmd(4, config, bump, ptcl);
             self.write(ptcl, 0, CMD_FILL);
             let even_odd = (draw_flags & DRAW_INFO_FLAGS_FILL_RULE_BIT) != 0;
-            let size_and_rule = (n_segs << 1) | (even_odd as u32);
+            let size_and_rule = (n_segs << 5) | (draw_flags & 0x1e) | (even_odd as u32);
             self.write(ptcl, 1, size_and_rule);
             self.write(ptcl, 2, seg_ix);
             self.write(ptcl, 3, tile.backdrop as u32);

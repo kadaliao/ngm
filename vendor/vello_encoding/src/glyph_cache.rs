@@ -34,6 +34,7 @@ impl GlyphCache {
         embolden: FontEmbolden,
         hint: bool,
         style: &'a Style,
+        coverage: u8,
     ) -> Option<GlyphCacheSession<'a>> {
         let font_id = font.data.id();
         let font_index = font.index;
@@ -71,7 +72,9 @@ impl GlyphCache {
             Style::Fill(fill) => super::path::Style::from_fill(*fill),
             Style::Stroke(stroke) => super::path::Style::from_stroke(stroke)?,
         };
-        let style_bits: [u32; 2] = bytemuck::cast(style_bits);
+        let mut style_bits: [u32; 2] = bytemuck::cast(style_bits);
+        let coverage = (u32::from(coverage) << 16) & super::path::Style::FLAGS_COVERAGE_MASK;
+        style_bits[0] |= coverage;
         Some(GlyphCacheSession {
             free_list: &mut self.free_list,
             map,
@@ -83,6 +86,7 @@ impl GlyphCache {
             embolden,
             style,
             style_bits,
+            coverage,
             outlines,
             hinter,
             outline_buf: BezPath::new(),
@@ -149,6 +153,7 @@ pub(crate) struct GlyphCacheSession<'a> {
     embolden: FontEmbolden,
     style: &'a Style,
     style_bits: [u32; 2],
+    coverage: u32,
     outlines: OutlineGlyphCollection<'a>,
     hinter: Option<&'a HintingInstance>,
     outline_buf: BezPath,
@@ -171,6 +176,8 @@ impl GlyphCacheSession<'_> {
             embolden_join_bits: join_bits(self.embolden.join),
             embolden_miter_limit_bits: f32_bits(self.embolden.miter_limit),
             embolden_tolerance_bits: f32_bits(self.embolden.tolerance),
+            embolden_frame_bits: self.embolden.frame.map(|m| m.map(f32_bits)),
+            embolden_shift_bits: self.embolden.shift.map(f32_bits),
             style_bits: self.style_bits,
             hint: self.hinter.is_some(),
         };
@@ -193,6 +200,11 @@ impl GlyphCacheSession<'_> {
                 false
             }
         };
+        if self.coverage != 0
+            && let Some(style) = encoding_ptr.styles.last_mut()
+        {
+            style.flags_and_miter_limit |= self.coverage;
+        }
         use skrifa::outline::DrawSettings;
         let draw_settings = if key.hint {
             if let Some(hinter) = self.hinter {
@@ -207,13 +219,16 @@ impl GlyphCacheSession<'_> {
             self.outline_buf.truncate(0);
             let mut path = BezPathOutline(&mut self.outline_buf);
             outline.draw(draw_settings, &mut path).ok()?;
-            let path = peniko::kurbo::expand_path(
-                &self.outline_buf,
-                self.embolden.amount,
-                self.embolden.join,
-                self.embolden.miter_limit,
-                self.embolden.tolerance,
-            );
+            let path = match self.embolden.frame {
+                Some(m) => super::expand::box_expand(&self.outline_buf, m, self.embolden.amount.xx, self.embolden.amount.yy, self.embolden.shift),
+                None => peniko::kurbo::expand_path(
+                    &self.outline_buf,
+                    self.embolden.amount,
+                    self.embolden.join,
+                    self.embolden.miter_limit,
+                    self.embolden.tolerance,
+                ),
+            };
             let mut encoder = encoding_ptr.encode_path(is_fill);
             encoder.path_elements(path.elements().iter().copied());
             encoder.finish(false)
@@ -250,6 +265,8 @@ struct GlyphKey {
     embolden_join_bits: u8,
     embolden_miter_limit_bits: u32,
     embolden_tolerance_bits: u32,
+    embolden_frame_bits: Option<[u32; 4]>,
+    embolden_shift_bits: [u32; 2],
     style_bits: [u32; 2],
     hint: bool,
 }

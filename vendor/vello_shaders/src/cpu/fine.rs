@@ -49,7 +49,7 @@ fn pack4x8unorm(x: [f32; 4]) -> u32 {
 }
 
 fn fill_path(area: &mut [f32], segments: &[PathSegment], fill: &CmdFill, x_tile: f32, y_tile: f32) {
-    let n_segs = fill.size_and_rule >> 1;
+    let n_segs = fill.size_and_rule >> 5;
     let even_odd = (fill.size_and_rule & 1) != 0;
     let backdrop_f = fill.backdrop as f32;
     for a in area.iter_mut() {
@@ -106,6 +106,35 @@ fn fill_path(area: &mut [f32], segments: &[PathSegment], fill: &CmdFill, x_tile:
             }
         }
     }
+    let coverage = (fill.size_and_rule >> 1) & 0xf;
+    if coverage != 0 {
+        for a in area.iter_mut() {
+            *a = bend(*a, coverage);
+        }
+    }
+}
+
+fn srgb_decode(x: f32) -> f32 {
+    if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+}
+
+fn srgb_encode(y: f32) -> f32 {
+    if y <= 0.003_130_8 { y * 12.92 } else { 1.055 * y.powf(1.0 / 2.4) - 0.055 }
+}
+
+/// ngm: as `bend` in fine.wgsl.
+fn bend(c: f32, code: u32) -> f32 {
+    let mut a = c;
+    if code & 4 != 0 {
+        a = 1.0 - srgb_decode(1.0 - (a - 0.2 * a * (1.0 - a)));
+    }
+    if code & 8 != 0 {
+        let src = [0.0, 36.0, 73.0, 109.0][(code & 3) as usize] / 255.0;
+        let dst = 1.0 - src;
+        let lin = srgb_decode(src) * a + (1.0 - a) * srgb_decode(dst);
+        a = (srgb_encode(lin) - dst) / (src - dst);
+    }
+    a.clamp(0.0, 1.0)
 }
 
 #[expect(unused, reason = "Draft code as textures not wired up")]

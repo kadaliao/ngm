@@ -467,6 +467,7 @@ impl Resolver {
                         run.font_embolden,
                         hint,
                         &run.style,
+                        run.coverage,
                     ) else {
                         continue;
                     };

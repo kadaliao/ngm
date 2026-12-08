@@ -96,7 +96,7 @@ fn write_path(tile: Tile, tile_ix: u32, draw_flags: u32) {
         alloc_cmd(4u);
         ptcl[cmd_offset] = CMD_FILL;
         let even_odd = (draw_flags & DRAW_INFO_FLAGS_FILL_RULE_BIT) != 0u;
-        let size_and_rule = (n_segs << 1u) | u32(even_odd);
+        let size_and_rule = (n_segs << 5u) | (draw_flags & 0x1eu) | u32(even_odd);
         let fill = CmdFill(size_and_rule, seg_ix, tile.backdrop);
         ptcl[cmd_offset + 1u] = fill.size_and_rule;
         ptcl[cmd_offset + 2u] = fill.seg_data;

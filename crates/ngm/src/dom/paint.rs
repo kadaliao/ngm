@@ -2308,6 +2308,7 @@ impl Lowering<'_, '_> {
                     for span in &mut copy.spans {
                         span.color = Some("#000000ff".into());
                     }
+                    copy.blurred = true;
                     let mut g = group(vec![Node::Text(copy)]);
                     g.effects = vec![Effect::Shadow { x: px(&sh.x), y: px(&sh.y), blur: px(&sh.blur), color: hex(color), only: true, cut: false }];
                     out.push(Node::Group(g));

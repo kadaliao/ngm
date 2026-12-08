@@ -40,6 +40,11 @@ impl Style {
     /// 0 for non-zero, 1 for even-odd
     pub const FLAGS_FILL_BIT: u32 = 0x4000_0000;
 
+    /// ngm: how the coverage of a glyph is bent in `fine`, so that text
+    /// comes out as Chromium's Skia draws it on macOS (see `bend` in
+    /// fine.wgsl). Four of the reserved bits; 0 leaves coverage alone.
+    pub const FLAGS_COVERAGE_MASK: u32 = 0x000F_0000;
+
     /// Encodings for join style:
     ///    - 0b00 -> bevel
     ///    - 0b01 -> miter

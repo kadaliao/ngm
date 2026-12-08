@@ -151,35 +151,35 @@ until explained:
 
 | Composition | Project | Frame | Mean diff |
 |---|---|---|---|
-| Features | bench/remotion | 60 | 0.65 |
-| Cards | bench/remotion | 30 | 0.94 |
-| Dense | bench/remotion | 30 | 1.41 |
-| Showcase | bench/tailwind (v4) | 60 | 1.38 |
-| Showcase | bench/tailwind3 | 60 | 1.41 |
-| Type | bench/fonts | 60 | 2.40 |
+| Features | bench/remotion | 60 | 0.27 |
+| Cards | bench/remotion | 30 | 0.85 |
+| Dense | bench/remotion | 30 | 1.13 |
+| Showcase | bench/tailwind (v4) | 60 | 0.41 |
+| Showcase | bench/tailwind3 | 60 | 0.41 |
+| Type | bench/fonts | 60 | 0.29 |
 | Media | bench/media | 60 | 3.82 |
-| Chart | bench/data | 80 | 0.64 |
-| Families | bench/data | 0 | 1.13 |
-| Compositing | bench/remotion | 30 | 0.77 |
-| Positioning | bench/remotion | 30 | 0.33 |
-| Clipping | bench/remotion | 30 | 0.30 |
-| Typography | bench/remotion | 60 | 1.46 |
-| Transforms | bench/remotion | 60 | 0.33 |
+| Chart | bench/data | 80 | 0.43 |
+| Families | bench/data | 0 | 0.33 |
+| Compositing | bench/remotion | 30 | 0.62 |
+| Positioning | bench/remotion | 30 | 0.15 |
+| Clipping | bench/remotion | 30 | 0.20 |
+| Typography | bench/remotion | 60 | 0.55 |
+| Transforms | bench/remotion | 60 | 0.27 |
 | Borders | bench/remotion | 0 | 0.49 |
-| Decorations | bench/remotion | 0 | 3.38 |
-| Breaks | bench/remotion | 0 | 2.75 |
-| Grids | bench/remotion | 0 | 0.21 |
-| Perspective | bench/remotion | 0 | 0.73 |
-| Generated | bench/remotion | 0 | 0.25 |
-| Leading | bench/remotion | 0 | 0.75 |
-| Stage | bench/remotion | 0 | 1.00 |
-| Canvas | bench/remotion | 0 | 0.43 |
-| Pictures | bench/remotion | 0 | 0.32 |
-| Vectors | bench/remotion | 30 | 0.46 |
-| Lists | bench/remotion | 0 | 0.39 |
-| Patterns | bench/remotion | 0 | 0.26 |
+| Decorations | bench/remotion | 0 | 2.37 |
+| Breaks | bench/remotion | 0 | 1.36 |
+| Grids | bench/remotion | 0 | 0.07 |
+| Perspective | bench/remotion | 0 | 0.62 |
+| Generated | bench/remotion | 0 | 0.09 |
+| Leading | bench/remotion | 0 | 0.49 |
+| Stage | bench/remotion | 0 | 0.10 |
+| Canvas | bench/remotion | 0 | 0.35 |
+| Pictures | bench/remotion | 0 | 0.16 |
+| Vectors | bench/remotion | 30 | 0.18 |
+| Lists | bench/remotion | 0 | 0.15 |
+| Patterns | bench/remotion | 0 | 0.19 |
 
-Most of what remains is text anti-aliasing. `bench/media` needs its files
+The largest left are Media, Decorations and Breaks. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
 (Remotion tuned: `--concurrency=8 --gl=angle`). Timings on a busy machine
 are noise: look at `uptime` first.
@@ -611,13 +611,34 @@ are noise: look at `uptime` first.
   and `ideographic` −D. A tspan placed on its own (x, y, dx, dy,
   rotate), per-character positions, `textLength`, `<textPath>`,
   gradients on text, decorations and vertical writing stop the render.
-- **Text that is only moved has its baseline on whole pixels** (`text.rs`,
-  `draw`): Skia places glyphs between pixels only along the line, and
-  rounds where the baseline falls (halves down the page) unless the text
-  is turned, skewed or scaled. Measured in Chromium with SVG text at
-  y = 40.49 and 40.5; text moved by a fractional transform does the
-  same (Chart: 0.82 to 0.65). Rounding scaled text too made Dense's
-  scaled cards worse.
+- **Glyphs go where Skia puts them** (`text.rs`, `draw`), in the page's
+  pixels: on quarter pixels along the line (halves up: a stem at
+  x + 0.125 is drawn at x + 0.25), the baseline on whole pixels (halves
+  down the page; SVG text at y = 40.49 is drawn at 40, at 40.5 at 41)
+  where the text isn't turned or skewed, and on quarter pixels both ways
+  where it is. Text moved by a fractional transform does the same
+  (Chart: 0.82 to 0.65). Glyphs Skia fills as paths (over 256px) only
+  have their baseline rounded, where the text is only moved.
+- **Glyphs are rasterized as Chromium's Skia does on macOS**, measured
+  (`text.rs`, `Raster`; `vendor/README.md`). Up to 256px on either axis
+  (the font size times the transform's scale there; Skia's
+  `ShouldDrawAsPath`) a glyph is a mask CoreGraphics draws smoothed,
+  which grows the outline by a box in the page's pixels: d = 0.0062 of
+  the size, at most 0.312px, each way across and 2d at the top (the
+  glyph's middle is d higher). A turned stem's sides move by
+  d·(|cos θ| + |sin θ|), and the size is the font size times
+  √|ad + bc| of the transform: none at 45°. Over 256px, glyphs are
+  filled as paths, as they are. The mask's coverage is then bent
+  (`bend` in vello's fine.wgsl): CoreGraphics' black text is
+  c − 0.2·c(1 − c) of the grown outline's coverage, and other colors go
+  through Skia's sRGB table for their luminance (one of four: each
+  channel halved, made one of 8 levels, `SkComputeLuminance`, made a
+  level again; all 512 colors of 8 levels a channel agree): white text
+  is near 1 − (1 − c)², a bolder look than black's at the same weight.
+  A blurred text shadow's mask has no table (a mask filter drops it); a
+  `-webkit-text-stroke` is drawn from the outline (no growing), through
+  the table. Without any of it, text was lighter and thinner than
+  Chromium's everywhere: Typography went from 1.46 to 0.55.
 - **Filters work in the element's space** (`render::in_frame`): a group's
   effects are given in its own units and the renderer runs them in the
   frame's pixels, so each is taken there by the group's transform: a blur

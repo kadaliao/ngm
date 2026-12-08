@@ -151,7 +151,7 @@ fn fill_path_ms(fill: CmdFill, local_id: vec2<u32>, result: ptr<function, array<
         fill_path_ms_evenodd(fill, local_id, result);
         return;
     }
-    let n_segs = fill.size_and_rule >> 1u;
+    let n_segs = fill.size_and_rule >> 5u;
     let th_ix = local_id.y * (TILE_WIDTH / PIXELS_PER_THREAD) + local_id.x;
     // Initialize winding number arrays to a winding number of 0, which is 0x80 in an
     // 8 bit biased signed integer encoding.
@@ -512,7 +512,7 @@ fn fill_path_ms(fill: CmdFill, local_id: vec2<u32>, result: ptr<function, array<
 //
 // TODO: factor some logic out to reduce code duplication.
 fn fill_path_ms_evenodd(fill: CmdFill, local_id: vec2<u32>, result: ptr<function, array<f32, PIXELS_PER_THREAD>>) {
-    let n_segs = fill.size_and_rule >> 1u;
+    let n_segs = fill.size_and_rule >> 5u;
     let th_ix = local_id.y * (TILE_WIDTH / PIXELS_PER_THREAD) + local_id.x;
     if th_ix < TILE_HEIGHT {
         if th_ix == 0u {
@@ -1015,7 +1015,7 @@ const PIXELS_PER_THREAD = 4u;
 //
 // FIXME: This should return an array when https://github.com/gfx-rs/naga/issues/1930 is fixed.
 fn fill_path(fill: CmdFill, xy: vec2<f32>, result: ptr<function, array<f32, PIXELS_PER_THREAD>>) {
-    let n_segs = fill.size_and_rule >> 1u;
+    let n_segs = fill.size_and_rule >> 5u;
     let even_odd = (fill.size_and_rule & 1u) != 0u;
     var area: array<f32, PIXELS_PER_THREAD>;
     let backdrop_f = f32(fill.backdrop);
@@ -1072,6 +1072,40 @@ fn fill_path(fill: CmdFill, xy: vec2<f32>, result: ptr<function, array<f32, PIXE
 
 #endif
 
+fn srgb_decode(x: f32) -> f32 {
+    return select(pow((x + 0.055) / 1.055, 2.4), x / 12.92, x <= 0.04045);
+}
+
+fn srgb_encode(y: f32) -> f32 {
+    return select(1.055 * pow(y, 1.0 / 2.4) - 0.055, y * 12.92, y <= 0.0031308);
+}
+
+// ngm: a glyph's coverage as Chromium's Skia on macOS has it, measured.
+// Bit 2: the mask is CoreGraphics' (smoothed): as black text comes out of
+// Skia's table for black, c - 0.2 c (1 - c) of the outline's coverage, so
+// before that table, which is undone. Bit 3: then Skia's table for the
+// text's luminance, levels 0 to 3 in bits 0 and 1 (0, 36, 73 or 109 of
+// 255), built for sRGB with no contrast (SkTMaskGamma_build_correcting_lut).
+fn bend(c: f32, code: u32) -> f32 {
+    var a = c;
+    if (code & 4u) != 0u {
+        a = 1.0 - srgb_decode(1.0 - (a - 0.2 * a * (1.0 - a)));
+    }
+    if (code & 8u) != 0u {
+        var src = 0.0;
+        switch code & 3u {
+            case 1u: { src = 36.0 / 255.0; }
+            case 2u: { src = 73.0 / 255.0; }
+            case 3u: { src = 109.0 / 255.0; }
+            default: {}
+        }
+        let dst = 1.0 - src;
+        let lin = srgb_decode(src) * a + (1.0 - a) * srgb_decode(dst);
+        a = (srgb_encode(lin) - dst) / (src - dst);
+    }
+    return clamp(a, 0.0, 1.0);
+}
+
 // The X size should be 16 / PIXELS_PER_THREAD
 @compute @workgroup_size(4, 16)
 fn main(
@@ -1112,6 +1146,12 @@ fn main(
 #else
                 fill_path(fill, local_xy, &area);
 #endif
+                let coverage = (fill.size_and_rule >> 1u) & 0xfu;
+                if coverage != 0u {
+                    for (var i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+                        area[i] = bend(area[i], coverage);
+                    }
+                }
                 cmd_ix += 4u;
             }
             case CMD_SOLID: {

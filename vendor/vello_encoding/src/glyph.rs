@@ -32,6 +32,12 @@ pub struct FontEmbolden {
     pub miter_limit: f64,
     /// Tolerance used when expanding outlines.
     pub tolerance: f64,
+    /// ngm: when given, the outline is grown by a box instead: `amount`
+    /// is its half width and height in the space this linear map (from
+    /// the glyph's space, y up) takes the outline to (`box_expand`)...
+    pub frame: Option<[f64; 4]>,
+    /// ... and this is where its center is there.
+    pub shift: [f64; 2],
 }
 
 impl FontEmbolden {
@@ -69,6 +75,8 @@ impl Default for FontEmbolden {
             join: Join::Miter,
             miter_limit: 4.0,
             tolerance: 0.1,
+            frame: None,
+            shift: [0.0, 0.0],
         }
     }
 }
@@ -93,6 +101,8 @@ pub struct GlyphRun {
     pub font_embolden: FontEmbolden,
     /// True if hinting is enabled.
     pub hint: bool,
+    /// ngm: how the coverage of the glyphs is bent (`Style::FLAGS_COVERAGE_MASK`).
+    pub coverage: u8,
     /// Range of normalized coordinates in the parent encoding.
     pub normalized_coords: Range<usize>,
     /// Fill or stroke style.

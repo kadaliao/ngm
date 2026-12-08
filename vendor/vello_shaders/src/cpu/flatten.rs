@@ -711,7 +711,7 @@ fn flatten_main(
                 0
             } else {
                 DRAW_INFO_FLAGS_FILL_RULE_BIT
-            };
+            } | (((style_flags & Style::FLAGS_COVERAGE_MASK) >> 16) << 1);
             out.trans_ix = trans_ix;
         }
 

@@ -37,7 +37,7 @@ Benches, tests and examples are left out.
 
 [Vello](https://github.com/linebender/vello)'s shaders (MIT or Apache-2.0,
 see `vello_shaders/LICENSE-MIT` and `LICENSE-APACHE`; the shaders also
-under the Unlicense), as published on crates.io, with one change:
+under the Unlicense), as published on crates.io, with these changes:
 
 - Curves are flattened to within 0.05px, not 0.25px (`shader/flatten.wgsl`,
   the two `tol`). The line segments lie inside a convex curve, so a coarse
@@ -47,6 +47,13 @@ under the Unlicense), as published on crates.io, with one change:
   Measured against Chromium: Features 0.69 to 0.65, Typography 1.50 to
   1.46, Type 2.45 to 2.40, Showcase 1.43 to 1.38 (mostly glyph edges).
   No difference in render time was measurable.
+- A fill can bend its coverage, as Chromium's Skia bends a glyph's mask
+  on macOS (`bend` in `shader/fine.wgsl`, and in `src/cpu/fine.rs`). Four
+  reserved bits of the style's flags (`STYLE_FLAGS_COVERAGE_MASK`) name
+  how; `flatten` passes them on in the draw's flags, `coarse` in the fill
+  command's `size_and_rule` (the segment count now starts at bit 5), and
+  `fine` bends each pixel's area after the fill. Tiles a path covers
+  whole (`CMD_SOLID`) are left alone: every bend keeps 1 at 1.
 
 ## vello 0.12.1 and vello_encoding 0.12.1
 
@@ -69,4 +76,16 @@ its working buffers checked (changes marked `ngm:`):
 - The engine keeps the index of its last submission, to wait for it alone
   (the queue is shared with other threads), and lends downloads out and
   takes them back into its pool (`vello/src/wgpu_engine.rs`).
+
+And for text drawn as Chromium draws it on macOS:
+
+- `DrawGlyphs::coverage` sets how a run's glyphs are bent (above); the
+  glyph cache puts it in each glyph's style (`GlyphRun::coverage`,
+  `vello_encoding/src/glyph_cache.rs`).
+- `FontEmbolden::frame` and `shift` grow a glyph's outline by a box
+  instead of kurbo's ellipse (`vello_encoding/src/expand.rs`): its
+  Minkowski sum with the box, in the space the frame takes the glyph to
+  (the page's pixels), cut where it runs level or upright and each piece
+  moved by the corner farthest out. Exact, as only translations are
+  involved; both are in the glyph cache's key.
 

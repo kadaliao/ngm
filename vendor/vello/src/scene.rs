@@ -505,6 +505,7 @@ impl<'a> DrawGlyphs<'a> {
                 font_size: 16.0,
                 font_embolden: FontEmbolden::default(),
                 hint: false,
+                coverage: 0,
                 normalized_coords: coords_start..coords_start,
                 style: Fill::NonZero.into(),
                 glyphs: glyphs_start..glyphs_start,
@@ -562,6 +563,14 @@ impl<'a> DrawGlyphs<'a> {
     #[must_use]
     pub fn font_embolden(mut self, embolden: FontEmbolden) -> Self {
         self.run.font_embolden = embolden;
+        self
+    }
+
+    /// ngm: how the coverage of the glyphs is bent in `fine`
+    /// (`Style::FLAGS_COVERAGE_MASK`); 0, the default, leaves it alone.
+    #[must_use]
+    pub fn coverage(mut self, code: u8) -> Self {
+        self.run.coverage = code;
         self
     }
 

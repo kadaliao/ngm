@@ -36,6 +36,7 @@ mod draw;
 mod encoding;
 #[cfg(feature = "bump_estimate")]
 mod estimate;
+mod expand;
 mod glyph;
 mod glyph_cache;
 mod image_cache;

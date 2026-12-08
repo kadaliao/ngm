@@ -237,6 +237,10 @@ pub struct TextNode {
     pub italic: bool,
     #[serde(default = "one")]
     pub opacity: f64,
+    /// Drawn to be blurred (a text shadow's): Skia's mask filter leaves
+    /// the glyphs' coverage as CoreGraphics gives it.
+    #[serde(default)]
+    pub blurred: bool,
     /// Runs of text styled their own way, laid out together; when given,
     /// they replace `text`, and each takes its defaults from the node.
     #[serde(default)]
