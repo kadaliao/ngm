@@ -811,10 +811,10 @@ fn mask(value: &str, out: &mut HashMap<String, String>) {
                 boxes.push(part);
             } else if after_slash {
                 size.push(part);
-            } else if let Some((p, sz)) = part.split_once('/') {
+            } else if let Some(at) = top_slash(part) {
                 // `center/contain`
-                position.push(p);
-                size.push(sz);
+                position.push(&part[..at]);
+                size.push(&part[at + 1..]);
                 after_slash = true;
             } else {
                 position.push(part);
@@ -842,6 +842,20 @@ fn mask(value: &str, out: &mut HashMap<String, String>) {
     }
 }
 
+/// Where `part` has a slash outside parentheses.
+fn top_slash(part: &str) -> Option<usize> {
+    let mut depth = 0i32;
+    for (i, c) in part.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            '/' if depth == 0 => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The `background` shorthand: layers of image, position / size, repeat,
 /// and a color in the last.
 fn background(value: &str, out: &mut HashMap<String, String>) {
@@ -866,17 +880,17 @@ fn background(value: &str, out: &mut HashMap<String, String>) {
                 image = part.to_string();
             } else if matches!(part, "repeat" | "no-repeat" | "repeat-x" | "repeat-y" | "space" | "round") {
                 repeat = part.to_string();
+            } else if css::color(part).is_some() || part == "currentcolor" {
+                color = part.to_string();
             } else if after_slash {
                 size_parts.push(part);
             } else if matches!(part, "left" | "right" | "top" | "bottom" | "center") || css::length(part).is_some() {
                 position.push(part);
-            } else if let Some(p) = part.find('/') {
-                // `center/cover`
+            } else if let Some(p) = top_slash(part) {
+                // `center/cover` (not the slash of `rgb(0 0 0 / 50%)`)
                 position.push(&part[..p]);
                 size_parts.push(&part[p + 1..]);
                 after_slash = true;
-            } else if css::color(part).is_some() || part == "currentcolor" {
-                color = part.to_string();
             }
         }
         if !size_parts.is_empty() {
@@ -1961,6 +1975,12 @@ mod tests {
         assert_eq!(out["backgroundImage"], "url(a.png), linear-gradient(red, blue)");
         assert_eq!(out["backgroundSize"], "cover, auto");
         assert_eq!(out["backgroundColor"], "#000");
+        // The slash in a color is the color's.
+        background("hsl(37 70% 50% / 0.5)", &mut out);
+        assert_eq!((out["backgroundColor"].as_str(), out["backgroundSize"].as_str()), ("hsl(37 70% 50% / 0.5)", "auto"));
+        background("url(a.png) center/contain rgb(0 0 0 / 50%)", &mut out);
+        assert_eq!(out["backgroundSize"], "contain");
+        assert_eq!(out["backgroundColor"], "rgb(0 0 0 / 50%)");
     }
 
     #[test]
@@ -1978,5 +1998,7 @@ mod tests {
         expand("webkitMaskComposite", "source-in, xor", &mut out);
         assert_eq!(out["maskImage"], "linear-gradient(red, blue)");
         assert_eq!(out["maskComposite"], "intersect, exclude");
+        expand("mask", "url(m.svg) calc(100% / 3) 0/10px", &mut out);
+        assert_eq!((out["maskPosition"].as_str(), out["maskSize"].as_str()), ("calc(100% / 3) 0", "10px"));
     }
 }
