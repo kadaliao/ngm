@@ -153,3 +153,33 @@ fn composite(@builtin(global_invocation_id) id: vec3u) {
     }
     store(id.xy, out);
 }
+
+// A flat drawing in the source atlas (straight sRGB 8-bit), projected:
+// each output pixel center goes through the matrix in aux, params and
+// extra (rows) to where it is read from, bilinearly on premultiplied
+// values as a compositor filters them. Written straight, 8-bit.
+@compute @workgroup_size(16, 16)
+fn warp(@builtin(global_invocation_id) id: vec3u) {
+    if outside(id) { return; }
+    let p = vec3f(vec2f(id.xy) + 0.5, 1.0);
+    let h = vec3f(dot(k.aux.xyz, p), dot(k.params.xyz, p), dot(k.extra.xyz, p));
+    var out = vec4f(0.0);
+    if h.z > 0.0 {
+        let q = h.xy / h.z - 0.5;
+        let i = floor(q);
+        let f = q - i;
+        let n = vec2i(i);
+        let top = mix(premultiplied(n), premultiplied(n + vec2i(1, 0)), f.x);
+        let bottom = mix(premultiplied(n + vec2i(0, 1)), premultiplied(n + vec2i(1, 1)), f.x);
+        out = mix(top, bottom, f.y);
+    }
+    if out.a > 0.0 {
+        out = vec4f(clamp(out.rgb / out.a, vec3f(0.0), vec3f(1.0)), out.a);
+    }
+    store(id.xy, out);
+}
+
+fn premultiplied(q: vec2i) -> vec4f {
+    let c = load(q);
+    return vec4f(c.rgb * c.a, c.a);
+}

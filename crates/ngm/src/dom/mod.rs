@@ -233,11 +233,13 @@ struct Item<'d> {
     end: usize,
     /// Its children are in `order`, not the document's (a flex or grid box).
     reordered: bool,
+    /// The element it is in (for its `perspective`).
+    parent: Option<usize>,
 }
 
 impl<'d> Item<'d> {
     fn new(kind: Kind<'d>, style: Rc<Computed>, node: NodeId) -> Item<'d> {
-        Item { kind, style, node, children: Vec::new(), cb: None, probe: None, line_in: None, end: 0, reordered: false }
+        Item { kind, style, node, children: Vec::new(), cb: None, probe: None, line_in: None, end: 0, reordered: false, parent: None }
     }
 }
 
@@ -267,11 +269,14 @@ struct Piece {
     /// A box standing in the line (its item); `style` is then its parent's.
     atomic: Option<usize>,
     valign: display::VAlign,
+    /// The opacity of the inline elements it is in (the box's own is the
+    /// box's group's).
+    alpha: f32,
 }
 
 impl Piece {
     fn new(text: String, style: Rc<Computed>, decos: &Rc<Vec<usize>>) -> Piece {
-        Piece { text, style, decos: decos.clone(), before: 0.0, after: 0.0, atomic: None, valign: display::VAlign::Baseline }
+        Piece { text, style, decos: decos.clone(), before: 0.0, after: 0.0, atomic: None, valign: display::VAlign::Baseline, alpha: 1.0 }
     }
 }
 
@@ -362,7 +367,7 @@ impl<'d> Builder<'d, '_> {
             for (k, v) in decls {
                 support::check(k, v, &cx).map_err(|e| format!("{e}, on {}", describe(el)))?;
             }
-            paint::check_transform(&style, parent, self.viewport).map_err(|e| format!("{e}, on {}", describe(el)))?;
+            paint::check_transform(&style, self.viewport).map_err(|e| format!("{e}, on {}", describe(el)))?;
         }
         Ok(style)
     }
@@ -389,9 +394,10 @@ impl<'d> Builder<'d, '_> {
     /// elements with backgrounds, borders or padding stay in the line, as
     /// boxes drawn around their text.
     /// `around` is the style of what holds `el`, `raised` its
-    /// `vertical-align`, and `block` the item the line is in.
+    /// `vertical-align`, `alpha` the opacity of the inline elements
+    /// around it, and `block` the item the line is in.
     #[allow(clippy::too_many_arguments)]
-    fn inline(&mut self, el: &'d Element, style: &Rc<Computed>, around: &Rc<Computed>, raised: display::VAlign, block: usize, pieces: &mut Vec<Piece>, decos: &Rc<Vec<usize>>) -> Result<bool, String> {
+    fn inline(&mut self, el: &'d Element, style: &Rc<Computed>, around: &Rc<Computed>, raised: display::VAlign, alpha: f32, block: usize, pieces: &mut Vec<Piece>, decos: &Rc<Vec<usize>>) -> Result<bool, String> {
         if style.atomic || (style.display == Show::Inline && REPLACED.contains(&el.t.as_str())) {
             // A box of its own, standing in the line like a character.
             let a = self.element(el, style.clone(), Some(block))?;
@@ -433,6 +439,7 @@ impl<'d> Builder<'d, '_> {
         } else {
             decos.clone()
         };
+        let alpha = alpha * style.opacity;
         let mut kids = Vec::new();
         self.children(&el.c, style, &mut kids)?;
         for k in kids {
@@ -440,10 +447,11 @@ impl<'d> Builder<'d, '_> {
                 Child::Text(t, s) => {
                     let mut p = Piece::new(t.to_string(), s, &decos);
                     p.valign = raised;
+                    p.alpha = alpha;
                     pieces.push(p);
                     true
                 }
-                Child::Element(e, s) => self.inline(e, &s, style, raised, block, pieces, &decos)?,
+                Child::Element(e, s) => self.inline(e, &s, style, raised, alpha, block, pieces, &decos)?,
             };
             if !ok {
                 // Laid out as a box after all: what was made for the line
@@ -604,7 +612,7 @@ impl<'d> Builder<'d, '_> {
                 match k {
                     Child::Text(t, s) => pieces.push(Piece::new(t.to_string(), s, &Rc::default())),
                     Child::Element(e, s) => {
-                        if flow && self.inline(e, &s, &style, display::VAlign::Baseline, i, &mut pieces, &Rc::default())? {
+                        if flow && self.inline(e, &s, &style, display::VAlign::Baseline, 1.0, i, &mut pieces, &Rc::default())? {
                             continue;
                         }
                         if flow && !pieces.is_empty() && matches!(s.get("position"), Some("absolute" | "fixed")) {
@@ -653,6 +661,7 @@ impl<'d> Builder<'d, '_> {
         self.items[i].node = node;
         self.items[i].children = children;
         self.items[i].end = self.items.len();
+        self.items[i].parent = parent;
         if let Some(cb) = cb {
             // Laid out in its containing block, painted where it is.
             self.moved.entry(cb).or_default().push(node);
@@ -781,7 +790,7 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
             size: Some(s.font_size),
             weight: Some(s.font_weight),
             font: Some(s.font_family.to_string()),
-            color: Some(css::hex([fill[0], fill[1], fill[2], fill[3] * s.opacity])),
+            color: Some(css::hex([fill[0], fill[1], fill[2], fill[3] * p.alpha])),
             italic: Some(s.italic),
             letter_spacing: Some(s.letter_spacing),
             word_spacing: s.word_spacing,
@@ -789,7 +798,7 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
             features: s.features()?,
             stroke: (s.stroke_width > 0.0).then(|| {
                 let c = s.stroke_color.unwrap_or(s.color);
-                display::TextStroke { width: s.stroke_width, color: css::hex([c[0], c[1], c[2], c[3] * s.opacity]), first: s.stroke_first }
+                display::TextStroke { width: s.stroke_width, color: css::hex([c[0], c[1], c[2], c[3] * p.alpha]), first: s.stroke_first }
             }),
             decorations: s
                 .decorations
@@ -799,7 +808,7 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
                     over: d.over,
                     through: d.through,
                     style: d.style,
-                    color: css::hex([d.color[0], d.color[1], d.color[2], d.color[3] * s.opacity]),
+                    color: css::hex([d.color[0], d.color[1], d.color[2], d.color[3] * p.alpha]),
                     thickness: d.thickness,
                     offset: d.offset,
                     skip_ink: d.skip_ink,
@@ -1234,12 +1243,14 @@ mod tests {
         assert!(lower(r##"[{"t":"div","s":{"font":"menu"}}]"##).unwrap_err().contains("`font: menu`"));
         // Not shown, not drawn wrong.
         assert!(lower(r##"[{"t":"div","s":{"display":"none","float":"left"}}]"##).is_ok());
-        // 3D comes out flat, as Chromium has it, unless in perspective.
+        // 3D comes out flat, as Chromium has it, or in perspective; what
+        // passes behind the viewer stops.
         assert!(lower(r##"[{"t":"div","s":{"transform":"rotateY(60deg) rotateX(20deg)"}}]"##).is_ok());
-        assert!(lower(r##"[{"t":"div","s":{"transform":"perspective(500px) rotateY(30deg)"}}]"##).unwrap_err().starts_with("ngm can't draw a transform in perspective yet"));
-        let under = |t: &str| lower(&format!(r##"[{{"t":"div","s":{{"perspective":"800px"}},"c":[{{"t":"div","s":{{"transform":"{t}"}}}}]}}]"##));
+        assert!(lower(r##"[{"t":"div","s":{"width":50,"height":50,"transform":"perspective(500px) rotateY(30deg)"}}]"##).is_ok());
+        let under = |t: &str| lower(&format!(r##"[{{"t":"div","s":{{"perspective":"100px"}},"c":[{{"t":"div","s":{{"width":300,"height":50,"background":"red","transform":"{t}"}}}}]}}]"##));
         assert!(under("rotate(30deg) scale(2)").is_ok());
-        assert!(under("rotateY(30deg)").unwrap_err().contains("under the parent's `perspective: 800px`"));
+        assert!(under("rotateY(30deg)").is_ok());
+        assert!(under("rotateY(80deg)").unwrap_err().contains("passes behind the viewer"));
         // What Chromium drops (misspelled, a function it doesn't know)
         // is dropped, never an error.
         for (k, v) in [("transform", "wobble(2)"), ("display", "flexx"), ("float", "lefft"), ("textDecorationColor", "redd"), ("animation", "spin 1s 2s 3s")] {
@@ -1290,6 +1301,51 @@ mod tests {
             {"t":"div","s":{"width":20,"height":10,"marginRight":-10,"background":"#00ff00","position":"relative"}}]}]"##);
         let r = rects(&nodes);
         assert_eq!(r.iter().map(|(c, x, _)| (c.as_str(), *x)).collect::<Vec<_>>(), [("#00ff00ff", 0.0), ("#ff0000ff", 10.0)], "{r:?}");
+    }
+
+    #[test]
+    fn boxes_in_perspective() {
+        // A box turned under its parent's perspective is drawn flat, in a
+        // group that projects it; its opacity goes with the projection.
+        let nodes = lowered(r##"[{"t":"div","s":{"perspective":"500px","width":200,"height":100},"c":[
+            {"t":"div","s":{"width":200,"height":100,"background":"#f00","opacity":0.5,"transform":"rotateY(40deg)"}}]}]"##);
+        fn find(nodes: &[Node]) -> Option<&display::Group> {
+            nodes.iter().find_map(|n| match n {
+                Node::Group(g) if g.project.is_some() => Some(g),
+                Node::Group(g) => find(&g.children),
+                _ => None,
+            })
+        }
+        let g = find(&nodes).expect("a group in perspective");
+        assert_eq!(g.opacity, 0.5);
+        let h = g.project.unwrap();
+        // The middle stays where it was; the near edge grows.
+        let at = |x: f64, y: f64| {
+            let w = h[6] * x + h[7] * y + h[8];
+            ((h[0] * x + h[1] * y + h[2]) / w, (h[3] * x + h[4] * y + h[5]) / w)
+        };
+        let (cx, cy) = at(100.0, 50.0);
+        assert!((cx - 100.0).abs() < 1e-6 && (cy - 50.0).abs() < 1e-6, "{cx} {cy}");
+        let (_, top_left) = at(0.0, 0.0);
+        let (_, top_right) = at(200.0, 0.0);
+        assert!(top_left < -0.5 && top_right > 0.5, "{top_left} {top_right}");
+    }
+
+    #[test]
+    fn text_takes_the_opacity_of_inline_elements_only() {
+        // A box's own opacity is its group's; its text isn't faded again.
+        fn colors(nodes: &[Node], out: &mut Vec<String>) {
+            for n in nodes {
+                match n {
+                    Node::Group(g) => colors(&g.children, out),
+                    Node::Text(t) => out.extend(t.runs().iter().filter_map(|r| r.color.clone())),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        colors(&lowered(r##"[{"t":"div","s":{"opacity":0.5,"color":"#000"},"c":["a ",{"t":"span","s":{"opacity":0.5},"c":["b ",{"t":"b","s":{"opacity":0.5},"c":["c"]}]}]}]"##), &mut out);
+        assert_eq!(out, ["#000000ff", "#00000080", "#00000040"]);
     }
 
     #[test]

@@ -153,7 +153,7 @@ until explained:
 | Showcase | bench/tailwind3 | 60 | 1.56 |
 | Type | bench/fonts | 60 | 2.45 |
 | Media | bench/media | 60 | 3.86 |
-| Chart | bench/data | 80 | 1.20 |
+| Chart | bench/data | 80 | 1.13 |
 | Families | bench/data | 0 | 1.15 |
 | Compositing | bench/remotion | 30 | 1.36 |
 | Positioning | bench/remotion | 30 | 0.35 |
@@ -164,6 +164,7 @@ until explained:
 | Decorations | bench/remotion | 0 | 3.39 |
 | Breaks | bench/remotion | 0 | 2.78 |
 | Grids | bench/remotion | 0 | 0.24 |
+| Perspective | bench/remotion | 0 | 0.55 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -287,8 +288,9 @@ are noise: look at `uptime` first.
 - **A transform list is multiplied out in 3D, then flattened** (`css::matrix4`,
   `css::project`). Flattening each function on its own is wrong:
   `rotateY(60deg) rotateX(60deg)` shears. What is left after flattening
-  is affine unless something puts the page in perspective, which is an
-  error. Whether a back faces the viewer comes from the 4×4 matrix too
+  is affine unless something puts the box in perspective (the parent's
+  `perspective`, about its `perspective-origin`, or `perspective()`).
+  Whether a back faces the viewer comes from the 4×4 matrix too
   (`css::faces_back`, as Chromium does it): `rotateY(180deg)` does,
   `scaleX(-1)` doesn't, though both flatten to the same mirror.
 
@@ -360,6 +362,19 @@ are noise: look at `uptime` first.
   `sequence`, which puts each child's run of items (from its index to
   its `end`) in that order. Text and what is positioned absolutely
   count as 0.
+- **A box in perspective is drawn flat, then projected**, as a
+  compositor does it. `paint::placement` gives its group a 3×3
+  `project` matrix (the 4×4's x, y and w rows and columns); opacity
+  and blending go on that group, clips, masks and filters on one
+  inside it. The renderer treats it like a group with effects: its
+  content goes into a cell, as finely as the projection shows it where
+  it is largest, and the `warp` kernel reads each pixel of its area in
+  the frame from there through the inverse, bilinearly on premultiplied
+  sRGB values (as Chromium's compositor filters). Groups in
+  perspective inside it take a round each, as effects do.
+- **A box's own opacity is its group's**: text takes only the opacity of
+  the inline elements it is in (`Piece::alpha`). Text straight in a faded
+  box was faded twice.
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma
@@ -377,7 +392,8 @@ are noise: look at `uptime` first.
 - `word-break: keep-all` in Japanese: ICU4X breaks between 々 and a
   small kana, Chromium doesn't.
 - Chromium's 13px default size for `font-family: monospace` alone.
-- Perspective, floats (see README "Not yet").
+- `transform-style: preserve-3d`, a box in perspective that passes behind
+  the viewer, floats (see README "Not yet").
 - In a stacking context, the flow is painted box by box (background, then
   its text); Chromium paints all block backgrounds first, then all text.
   They differ only where a later block overlaps earlier text.

@@ -29,6 +29,8 @@ use crate::gpu::Gpu;
 use crate::text::Text;
 use effects::{Effects, Tex};
 
+const BEHIND: &str = "ngm can't draw a box that passes behind the viewer in perspective yet";
+
 /// Atlas sizes, smallest first. Vello copies the whole result atlas into
 /// its own each frame it changes, so a frame uses the smallest that fits;
 /// each size is allocated the first time a frame needs it.
@@ -44,7 +46,8 @@ struct Tier {
     image: ImageData,
 }
 
-/// A group with effects, as the first walk found it.
+/// A group with effects, or one seen in perspective, as the first walk
+/// found it.
 struct Layer {
     /// The pixels it covers in the frame, effects' reach included; None
     /// when nothing of it can be seen.
@@ -52,17 +55,98 @@ struct Layer {
     /// How much smaller than the frame it is drawn (`effects::prescale`).
     scale: u32,
     cell: (u32, u32),
-    /// How many groups with effects it is inside.
+    /// How many such groups it is inside.
     depth: usize,
+    /// For a group in perspective, how it is drawn flat and projected.
+    warp: Option<Warp>,
+}
+
+/// A group in perspective is drawn flat into its cell, `size` big, then
+/// each pixel of its area in the frame is read from the cell where
+/// `matrix` takes it.
+struct Warp {
+    size: (u32, u32),
+    /// From the group's own units to its cell's pixels (from the cell's corner).
+    flat: Affine,
+    /// From a pixel of the area (from its corner) to the cell (from its
+    /// corner), a 3×3 matrix by rows.
+    matrix: [f64; 9],
 }
 
 impl Layer {
-    /// Its size in the atlases.
+    /// Its size in the atlases: the flat drawing and the area both fit.
     fn size(&self) -> Option<(u32, u32)> {
         let s = self.scale as f64;
-        self.area.map(|a| ((a.width() / s).ceil() as u32, (a.height() / s).ceil() as u32))
+        let (w, h) = self.area.map(|a| ((a.width() / s).ceil() as u32, (a.height() / s).ceil() as u32))?;
+        Some(self.warp.as_ref().map_or((w, h), |p| (w.max(p.size.0), h.max(p.size.1))))
     }
 }
+
+/// 3×3 matrices by rows, for projections.
+type M3 = [f64; 9];
+
+fn m3(a: Affine) -> M3 {
+    let [a, b, c, d, e, f] = a.as_coeffs();
+    [a, c, e, b, d, f, 0.0, 0.0, 1.0]
+}
+
+fn mul3(a: &M3, b: &M3) -> M3 {
+    let mut out = [0.0; 9];
+    for r in 0..3 {
+        for c in 0..3 {
+            out[r * 3 + c] = (0..3).map(|k| a[r * 3 + k] * b[k * 3 + c]).sum();
+        }
+    }
+    out
+}
+
+fn inverse3(m: &M3) -> Option<M3> {
+    let [a, b, c, d, e, f, g, h, i] = *m;
+    let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let adj = [e * i - f * h, c * h - b * i, b * f - c * e, f * g - d * i, a * i - c * g, c * d - a * f, d * h - e * g, b * g - a * h, a * e - b * d];
+    Some(adj.map(|v| v / det))
+}
+
+/// Where `m` takes a point, and its W (positive in front of the viewer).
+fn apply3(m: &M3, p: Point) -> (Point, f64) {
+    let w = m[6] * p.x + m[7] * p.y + m[8];
+    (Point::new((m[0] * p.x + m[1] * p.y + m[2]) / w, (m[3] * p.x + m[4] * p.y + m[5]) / w), w)
+}
+
+/// The box `m` takes `r` to; None if part of it is behind the viewer.
+fn projected(m: &M3, r: Rect) -> Option<Rect> {
+    let mut out: Option<Rect> = None;
+    for p in [Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x0, r.y1), Point::new(r.x1, r.y1)] {
+        let (q, w) = apply3(m, p);
+        if w <= 1e-6 {
+            return None;
+        }
+        out = Some(out.map_or(Rect::from_points(q, q), |o| o.union_pt(q)));
+    }
+    out
+}
+
+/// How many pixels of the frame a unit of `r` covers at most under `m`
+/// (the largest stretch of the projection at its corners).
+fn stretch(m: &M3, r: Rect) -> f64 {
+    let mut most: f64 = 0.0;
+    for p in [Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x0, r.y1), Point::new(r.x1, r.y1)] {
+        let (q, w) = apply3(m, p);
+        // The Jacobian of (X / W, Y / W).
+        let j = [(m[0] - q.x * m[6]) / w, (m[1] - q.x * m[7]) / w, (m[3] - q.y * m[6]) / w, (m[4] - q.y * m[7]) / w];
+        let (a, b, c, d) = (j[0], j[1], j[2], j[3]);
+        let s = a * a + b * b + c * c + d * d;
+        let t = ((a * a + b * b - c * c - d * d).powi(2) + 4.0 * (a * c + b * d).powi(2)).sqrt();
+        most = most.max(((s + t) / 2.0).sqrt());
+    }
+    most
+}
+
+/// The largest side of a group in perspective drawn flat.
+const MAX_FLAT: f64 = 2048.0;
 
 pub struct Painter {
     pub gpu: Gpu,
@@ -203,6 +287,12 @@ impl Painter {
                 Node::Image { repeat: Some([x, y, width, height]), .. } | Node::Image { x, y, width, height, .. } => {
                     add(transform.transform_rect_bbox(Rect::new(*x, *y, x + width, y + height)))
                 }
+                Node::Group(g) if g.project.is_some() => {
+                    let m = mul3(&m3(transform * g.transform()), g.project.as_ref().unwrap());
+                    if let Some(flat) = self.bounds(&g.children, Affine::IDENTITY)? {
+                        add(projected(&m, flat).ok_or(BEHIND)?);
+                    }
+                }
                 Node::Group(g) => {
                     let t = transform * g.transform();
                     let reach: f64 = g.effects.iter().map(Effect::reach).sum::<f64>().ceil();
@@ -225,21 +315,49 @@ impl Painter {
 
     /// First walk: the area of every group with effects, in drawing order
     /// (a group before the groups inside it), and how deep each is.
-    fn measure(&mut self, nodes: &[Node], transform: Affine, depth: usize, out: &mut Vec<Layer>) -> Result<(), String> {
+    /// `view`: what can be seen of the space `transform` maps into (the
+    /// frame, or the flat drawing of a group in perspective).
+    fn measure(&mut self, nodes: &[Node], transform: Affine, view: Rect, depth: usize, out: &mut Vec<Layer>) -> Result<(), String> {
         for node in nodes {
             let Node::Group(g) = node else { continue };
             if hidden(g) {
                 continue;
             }
             let t = transform * g.transform();
-            if !g.effects.is_empty() {
+            if let Some(h) = &g.project {
+                if !g.effects.is_empty() || g.clip.is_some() || g.mask.is_some() {
+                    return Err("a group in perspective with effects, a clip or a mask of its own".into());
+                }
+                let m = mul3(&m3(t), h);
+                let flat = self.bounds(&g.children, Affine::IDENTITY)?;
+                let area = match flat {
+                    Some(f) => projected(&m, f).ok_or(BEHIND)?.intersect(view).expand(),
+                    None => Rect::ZERO,
+                };
+                let (Some(f), true) = (flat, area.width() >= 1.0 && area.height() >= 1.0) else {
+                    out.push(Layer { area: None, scale: 1, cell: (0, 0), depth, warp: None });
+                    self.measure(&g.children, Affine::IDENTITY, Rect::ZERO, depth + 1, out)?;
+                    continue;
+                };
+                // Drawn flat as finely as the projection shows it at its
+                // closest, within an atlas.
+                let k = stretch(&m, f).clamp(0.05, MAX_FLAT / f.width().max(f.height()).max(1.0));
+                let flat_at = Affine::scale(k) * Affine::translate((-f.x0, -f.y0));
+                let size = ((f.width() * k).ceil().max(1.0) as u32, (f.height() * k).ceil().max(1.0) as u32);
+                // A pixel of the area to the frame, to the group's units, to the cell.
+                let back = inverse3(&m).ok_or(BEHIND)?;
+                let matrix = mul3(&mul3(&m3(flat_at), &back), &m3(Affine::translate((area.x0, area.y0))));
+                out.push(Layer { area: Some(area), scale: 1, cell: (0, 0), depth, warp: Some(Warp { size, flat: flat_at, matrix }) });
+                let inside = Rect::new(0.0, 0.0, size.0 as f64, size.1 as f64);
+                self.measure(&g.children, flat_at, inside, depth + 1, out)?;
+            } else if !g.effects.is_empty() {
                 let reach: f64 = g.effects.iter().map(Effect::reach).sum::<f64>().ceil();
-                let visible = Rect::new(-reach, -reach, self.width as f64 + reach, self.height as f64 + reach);
+                let visible = view.inflate(reach, reach);
                 let area = self.bounds(&g.children, t)?.map(|b| b.inflate(reach, reach).intersect(visible).expand()).filter(|r| r.width() >= 1.0 && r.height() >= 1.0);
-                out.push(Layer { area, scale: effects::prescale(&g.effects), cell: (0, 0), depth });
-                self.measure(&g.children, t, depth + 1, out)?;
+                out.push(Layer { area, scale: effects::prescale(&g.effects), cell: (0, 0), depth, warp: None });
+                self.measure(&g.children, t, view, depth + 1, out)?;
             } else {
-                self.measure(&g.children, t, depth, out)?;
+                self.measure(&g.children, t, view, depth, out)?;
             }
         }
         Ok(())
@@ -395,6 +513,39 @@ impl Painter {
             let t = transform * g.transform();
             let faded = g.opacity < 1.0;
             let blend = g.blend.as_deref().map(blend_mode).transpose()?;
+            if g.project.is_some() {
+                // Drawn flat into its cell; the effects pass projects it
+                // into the result atlas, which is put down here.
+                let layer = &layers[*next];
+                *next += 1;
+                let (Some(area), Some(warp)) = (layer.area, &layer.warp) else {
+                    *next += count_layers(&g.children);
+                    continue;
+                };
+                let (cx, cy) = (layer.cell.0 as f64, layer.cell.1 as f64);
+                let flat = warp.flat;
+                let outside = std::mem::take(&mut self.held);
+                let drawn = self.emit(scenes, at + 1, &g.children, flat, Affine::translate((cx, cy)), layers, next, tier);
+                self.held = outside;
+                drawn?;
+                let held = if blend.is_some() { std::mem::take(&mut self.held) } else { Vec::new() };
+                let scene = &mut scenes[at];
+                let own = faded || blend.is_some();
+                if own {
+                    scene.push_layer(Fill::NonZero, blend.unwrap_or(Mix::Normal.into()), g.opacity.max(0.0) as f32, base, &area);
+                }
+                let image = ImageBrush::new(self.tiers[tier].as_ref().expect("the tier is allocated before drawing").image.clone());
+                let from_cell = Affine::translate((area.x0 - cx, area.y0 - cy));
+                scene.fill(Fill::NonZero, base, &image, Some(from_cell), &area);
+                if own {
+                    cut(scene, &held, base, &area);
+                    scene.pop_layer();
+                }
+                if blend.is_some() {
+                    self.held = held;
+                }
+                continue;
+            }
             let layered = g.effects.is_empty() && g.isolates();
             // Layers and clips cost Vello in every tile they cover: keep
             // them to what the group draws.
@@ -511,7 +662,8 @@ impl Painter {
         let folded = fold::fold(nodes);
         let nodes = folded.as_deref().unwrap_or(nodes);
         let mut layers = Vec::new();
-        self.measure(nodes, Affine::IDENTITY, 0, &mut layers)?;
+        let frame = Rect::new(0.0, 0.0, self.width as f64, self.height as f64);
+        self.measure(nodes, Affine::IDENTITY, frame, 0, &mut layers)?;
         let sizes: Vec<(u32, u32)> = layers.iter().filter_map(Layer::size).collect();
         let mut tier = 0;
         let mut extent = (0, 0);
@@ -541,7 +693,6 @@ impl Painter {
         // A browser blends what is at the top of the page with the page,
         // which is transparent; the background goes under it afterwards.
         let page = display::blends(nodes);
-        let frame = Rect::new(0.0, 0.0, self.width as f64, self.height as f64);
         if page {
             scenes[0].push_layer(Fill::NonZero, Mix::Normal, 1.0, Affine::IDENTITY, &frame);
         }
@@ -562,8 +713,10 @@ impl Painter {
             let t = self.tiers[tier].as_ref().expect("allocated in draw");
             self.vello.render_to_texture(&gpu.device, &gpu.queue, &scenes[depth + 1], &t.source_view, &params).map_err(|e| format!("Vello: {e}"))?;
             for (g, l) in groups.iter().zip(layers).filter(|(_, l)| l.depth == depth) {
-                if let Some(size) = l.size() {
-                    self.effects.layer(&g.effects, l.cell, size, tier, l.scale)?;
+                match (l.size(), &l.warp, l.area) {
+                    (Some(_), Some(w), Some(area)) => self.effects.warp(l.cell, w.size, (area.width() as u32, area.height() as u32), &w.matrix, tier)?,
+                    (Some(size), None, _) => self.effects.layer(&g.effects, l.cell, size, tier, l.scale)?,
+                    _ => {}
                 }
             }
             let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("effects") });
@@ -646,12 +799,13 @@ fn hidden(g: &Group) -> bool {
     g.opacity <= 0.0 || g.transform().determinant().abs() < 1e-12
 }
 
-/// How many groups with effects `nodes` hold, at any depth.
+/// How many groups with effects or in perspective `nodes` hold, at any
+/// depth.
 fn count_layers(nodes: &[Node]) -> usize {
     nodes
         .iter()
         .map(|n| match n {
-            Node::Group(g) => usize::from(!g.effects.is_empty()) + count_layers(&g.children),
+            Node::Group(g) => usize::from(!g.effects.is_empty() || g.project.is_some()) + count_layers(&g.children),
             _ => 0,
         })
         .sum()
@@ -678,8 +832,8 @@ fn clip_shape(c: &Clip, reach: Option<Rect>) -> (BezPath, Fill) {
     (path, Fill::EvenOdd)
 }
 
-/// Every group with effects, in drawing order, a group before those inside
-/// it (the order `measure` finds them).
+/// Every group with effects or in perspective, in drawing order, a group
+/// before those inside it (the order `measure` finds them).
 fn effect_groups(nodes: &[Node]) -> Vec<&Group> {
     let mut out = Vec::new();
     fn walk<'a>(nodes: &'a [Node], out: &mut Vec<&'a Group>) {
@@ -688,7 +842,7 @@ fn effect_groups(nodes: &[Node]) -> Vec<&Group> {
                 if hidden(g) {
                     continue;
                 }
-                if !g.effects.is_empty() {
+                if !g.effects.is_empty() || g.project.is_some() {
                     out.push(g);
                 }
                 walk(&g.children, out);

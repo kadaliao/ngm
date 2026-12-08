@@ -1300,14 +1300,6 @@ fn filters(c: &Computed, u: &Units) -> Vec<Effect> {
 
 // ---------------------------------------------------------------- transforms
 
-/// The element's transforms about its origin, for a `w` by `h` box.
-fn transform(c: &Computed, u: &Units, w: f64, h: f64) -> Affine {
-    match transform4(c, u, w, h) {
-        Ok(Some(m)) => css::project(&m).unwrap_or(Affine::IDENTITY),
-        _ => Affine::IDENTITY,
-    }
-}
-
 /// The element's transform as a 4×4 matrix: the `translate`, `rotate`
 /// and `scale` properties, then `transform`, about `transform-origin`.
 /// None for none; an error for what ngm can't read.
@@ -1367,21 +1359,14 @@ pub fn transform4(c: &Computed, u: &Units, w: f64, h: f64) -> Result<Option<css:
     Ok(Some(css::mul4(&css::mul4(&css::translate4(ox, oy, oz), &m), &css::translate4(-ox, -oy, -oz))))
 }
 
-/// What ngm can't draw of an element's transform: one it can't read, one
-/// that puts the page in perspective, or depth under a parent's
-/// `perspective`. Anything else in 3D comes out as Chromium flattens it.
-pub fn check_transform(c: &Computed, parent: &Computed, viewport: (f32, f32)) -> Result<(), String> {
-    let u = c.units(viewport);
-    let Some(m) = transform4(c, &u, 100.0, 100.0)? else { return Ok(()) };
-    let says = || ["translate", "rotate", "scale", "transform"].iter().filter_map(|k| c.get(k).filter(|v| *v != "none").map(|v| format!("{}: {v}", k))).collect::<Vec<_>>().join("; ");
-    if css::project(&m).is_none() {
-        return Err(format!("ngm can't draw a transform in perspective yet (`{}`)", says()));
-    }
-    let deep = m[2][0].abs() > 1e-9 || m[2][1].abs() > 1e-9 || m[2][3].abs() > 1e-9;
-    if let Some(p) = parent.get("perspective").filter(|p| deep && *p != "none") {
-        return Err(format!("ngm can't draw 3D transforms in perspective yet (`{}` under the parent's `perspective: {p}`)", says()));
-    }
-    Ok(())
+/// What ngm can't draw of an element's transform: one it can't read.
+pub fn check_transform(c: &Computed, viewport: (f32, f32)) -> Result<(), String> {
+    transform4(c, &c.units(viewport), 100.0, 100.0).map(|_| ())
+}
+
+/// The element's transforms as its style gives them, for messages.
+fn transform_says(c: &Computed) -> String {
+    ["translate", "rotate", "scale", "transform"].iter().filter_map(|k| c.get(k).filter(|v| *v != "none").map(|v| format!("{}: {v}", k))).collect::<Vec<_>>().join("; ")
 }
 
 // ---------------------------------------------------------------- lowering
@@ -1454,6 +1439,41 @@ impl Lowering<'_, '_> {
             self.item(i, &mut flow, &mut layered, false)?;
         }
         Ok(stack(flow, layered, None))
+    }
+
+    /// How box `i`, at `at` in its parent and `size` big, is placed in
+    /// its parent: its transform, in the parent's `perspective` if it has
+    /// one. Ok: a projection (`display::Group::project`); Err: a plain
+    /// affine map.
+    fn placement(&self, i: usize, s: &Computed, u: &Units, at: (f64, f64), size: (f64, f64)) -> Result<Result<[f64; 9], Affine>, String> {
+        let (w, h) = size;
+        let Some(own) = transform4(s, u, w, h).ok().flatten() else { return Ok(Err(Affine::translate(at))) };
+        let mut m = css::mul4(&css::translate4(at.0, at.1, 0.0), &own);
+        let parent = self.items[i].parent.map(|p| &self.items[p]);
+        if let Some(p) = parent {
+            let ps = &p.style;
+            if let Some(d) = ps.get("perspective").filter(|v| *v != "none") {
+                let pu = ps.units(self.viewport);
+                let d = css::length(d).and_then(|l| l.px(&pu, 0.0)).map(f64::from).ok_or_else(|| format!("ngm can't read `perspective: {d}`"))?;
+                let l = self.taffy.layout(p.node).map_err(|e| e.to_string())?;
+                let (ox, oy) = position_of(ps.get("perspectiveOrigin").unwrap_or("50% 50%"), &pu, l.size.width as f64, l.size.height as f64);
+                // perspective(d) about the origin; under 1px, Chromium takes 1px.
+                let mut p4 = css::IDENTITY4;
+                p4[3][2] = -1.0 / d.max(1.0);
+                let p4 = css::mul4(&css::mul4(&css::translate4(ox, oy, 0.0), &p4), &css::translate4(-ox, -oy, 0.0));
+                m = css::mul4(&p4, &m);
+            }
+        }
+        if let Some(a) = css::project(&m) {
+            return Ok(Err(a));
+        }
+        // The plane z = 0 of the box: (x, y, 1) to (X, Y, W).
+        let h3 = [m[0][0], m[0][1], m[0][3], m[1][0], m[1][1], m[1][3], m[3][0], m[3][1], m[3][3]];
+        let behind = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].iter().any(|(x, y)| h3[6] * x + h3[7] * y + h3[8] <= 1e-6);
+        if behind {
+            return Err(format!("ngm can't draw a box that passes behind the viewer in perspective yet (`{}`)", transform_says(s)));
+        }
+        Ok(Ok(h3))
     }
 
     /// Where box `i` is from its parent.
@@ -1600,8 +1620,10 @@ impl Lowering<'_, '_> {
             return Ok(());
         }
         let mut g = group(children);
-        let m = Affine::translate((x, y)) * transform(&s, &u, w, h);
-        g.matrix = Some(m.as_coeffs());
+        let placed = self.placement(i, &s, &u, (x, y), (w, h))?;
+        if let Err(m) = placed {
+            g.matrix = Some(m.as_coeffs());
+        }
         g.opacity = s.opacity as f64;
         g.effects = filters(&s, &u);
         g.blend = s.get("mixBlendMode").filter(|v| *v != "normal").map(str::to_string);
@@ -1620,6 +1642,16 @@ impl Lowering<'_, '_> {
             }
             g.mask = Some(mask);
             g.luminance = luminance;
+        }
+        if let Ok(h) = placed {
+            // Seen in perspective: drawn flat, then projected; how it
+            // goes onto what is under it goes with the projection.
+            let mut outer = group(Vec::new());
+            outer.project = Some(h);
+            outer.opacity = std::mem::replace(&mut g.opacity, 1.0);
+            outer.blend = g.blend.take();
+            outer.children = vec![Node::Group(g)];
+            g = outer;
         }
         if sc || s.positioned {
             let n = self.seq[i];
@@ -1731,7 +1763,10 @@ impl Lowering<'_, '_> {
         if !inner.is_empty() {
             let u = item.style.units(self.viewport);
             let mut g = group(inner);
-            g.matrix = Some((Affine::translate((x, y)) * transform(&item.style, &u, w, h)).as_coeffs());
+            match self.placement(i, &item.style.clone(), &u, (x, y), (w, h))? {
+                Err(m) => g.matrix = Some(m.as_coeffs()),
+                Ok(_) => return Err(format!("ngm can't draw text in perspective inside `background-clip: text` yet (`{}`)", transform_says(&item.style))),
+            }
             out.push(Node::Group(g));
         }
         Ok(())

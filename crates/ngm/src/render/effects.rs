@@ -43,6 +43,9 @@ enum Kernel {
     Blur,
     Composite,
     CompositeFinal,
+    /// Projects a flat drawing into the result atlas (8-bit, like
+    /// CompositeFinal).
+    Warp,
 }
 
 struct Dispatch {
@@ -178,6 +181,7 @@ impl Effects {
         pipelines.insert(Kernel::Blur, pipeline(&f16, &layout_f16, "blur"));
         pipelines.insert(Kernel::Composite, pipeline(&f16, &layout_f16, "composite"));
         pipelines.insert(Kernel::CompositeFinal, pipeline(&u8, &layout_u8, "composite"));
+        pipelines.insert(Kernel::Warp, pipeline(&u8, &layout_u8, "warp"));
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("effect uniforms"),
             size: RECORD * RECORDS,
@@ -339,12 +343,24 @@ impl Effects {
         Ok(())
     }
 
+    /// Queues the projection of a flat drawing `flat` big, at `cell` in
+    /// source atlas `tier`, into an area `size` big at the same place in
+    /// the result atlas: `matrix` (3×3, by rows) takes each pixel center of
+    /// the area to where it is read from in the drawing, bilinearly.
+    pub fn warp(&mut self, cell: (u32, u32), flat: (u32, u32), size: (u32, u32), matrix: &[f64; 9], tier: usize) -> Result<(), String> {
+        let (cx, cy) = (cell.0 as f32, cell.1 as f32);
+        let row = |r: usize| [matrix[r * 3] as f32, matrix[r * 3 + 1] as f32, matrix[r * 3 + 2] as f32, 0.0];
+        let sizes = [size.0 as f32, size.1 as f32, flat.0 as f32, flat.1 as f32];
+        self.push(Kernel::Warp, Tex::Source(tier), Tex::Source(tier), Tex::Result(tier), [sizes, [cx, cy, cx, cy], row(0), row(1), row(2), [0.0; 4]])
+    }
+
     fn bind(&mut self, device: &wgpu::Device, d: &Dispatch) -> wgpu::BindGroup {
-        let key = (if d.kernel == Kernel::CompositeFinal { Kernel::CompositeFinal } else { Kernel::Load }, d.src, d.aux, d.dst);
+        let eight = matches!(d.kernel, Kernel::CompositeFinal | Kernel::Warp);
+        let key = (if eight { Kernel::CompositeFinal } else { Kernel::Load }, d.src, d.aux, d.dst);
         if let Some(b) = self.binds.get(&key) {
             return b.clone();
         }
-        let layout = if d.kernel == Kernel::CompositeFinal { &self.layout_u8 } else { &self.layout_f16 };
+        let layout = if eight { &self.layout_u8 } else { &self.layout_f16 };
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("effects"),
             layout,

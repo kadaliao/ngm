@@ -482,6 +482,13 @@ pub struct Group {
     /// Replaces x, y, rotate, scale and the origin: [a, b, c, d, e, f].
     #[serde(default)]
     pub matrix: Option<[f64; 6]>,
+    /// Seen in perspective: a 3×3 matrix, by rows, taking a point of the
+    /// group's (x, y, 1) to its parent's (X, Y, W), at (X / W, Y / W).
+    /// Applies after `matrix`. W must be positive over what the group
+    /// holds; such a group has no clip, mask or effects of its own (put
+    /// them on a group inside it).
+    #[serde(default)]
+    pub project: Option<[f64; 9]>,
     /// Draws only inside (or, with `exclude`, outside) this shape, in the
     /// group's own units.
     #[serde(default)]
@@ -538,6 +545,7 @@ impl Group {
             opacity: 1.0,
             effects: Vec::new(),
             matrix: None,
+            project: None,
             clip: None,
             mask: None,
             luminance: false,
