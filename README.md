@@ -7,7 +7,9 @@ Compositions are React components, written the way
 embedded JavaScript engine, lays out their elements as a browser would
 (CSS boxes, flexbox, grid, text), draws each frame with
 [Vello](https://github.com/linebender/vello), and encodes it in the same
-process: no browser, no screenshots, no pipe to `ffmpeg`.
+process: no browser, no screenshots, no pipe to `ffmpeg`. (ffmpeg comes
+in only to decode video and sound formats macOS can't, such as WebM; see
+below.)
 
 ```tsx
 import { AbsoluteFill, Composition, registerRoot, spring, useCurrentFrame, useVideoConfig } from "remotion";
@@ -101,6 +103,12 @@ cargo build --release
 
 `cargo build --release --no-default-features` builds without x264 (the
 hardware encoder only).
+
+ffmpeg is not needed to render, and isn't bundled. Only a composition that
+uses WebM, MKV, Ogg, Opus or FLAC files needs it installed (`brew install
+ffmpeg`, or `$NGM_FFMPEG` set to an ffmpeg binary); without it, such a render
+stops with an error that says so. MP4, MOV, M4A, MP3, WAV and AAC are
+decoded by macOS.
 
 An entry file either registers compositions, as a Remotion project's does
 (`registerRoot` with `<Composition>`, `<Still>`, `<Folder>`), or exports
@@ -202,8 +210,8 @@ or a function of the frame) work as Remotion documents them. Files come from
 `staticFile()`, imports or URLs (downloaded once, like fonts). MP4, MOV,
 M4A, MP3, WAV and AAC are decoded by macOS (in hardware for H.264, HEVC and
 ProRes); WebM (VP8, VP9 and AV1, with alpha), MKV, Ogg, Opus and FLAC by
-ffmpeg, which those need installed (`brew install ffmpeg`, or
-`$NGM_FFMPEG`). Frames are exact: the frame shown is the one that starts at
+ffmpeg, which you install yourself for those (`brew install ffmpeg`;
+Remotion bundles its own, ngm doesn't). Frames are exact: the frame shown is the one that starts at
 or before the time, where a browser's video element may land a frame off.
 Playback rates other than 1 change pitch with speed. [`bench/media`](bench/media)
 is the test (`./make-assets.sh` makes its files).

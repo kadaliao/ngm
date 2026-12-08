@@ -80,7 +80,7 @@ pub fn info(path: &Path) -> Result<Info, String> {
             Err(e) => ff::info(path).map_err(|f| format!("{}: {e}; ffmpeg: {f}", path.display()))?,
         }
     } else {
-        ff::info(path)?
+        ff::info(path).map_err(|e| format!("{}: {e}", path.display()))?
     };
     cache.lock().unwrap().insert(path.to_path_buf(), info.clone());
     Ok(info)
@@ -683,17 +683,35 @@ mod av {
 mod ff {
     use super::*;
 
-    /// The ffmpeg to run: $NGM_FFMPEG, then PATH, then Homebrew's.
+    /// The ffmpeg (or ffprobe) to run: $NGM_FFMPEG ($NGM_FFPROBE, or the
+    /// ffprobe beside $NGM_FFMPEG), then PATH, then Homebrew's.
     pub fn program(name: &str) -> Result<PathBuf, String> {
-        if let Some(p) = std::env::var_os(if name == "ffmpeg" { "NGM_FFMPEG" } else { "NGM_FFPROBE" }) {
-            return Ok(PathBuf::from(p));
-        }
+        let var = |v: &str| std::env::var_os(v).filter(|p| !p.is_empty()).map(PathBuf::from);
         let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
         dirs.extend([PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]);
-        dirs.into_iter()
-            .map(|d| d.join(name))
-            .find(|p| p.is_file())
-            .ok_or_else(|| format!("decoding this file needs {name}, which isn't installed (brew install ffmpeg; or set NGM_FFMPEG)"))
+        find(name, var("NGM_FFMPEG"), var("NGM_FFPROBE"), &dirs)
+    }
+
+    fn find(name: &str, ffmpeg: Option<PathBuf>, ffprobe: Option<PathBuf>, dirs: &[PathBuf]) -> Result<PathBuf, String> {
+        let given = if name == "ffmpeg" { ffmpeg.clone() } else { ffprobe.or_else(|| ffmpeg.as_ref().and_then(|f| Some(f.parent()?.join(name)))) };
+        if let Some(p) = given {
+            return if p.is_file() { Ok(p) } else { Err(format!("{} (from {}) isn't a file", p.display(), if name == "ffmpeg" { "NGM_FFMPEG" } else { "NGM_FFPROBE or NGM_FFMPEG" })) };
+        }
+        dirs.iter().map(|d| d.join(name)).find(|p| p.is_file()).ok_or_else(|| {
+            format!(
+                "this kind of file is decoded by ffmpeg, which isn't installed. Install it (`brew install ffmpeg`) and render again, \
+                 or set NGM_FFMPEG to an ffmpeg binary. (MP4, MOV, M4A, MP3, WAV and AAC need nothing: macOS decodes them.)"
+            )
+        })
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn missing_ffmpeg_says_how_to_get_it() {
+        let e = find("ffprobe", None, None, &[]).unwrap_err();
+        assert!(e.contains("brew install ffmpeg"), "{e}");
+        let e = find("ffprobe", Some(PathBuf::from("/nowhere/ffmpeg")), None, &[]).unwrap_err();
+        assert!(e.contains("/nowhere/ffprobe"), "{e}");
     }
 
     #[derive(Deserialize)]
