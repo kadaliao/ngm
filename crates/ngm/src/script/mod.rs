@@ -795,6 +795,33 @@ mod tests {
     }
 
     #[test]
+    fn springs_move_as_remotions_do() {
+        // Values read off Remotion's render of bars as wide as springs:
+        // from critical damping up, all move as a critically damped one.
+        let dir = temp("springs");
+        let path = write(
+            &dir,
+            "S.tsx",
+            r##"import { Composition, registerRoot, spring, measureSpring } from "remotion";
+            const fps = 30;
+            const at = (frame: number, config: object) => spring({ frame, fps, config }).toFixed(3);
+            const C = () => <div>{[
+              at(3, { damping: 200 }), at(10, { damping: 200 }), at(10, { damping: 20 }), at(3, {}),
+              at(3, { damping: 100, stiffness: 300, mass: 0.5 }),
+              spring({ frame: 12, fps, config: { damping: 200 }, durationInFrames: 40 }).toFixed(3),
+              measureSpring({ fps, config: { damping: 200 } }), measureSpring({ fps }),
+            ].join(" ")}</div>;
+            registerRoot(() => <Composition id="S" component={C} width={16} height={16} fps={fps} durationInFrames={1} />);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(None, None).unwrap();
+        let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
+        let text = serde_json::to_string(&dom).unwrap();
+        assert!(text.contains("0.264 0.845 0.845 0.340 0.702 0.669 23 28"), "{text}");
+    }
+
+    #[test]
     fn drawing_api_runs() {
         let dir = temp("draw");
         let path = write(

@@ -386,14 +386,10 @@ function springAt(t, { damping, mass, stiffness }) {
     const wd = w0 * Math.sqrt(1 - zeta * zeta);
     return 1 - Math.exp(-zeta * w0 * t) * (Math.cos(wd * t) + ((zeta * w0) / wd) * Math.sin(wd * t));
   }
-  if (zeta === 1) return 1 - Math.exp(-w0 * t) * (1 + w0 * t);
-  const s = w0 * Math.sqrt(zeta * zeta - 1);
-  const r1 = -zeta * w0 + s;
-  const r2 = -zeta * w0 - s;
-  // x(0) = 0, x'(0) = 0 for x = 1 + c1 e^(r1 t) + c2 e^(r2 t).
-  const c2 = r1 / (r2 - r1);
-  const c1 = -1 - c2;
-  return 1 + c1 * Math.exp(r1 * t) + c2 * Math.exp(r2 * t);
+  // From critical damping up, Remotion's spring moves as a critically
+  // damped one: more damping doesn't slow it (measured against Remotion's
+  // render, bench/remotion; `damping: 200` is the usual no-bounce spring).
+  return 1 - Math.exp(-w0 * t) * (1 + w0 * t);
 }
 
 /** Frames until a spring stays within `threshold` of where it ends. */
