@@ -1187,7 +1187,7 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
     }
     let places = places(&b, &top, &boxes)?;
     let seq = sequence(&b.items);
-    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places, seq: &seq, contexts: Vec::new() };
+    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places, seq: &seq, contexts: Vec::new(), origin: (0.0, 0.0) };
     painter.page(&top)
 }
 
@@ -1723,14 +1723,15 @@ mod tests {
     fn pictures_stretch_in_flex_lines() {
         // A picture or canvas with no size of its own across a flex line is
         // stretched over it, and its other size follows its proportions,
-        // as in Chromium; in a grid it keeps its own size.
+        // as in Chromium; in a grid it keeps its own size. (Its background
+        // is painted snapped: 214.29 high is 214.)
         let canvas = r##"{"t":"canvas","a":{"width":280,"height":200},"s":{"background":"#f00"STYLE}}"##;
         for (container, style, size) in [
-            (r##""display":"flex","flexDirection":"column","width":300"##, "", (300.0, 214.28571)),
+            (r##""display":"flex","flexDirection":"column","width":300"##, "", (300.0, 214.0)),
             (r##""display":"flex","flexDirection":"column","width":300"##, r##","height":100"##, (300.0, 100.0)),
             (r##""display":"flex","height":300"##, "", (420.0, 300.0)),
             (r##""display":"flex","flexDirection":"column","width":300"##, r##","width":280"##, (280.0, 200.0)),
-            (r##""display":"flex","flexDirection":"column","width":200"##, "", (200.0, 142.85715)),
+            (r##""display":"flex","flexDirection":"column","width":200"##, "", (200.0, 143.0)),
             (r##""display":"grid","width":300,"gridTemplateColumns":"300px""##, "", (280.0, 200.0)),
         ] {
             let json = format!(r##"[{{"t":"div","s":{{{container}}},"c":[{}]}}]"##, canvas.replace("STYLE", style));
@@ -1744,6 +1745,31 @@ mod tests {
             let got = red(&lowered(&json));
             assert!(got.is_some_and(|(w, h)| (w - size.0).abs() < 0.01 && (h - size.1).abs() < 0.01), "{container} {style}: {got:?}");
         }
+    }
+
+    #[test]
+    fn painted_edges_snap_to_pixels() {
+        // Chromium paints a box's background, borders, shadows, outline,
+        // overflow clip and pictures with each edge rounded to the page's
+        // pixels, where the box is in the page; a transform moves the
+        // snapped box (translateX(0.5px) leaves it between pixels).
+        let json = r##"[{"t":"div","s":{"paddingLeft":10.3,"paddingTop":10.6},"c":[
+            {"t":"div","s":{"width":20.4,"height":10.5,"background":"#f00"}},
+            {"t":"div","s":{"marginLeft":0.4,"width":20,"height":10,"background":"#0f0","transform":"translateX(0.5px)"}}]}]"##;
+        fn found(nodes: &[Node], m: Affine, fill: &str) -> Option<vello::kurbo::Rect> {
+            nodes.iter().find_map(|n| match n {
+                Node::Group(g) => found(&g.children, m * g.transform(), fill),
+                Node::Rect { x, y, width, height, style, .. } if matches!(&style.fill, Some(display::Paint::Color(c)) if c == fill) => {
+                    Some(m.transform_rect_bbox(vello::kurbo::Rect::new(*x, *y, x + width, y + height)))
+                }
+                _ => None,
+            })
+        }
+        let nodes = lowered(json);
+        let red = found(&nodes, Affine::IDENTITY, "#ff0000ff").unwrap();
+        assert!((red.x0 - 10.0).abs() < 1e-3 && (red.y0 - 11.0).abs() < 1e-3 && (red.x1 - 31.0).abs() < 1e-3 && (red.y1 - 21.0).abs() < 1e-3, "{red:?}");
+        let green = found(&nodes, Affine::IDENTITY, "#00ff00ff").unwrap();
+        assert!((green.x0 - 11.5).abs() < 1e-3 && (green.x1 - 31.5).abs() < 1e-3, "{green:?}");
     }
 
     /// Each text node's first span, and where the text's box starts on the

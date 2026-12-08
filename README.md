@@ -213,21 +213,21 @@ styles:
 
 To check the CSS against Chromium, [`bench/remotion/src/Features.tsx`](bench/remotion/src/Features.tsx)
 has a tile for each feature above; `python3 bench/compare.py Features`
-renders it with both and reports the difference (now 0.9/255 on average,
+renders it with both and reports the difference (now 0.7/255 on average,
 nearly all of it text anti-aliasing). [`bench/tailwind`](bench/tailwind) is
 a Tailwind 4 project set up as Remotion's template does, with lucide-react,
 clsx and tailwind-merge: `python3 bench/compare.py Showcase --project
-bench/tailwind` (about 1.5/255).
+bench/tailwind` (about 1.4/255).
 [`Compositing.tsx`](bench/remotion/src/Compositing.tsx) does the same for
 blend modes, masks and gradients (`python3 bench/compare.py Compositing`,
-about 1.4/255), and [`Positioning.tsx`](bench/remotion/src/Positioning.tsx)
+about 0.8/255), and [`Positioning.tsx`](bench/remotion/src/Positioning.tsx)
 for containing blocks, z-index and clipping (about 0.4/255);
 [`Borders.tsx`](bench/remotion/src/Borders.tsx) for border and outline
 styles (about 0.5/255);
 [`Decorations.tsx`](bench/remotion/src/Decorations.tsx) for text
 decorations (about 3.4/255, nearly all of it the text itself);
 [`Breaks.tsx`](bench/remotion/src/Breaks.tsx) for where lines break
-(about 3.0/255); [`Grids.tsx`](bench/remotion/src/Grids.tsx) for grids
+(about 2.7/255); [`Grids.tsx`](bench/remotion/src/Grids.tsx) for grids
 placed by name and `order` (about 0.2/255);
 [`Perspective.tsx`](bench/remotion/src/Perspective.tsx) for boxes turned
 in perspective and in `preserve-3d` (about 0.8/255);
@@ -268,7 +268,7 @@ goes in the canvas's box as Chromium puts it there (scaled bilinearly,
 filters on a canvas aren't done yet and stop the render; so does reading
 its pixels back (`getImageData`, `toDataURL`), which ngm can't do: it draws
 on the GPU after the frame is made. WebGL is an error.
-[`Canvas.tsx`](bench/remotion/src/Canvas.tsx) is the test (about 0.6/255).
+[`Canvas.tsx`](bench/remotion/src/Canvas.tsx) is the test (about 0.5/255).
 
 CSS ngm can't draw yet stops the render with an error that names the
 property, the value and the element (`ngm can't do \`float: left\` yet (use

@@ -148,29 +148,29 @@ until explained:
 
 | Composition | Project | Frame | Mean diff |
 |---|---|---|---|
-| Features | bench/remotion | 60 | 0.90 |
-| Cards | bench/remotion | 30 | 0.96 |
-| Dense | bench/remotion | 30 | 2.56 |
-| Showcase | bench/tailwind (v4) | 60 | 1.51 |
-| Showcase | bench/tailwind3 | 60 | 1.56 |
+| Features | bench/remotion | 60 | 0.70 |
+| Cards | bench/remotion | 30 | 0.95 |
+| Dense | bench/remotion | 30 | 2.52 |
+| Showcase | bench/tailwind (v4) | 60 | 1.43 |
+| Showcase | bench/tailwind3 | 60 | 1.46 |
 | Type | bench/fonts | 60 | 2.45 |
 | Media | bench/media | 60 | 3.86 |
-| Chart | bench/data | 80 | 1.13 |
+| Chart | bench/data | 80 | 0.82 |
 | Families | bench/data | 0 | 1.15 |
-| Compositing | bench/remotion | 30 | 1.36 |
+| Compositing | bench/remotion | 30 | 0.84 |
 | Positioning | bench/remotion | 30 | 0.35 |
 | Clipping | bench/remotion | 30 | 0.32 |
-| Typography | bench/remotion | 60 | 1.51 |
-| Transforms | bench/remotion | 60 | 0.40 |
+| Typography | bench/remotion | 60 | 1.50 |
+| Transforms | bench/remotion | 60 | 0.33 |
 | Borders | bench/remotion | 0 | 0.50 |
 | Decorations | bench/remotion | 0 | 3.39 |
-| Breaks | bench/remotion | 0 | 2.98 |
-| Grids | bench/remotion | 0 | 0.24 |
+| Breaks | bench/remotion | 0 | 2.73 |
+| Grids | bench/remotion | 0 | 0.21 |
 | Perspective | bench/remotion | 0 | 0.78 |
 | Generated | bench/remotion | 0 | 0.25 |
-| Leading | bench/remotion | 0 | 0.77 |
+| Leading | bench/remotion | 0 | 0.75 |
 | Stage | bench/remotion | 0 | 1.01 |
-| Canvas | bench/remotion | 0 | 0.61 |
+| Canvas | bench/remotion | 0 | 0.48 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -472,6 +472,16 @@ are noise: look at `uptime` first.
   size across a flex line is stretched over it, and its other size
   follows its proportions (Taffy does that once the attributes aren't
   given as sizes); in a grid it keeps its own.
+- **Chromium paints boxes snapped to pixels**: a background, border,
+  shadow, outline, overflow clip, picture, `<svg>`, canvas, and an inline
+  element's background have each edge rounded (halves away from zero)
+  where it is in the page, transforms left out (`paint::snapped`, from
+  `Lowering::origin`); a transform then moves the snapped box, so
+  `translateX(0.5px)` leaves it between pixels. The padding box is the
+  snapped border box less the borders; the content box is snapped on its
+  own. Text, clip paths and masks aren't snapped. Drawn as laid out, a
+  box at 10.5 had soft edges where Chromium's are hard: Compositing fell
+  from 1.36 to 0.84, Chart from 1.13 to 0.82.
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma

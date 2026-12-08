@@ -1547,6 +1547,18 @@ pub struct Lowering<'a, 'd> {
     pub seq: &'a [usize],
     /// The 3D rendering contexts being collected, innermost last.
     pub contexts: Vec<Context3>,
+    /// Where the box whose children are being lowered is in the page,
+    /// leaving transforms out: what its children's edges are snapped by.
+    pub origin: (f64, f64),
+}
+
+/// `r`, in the coordinates of a box at `o` in the page, with each edge
+/// moved to the nearest whole pixel of the page (halves away from zero),
+/// as Chromium paints boxes: backgrounds, borders, shadows, outlines,
+/// overflow clips and pictures. Transforms move what is snapped after.
+fn snapped(o: (f64, f64), r: KRect) -> KRect {
+    let at = |o: f64, v: f64| (o + v).round() - o;
+    KRect::new(at(o.0, r.x0), at(o.1, r.y0), at(o.0, r.x1), at(o.1, r.y1))
 }
 
 /// A box painted in the stacking context it belongs to rather than inside
@@ -1673,18 +1685,24 @@ impl Lowering<'_, '_> {
         let pad = [l.padding.top as f64, l.padding.right as f64, l.padding.bottom as f64, l.padding.left as f64];
         let padding_box = KRect::new(border[3], border[0], w - border[1], h - border[2]);
         let content_box = KRect::new(padding_box.x0 + pad[3], padding_box.y0 + pad[0], padding_box.x1 - pad[1], padding_box.y1 - pad[2]);
+        // What is painted is snapped to the page's pixels: the border box,
+        // the padding box inside it (borders are whole pixels), and the
+        // content box on its own. Clip paths and masks aren't.
+        let o = (self.origin.0 + x, self.origin.1 + y);
+        let (bx_p, content_p) = (snapped(o, bx), snapped(o, content_box));
+        let padding_p = KRect::new(bx_p.x0 + border[3], bx_p.y0 + border[0], bx_p.x1 - border[1], bx_p.y1 - border[2]);
         let r = radii(&s, &u, w, h);
         let r_padding = inner(&r, border);
         let r_content = inner(&r_padding, pad);
         let mut children = Vec::new();
         let text_clip = s.get("backgroundClip") == Some("text");
         if s.visible {
-            self.outer_shadows(&s, &u, bx, &r, &mut children);
+            self.outer_shadows(&s, &u, bx_p, &r, &mut children);
             let mut back = Vec::new();
             let (paint_box, paint_r) = match s.get("backgroundClip") {
-                Some("padding-box") => (padding_box, r_padding),
-                Some("content-box") => (content_box, r_content),
-                _ => (bx, r),
+                Some("padding-box") => (padding_p, r_padding),
+                Some("content-box") => (content_p, r_content),
+                _ => (bx_p, r),
             };
             if let Some(c) = s.color_of("backgroundColor").filter(|c| c[3] > 0.0) {
                 back.push(shape(paint_box, &paint_r, Paint::Color(hex(c))));
@@ -1696,9 +1714,9 @@ impl Lowering<'_, '_> {
                 let repeats = css::split(s.get("backgroundRepeat").unwrap_or("repeat"), ',');
                 let pick = |v: &[&str], i: usize, d: &'static str| -> String { if v.is_empty() { d.to_string() } else { v[i % v.len()].to_string() } };
                 let origin = match s.get("backgroundOrigin") {
-                    Some("border-box") => bx,
-                    Some("content-box") => content_box,
-                    _ => padding_box,
+                    Some("border-box") => bx_p,
+                    Some("content-box") => content_p,
+                    _ => padding_p,
                 };
                 let assets = self.assets;
                 let mut picture = |src: &str| -> Result<(String, (u32, u32)), String> {
@@ -1723,25 +1741,25 @@ impl Lowering<'_, '_> {
             } else {
                 children.extend(back);
             }
-            self.border(&s, &u, bx, &r, border, padding_box, &r_padding, &mut children);
-            self.inset_shadows(&s, &u, padding_box, &r_padding, &mut children);
+            self.border(&s, &u, bx_p, &r, border, padding_p, &r_padding, &mut children);
+            self.inset_shadows(&s, &u, padding_p, &r_padding, &mut children);
         }
         let mut content = Vec::new();
         match &item.kind {
             Kind::Image(el, path, (nw, nh)) => {
                 if s.visible {
                     let _ = el;
-                    self.picture(&s, &u, path, (*nw as f64, *nh as f64), content_box, &r_content, &mut content);
+                    self.picture(&s, &u, path, (*nw as f64, *nh as f64), content_p, o, &r_content, &mut content);
                 }
             }
             Kind::Svg(el) => {
                 if s.visible {
-                    content.extend(svg::lower(el, content_box, s.color, &s.decls)?);
+                    content.extend(svg::lower(el, content_p, s.color, &s.decls)?);
                 }
             }
             Kind::Canvas(el, (bw, bh)) => {
                 if s.visible {
-                    self.canvas(&s, &u, el, (*bw as f64, *bh as f64), content_box, &r_content, &mut content)?;
+                    self.canvas(&s, &u, el, (*bw as f64, *bh as f64), content_p, o, &r_content, &mut content)?;
                 }
             }
             _ => {}
@@ -1755,9 +1773,14 @@ impl Lowering<'_, '_> {
         if preserve {
             self.contexts.push(Context3 { owner: i, planes: Vec::new() });
         }
+        let outer = std::mem::replace(&mut self.origin, o);
         for &c in &item.children {
-            self.item(c, &mut content, &mut layered, grid)?;
+            if let Err(e) = self.item(c, &mut content, &mut layered, grid) {
+                self.origin = outer;
+                return Err(e);
+            }
         }
+        self.origin = outer;
         let planes = if preserve { self.contexts.pop().map(|c| c.planes).unwrap_or_default() } else { Vec::new() };
         for l in &mut layered {
             // Clips apply from a box's containing block up.
@@ -1766,7 +1789,7 @@ impl Lowering<'_, '_> {
             }
         }
         let clips = !matches!(s.get("overflowX"), None | Some("visible")) || !matches!(s.get("overflowY"), None | Some("visible")) || matches!(item.kind, Kind::Svg(_));
-        let own_clip = clips.then(|| clip(padding_box, &r_padding, false));
+        let own_clip = clips.then(|| clip(padding_p, &r_padding, false));
         if sc {
             children.extend(stack(content, layered, own_clip));
         } else {
@@ -1784,7 +1807,7 @@ impl Lowering<'_, '_> {
             }
         }
         if s.visible {
-            self.outline(&s, &u, bx, &r, &mut children);
+            self.outline(&s, &u, bx_p, &r, &mut children);
         }
         if children.is_empty() && planes.is_empty() {
             return Ok(());
@@ -2013,6 +2036,7 @@ impl Lowering<'_, '_> {
             let area = boxes.iter().skip(1).fold(boxes[0], |a, r| a.union(*r));
             let mut back = Vec::new();
             for bx in &boxes {
+                let bx = &snapped(self.origin, *bx);
                 let local = KRect::new(0.0, 0.0, bx.width(), bx.height());
                 let r = radii(&s, &u, bx.width(), bx.height());
                 let widths = [bw("Top"), bw("Right"), bw("Bottom"), bw("Left")];
@@ -2250,17 +2274,18 @@ impl Lowering<'_, '_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn picture(&self, s: &Computed, u: &Units, path: &str, natural: (f64, f64), cb: KRect, r: &Radii, out: &mut Vec<Node>) {
-        let Some(at) = fitted(s, u, natural, cb) else { return };
+    #[allow(clippy::too_many_arguments)]
+    fn picture(&self, s: &Computed, u: &Units, path: &str, natural: (f64, f64), cb: KRect, o: (f64, f64), r: &Radii, out: &mut Vec<Node>) {
+        let Some(at) = fitted(s, u, natural, cb).map(|at| snapped(o, at)) else { return };
         let image = Node::Image { src: path.to_string(), x: at.x0, y: at.y0, width: at.width(), height: at.height(), opacity: 1.0, repeat: None };
         out.push(clipped_to(image, at, cb, r));
     }
 
     /// A canvas: what is drawn on its bitmap, put in its box as a picture is.
     #[allow(clippy::too_many_arguments)]
-    fn canvas(&self, s: &Computed, u: &Units, el: &Element, (bw, bh): (f64, f64), cb: KRect, r: &Radii, out: &mut Vec<Node>) -> Result<(), String> {
+    fn canvas(&self, s: &Computed, u: &Units, el: &Element, (bw, bh): (f64, f64), cb: KRect, o: (f64, f64), r: &Radii, out: &mut Vec<Node>) -> Result<(), String> {
         let Some(drawn) = el.v.as_ref().and_then(|v| v.get("n")).filter(|n| n.as_array().is_some_and(|a| !a.is_empty())) else { return Ok(()) };
-        let Some(at) = fitted(s, u, (bw, bh), cb) else { return Ok(()) };
+        let Some(at) = fitted(s, u, (bw, bh), cb).map(|at| snapped(o, at)) else { return Ok(()) };
         let nodes: Vec<Node> = serde_json::from_value(drawn.clone()).map_err(|e| format!("what is drawn on a <canvas>: {e}"))?;
         let mut g = group(nodes);
         g.bitmap = Some([bw, bh]);
