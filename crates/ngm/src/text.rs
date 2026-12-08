@@ -2,6 +2,7 @@
 //! changes the shape, so a title held on screen is shaped once.
 
 use std::borrow::Cow;
+use std::ops::Range;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -42,9 +43,13 @@ struct Key {
     line_height: Option<u32>,
     /// The block's font: size, weight, family.
     strut: (u32, u32, Option<String>),
+    /// Cut short: -webkit-line-clamp, text-overflow's width.
+    clamp: Option<u32>,
+    ellipsis: Option<u32>,
 }
 
 /// A run with the node's defaults filled in.
+#[derive(Clone)]
 struct Run {
     text: String,
     size: f32,
@@ -113,6 +118,217 @@ fn runs(node: &TextNode) -> Vec<Run> {
             valign: s.valign,
         })
         .collect()
+}
+
+/// Lays out runs as one paragraph, within `max_width`: the layout, and
+/// where each run is in its text.
+fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run], node: &TextNode, max_width: Option<f32>, align: u8) -> (Layout<u32>, Vec<Range<usize>>) {
+    // Room before and after a run is an inline box on a character of its
+    // own.
+    let mut text = String::new();
+    let mut ranges = Vec::with_capacity(runs.len());
+    let mut boxes = Vec::new();
+    for (i, r) in runs.iter().enumerate() {
+        let start = text.len();
+        if r.before > 0.0 {
+            boxes.push(InlineBox { id: box_id(i, 0), index: text.len(), width: r.before, height: 0.0, baseline: None, vertical_align: VerticalAlign::BASELINE });
+            text.push(BOX);
+        }
+        if let Some(a) = r.atomic {
+            // Aligned in the line by the style around it: the span's own,
+            // which is its parent's.
+            boxes.push(InlineBox { id: box_id(i, 1), index: text.len(), width: a.width, height: a.height, baseline: a.baseline, vertical_align: vertical(r.valign) });
+            text.push(BOX);
+        } else {
+            text.push_str(&r.text);
+        }
+        if r.after > 0.0 {
+            boxes.push(InlineBox { id: box_id(i, 2), index: text.len(), width: r.after, height: 0.0, baseline: None, vertical_align: VerticalAlign::BASELINE });
+            text.push(BOX);
+        }
+        ranges.push(start..text.len());
+    }
+    let mut builder = layouts.ranged_builder(fonts, &text, 1.0, true);
+    // None is CSS's `normal`: the font's own ascent, descent and gap.
+    let line_height = node.line_height.map_or(LineHeight::MetricsRelative(1.0), LineHeight::FontSizeRelative);
+    builder.push_default(StyleProperty::LineHeight(line_height));
+    // Each line's strut, as CSS has it: the block's own font.
+    builder.push_default(StyleProperty::FontSize(node.size));
+    builder.push_default(StyleProperty::FontWeight(FontWeight::new(node.weight)));
+    builder.push_default(StyleProperty::FontFamily(FontFamily::Source(Cow::Owned(node.font.clone().unwrap_or_else(|| DEFAULT_FONT.to_string())))));
+    for b in boxes {
+        builder.push_inline_box(b);
+    }
+    for (i, r) in runs.iter().enumerate() {
+        let range = ranges[i].clone();
+        builder.push(StyleProperty::Brush(i as u32), range.clone());
+        builder.push(StyleProperty::FontSize(r.size), range.clone());
+        builder.push(StyleProperty::FontWeight(FontWeight::new(r.weight)), range.clone());
+        builder.push(StyleProperty::FontFamily(FontFamily::Source(Cow::Owned(r.font.clone()))), range.clone());
+        // font-optical-sizing: auto, as browsers do: fonts with an optical
+        // size axis (SF Pro, Inter…) get the size drawn.
+        builder.push(StyleProperty::FontVariations(FontVariations::Source(Cow::Owned(format!("\"opsz\" {}", r.size)))), range.clone());
+        if r.spacing != 0.0 {
+            builder.push(StyleProperty::LetterSpacing(r.spacing), range.clone());
+        }
+        if r.italic {
+            builder.push(StyleProperty::FontStyle(FontStyle::Italic), range.clone());
+        }
+        if let Some(f) = &r.features {
+            builder.push(StyleProperty::FontFeatures(FontFeatures::Source(Cow::Owned(f.clone()))), range.clone());
+        }
+        if r.atomic.is_none() && r.valign != VAlign::Baseline {
+            builder.push(StyleProperty::VerticalAlign(vertical(r.valign)), range.clone());
+        }
+    }
+    let mut layout = builder.build(&text);
+    let alignment = match align {
+        1 => Alignment::Center,
+        2 => Alignment::End,
+        3 => Alignment::Justify,
+        _ => Alignment::Start,
+    };
+    layout.set_alignment(alignment, AlignmentOptions::default());
+    layout.break_all_lines(max_width);
+    (layout, ranges)
+}
+
+const ELLIPSIS: &str = "\u{2026}";
+
+/// The runs cut short, where the text says (None if it needn't be): the
+/// lines after the first `clamp` dropped and the last one kept ending in
+/// an ellipsis (-webkit-line-clamp), and lines wider than `fit` cut to
+/// end in one (text-overflow). `dots` is the ellipsis's width. A line is
+/// cut between characters, at the last that leaves room for it within
+/// `fit`, or the width the text wraps in.
+fn truncate(layout: &Layout<u32>, runs: &[Run], ranges: &[Range<usize>], clamp: Option<usize>, fit: Option<f32>, wrap: Option<f32>, dots: f32) -> Option<Vec<Run>> {
+    let lines: Vec<_> = layout.lines().collect();
+    let clamped = clamp.is_some_and(|n| n > 0 && lines.len() > n);
+    let shown = if clamped { clamp.unwrap_or(0) } else { lines.len() };
+    // Each line kept: the part of the text kept, and whether an ellipsis
+    // ends it.
+    let mut kept: Vec<(Range<usize>, bool)> = Vec::with_capacity(shown);
+    let mut changed = clamped;
+    // Where a box stands in the text.
+    let box_at = |id: u64| {
+        let (i, which) = ((id / 4) as usize, id % 4);
+        let r = &ranges[i];
+        match which {
+            0 => r.start,
+            1 => r.start + if runs[i].before > 0.0 { BOX.len_utf8() } else { 0 },
+            _ => r.end - BOX.len_utf8(),
+        }
+    };
+    for (k, line) in lines[..shown].iter().enumerate() {
+        let range = line.text_range();
+        let last = clamped && k + 1 == shown;
+        // Spaces at the end of a line hang: they overflow nothing.
+        let m = line.metrics();
+        let over = fit.is_some_and(|w| m.advance - m.hanging_advance > w + 0.01);
+        if !last && !over {
+            kept.push((range, false));
+            continue;
+        }
+        changed = true;
+        let room = fit.or(wrap).unwrap_or(f32::INFINITY) - dots;
+        let mut end = range.start;
+        'items: for item in line.items() {
+            match item {
+                PositionedLayoutItem::GlyphRun(g) => {
+                    let mut x = g.offset();
+                    for c in g.run().visual_clusters() {
+                        x += c.advance();
+                        if x > room + 0.01 {
+                            break 'items;
+                        }
+                        end = end.max(c.text_range().end);
+                    }
+                }
+                PositionedLayoutItem::InlineBox(b) => {
+                    if b.x + b.width > room + 0.01 {
+                        break 'items;
+                    }
+                    end = end.max(box_at(b.id) + BOX.len_utf8());
+                }
+            }
+        }
+        // A clamped line that fits whole ends in the ellipsis after its
+        // last word, not its spaces.
+        if !over {
+            let text: String = runs.iter().zip(ranges).filter(|(_, r)| r.start < end && r.end > range.start).map(|(run, r)| run_text(run, r, range.start..end)).collect();
+            end -= text.len() - text.trim_end().len();
+        }
+        kept.push((range.start..end, true));
+    }
+    if !changed {
+        return None;
+    }
+    // The runs again, each with what is kept of it; the ellipsis goes in
+    // the run of the last character kept on its line (or the line's first).
+    let mut out: Vec<Run> = runs.iter().map(|r| Run { text: String::new(), before: 0.0, after: 0.0, atomic: None, ..r.clone() }).collect();
+    for (line, ends) in &kept {
+        let mut owner = None;
+        for (i, (run, r)) in runs.iter().zip(ranges).enumerate() {
+            if r.end <= line.start || r.start >= line.end.max(line.start + 1) {
+                continue;
+            }
+            owner.get_or_insert(i);
+            let o = &mut out[i];
+            if run.before > 0.0 && line.contains(&r.start) {
+                o.before = run.before;
+            }
+            if run.after > 0.0 && line.contains(&(r.end - BOX.len_utf8())) && line.end >= r.end {
+                o.after = run.after;
+            }
+            if run.atomic.is_some() {
+                let at = box_at(box_id(i, 1));
+                if line.contains(&at) && line.end >= at + BOX.len_utf8() {
+                    o.atomic = run.atomic;
+                    o.text = run.text.clone();
+                }
+            } else {
+                let part = run_text(run, r, line.clone());
+                if !part.is_empty() {
+                    owner = Some(i);
+                }
+                o.text.push_str(&part);
+            }
+        }
+        if *ends {
+            let i = owner.unwrap_or(0);
+            if out[i].atomic.is_some() {
+                // Text and a box can't share a run: the ellipsis in a run
+                // of its own would shift every span after it.
+                continue;
+            }
+            out[i].text.push_str(ELLIPSIS);
+            // A line cut short before its own break keeps the break.
+            let full = lines.iter().find(|l| l.text_range().start == line.start).map(|l| l.text_range());
+            if let Some(full) = full
+                && line.end < full.end
+                && !clamped
+            {
+                let tail: String = runs.iter().zip(ranges).map(|(run, r)| run_text(run, r, line.end..full.end)).collect();
+                if tail.ends_with('\n') {
+                    out[i].text.push('\n');
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The part of a run's own text within `within` (bytes of the paragraph).
+fn run_text(run: &Run, r: &Range<usize>, within: Range<usize>) -> String {
+    if run.atomic.is_some() {
+        return String::new();
+    }
+    let start = r.start + if run.before > 0.0 { BOX.len_utf8() } else { 0 };
+    let (a, b) = (within.start.max(start), within.end.min(start + run.text.len()));
+    if a >= b {
+        return String::new();
+    }
+    run.text.get(a - start..b - start).unwrap_or("").to_string()
 }
 
 pub struct Text {
@@ -331,6 +547,8 @@ impl Text {
             align: align_code(node.align.as_deref()),
             line_height: node.line_height.map(f32::to_bits),
             strut: (node.size.to_bits(), node.weight.to_bits(), node.font.clone()),
+            clamp: node.clamp,
+            ellipsis: node.ellipsis.map(f32::to_bits),
         };
         if self.cache.len() >= CACHE_LIMIT && !self.cache.contains_key(&key) {
             self.cache.clear();
@@ -338,74 +556,17 @@ impl Text {
         let (fonts, layouts) = (&mut self.fonts, &mut self.layouts);
         let align = key.align;
         self.cache.entry(key).or_insert_with(|| {
-            // Room before and after a run is an inline box on a character of
-            // its own.
-            let mut text = String::new();
-            let mut ranges = Vec::with_capacity(runs.len());
-            let mut boxes = Vec::new();
-            for (i, r) in runs.iter().enumerate() {
-                let start = text.len();
-                if r.before > 0.0 {
-                    boxes.push(InlineBox { id: box_id(i, 0), index: text.len(), width: r.before, height: 0.0, baseline: None, vertical_align: VerticalAlign::BASELINE });
-                    text.push(BOX);
-                }
-                if let Some(a) = r.atomic {
-                    // Aligned in the line by the style around it: the
-                    // span's own, which is its parent's.
-                    boxes.push(InlineBox { id: box_id(i, 1), index: text.len(), width: a.width, height: a.height, baseline: a.baseline, vertical_align: vertical(r.valign) });
-                    text.push(BOX);
-                } else {
-                    text.push_str(&r.text);
-                }
-                if r.after > 0.0 {
-                    boxes.push(InlineBox { id: box_id(i, 2), index: text.len(), width: r.after, height: 0.0, baseline: None, vertical_align: VerticalAlign::BASELINE });
-                    text.push(BOX);
-                }
-                ranges.push(start..text.len());
+            let (layout, ranges) = build(fonts, layouts, &runs, node, max_width, align);
+            if node.clamp.is_none() && node.ellipsis.is_none() {
+                return layout;
             }
-            let mut builder = layouts.ranged_builder(fonts, &text, 1.0, true);
-            // None is CSS's `normal`: the font's own ascent, descent and gap.
-            let line_height = node.line_height.map_or(LineHeight::MetricsRelative(1.0), LineHeight::FontSizeRelative);
-            builder.push_default(StyleProperty::LineHeight(line_height));
-            // Each line's strut, as CSS has it: the block's own font.
-            builder.push_default(StyleProperty::FontSize(node.size));
-            builder.push_default(StyleProperty::FontWeight(FontWeight::new(node.weight)));
-            builder.push_default(StyleProperty::FontFamily(FontFamily::Source(Cow::Owned(node.font.clone().unwrap_or_else(|| DEFAULT_FONT.to_string())))));
-            for b in boxes {
-                builder.push_inline_box(b);
+            // The ellipsis, in the block's font.
+            let dots = [Run { text: ELLIPSIS.into(), size: node.size, weight: node.weight, font: node.font.clone().unwrap_or_else(|| DEFAULT_FONT.to_string()), italic: node.italic, spacing: 0.0, features: None, before: 0.0, after: 0.0, atomic: None, valign: VAlign::Baseline }];
+            let room = build(fonts, layouts, &dots, node, None, 0).0.width();
+            match truncate(&layout, &runs, &ranges, node.clamp.map(|n| n as usize), node.ellipsis, max_width, room) {
+                Some(cut) => build(fonts, layouts, &cut, node, max_width, align).0,
+                None => layout,
             }
-            for (i, r) in runs.iter().enumerate() {
-                let range = ranges[i].clone();
-                builder.push(StyleProperty::Brush(i as u32), range.clone());
-                builder.push(StyleProperty::FontSize(r.size), range.clone());
-                builder.push(StyleProperty::FontWeight(FontWeight::new(r.weight)), range.clone());
-                builder.push(StyleProperty::FontFamily(FontFamily::Source(Cow::Owned(r.font.clone()))), range.clone());
-                // font-optical-sizing: auto, as browsers do: fonts with an
-                // optical size axis (SF Pro, Inter…) get the size drawn.
-                builder.push(StyleProperty::FontVariations(FontVariations::Source(Cow::Owned(format!("\"opsz\" {}", r.size)))), range.clone());
-                if r.spacing != 0.0 {
-                    builder.push(StyleProperty::LetterSpacing(r.spacing), range.clone());
-                }
-                if r.italic {
-                    builder.push(StyleProperty::FontStyle(FontStyle::Italic), range.clone());
-                }
-                if let Some(f) = &r.features {
-                    builder.push(StyleProperty::FontFeatures(FontFeatures::Source(Cow::Owned(f.clone()))), range.clone());
-                }
-                if r.atomic.is_none() && r.valign != VAlign::Baseline {
-                    builder.push(StyleProperty::VerticalAlign(vertical(r.valign)), range.clone());
-                }
-            }
-            let mut layout = builder.build(&text);
-            let alignment = match align {
-                1 => Alignment::Center,
-                2 => Alignment::End,
-                3 => Alignment::Justify,
-                _ => Alignment::Start,
-            };
-            layout.set_alignment(alignment, AlignmentOptions::default());
-            layout.break_all_lines(max_width);
-            layout
         })
     }
 
@@ -587,6 +748,27 @@ impl Text {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cut_short_with_an_ellipsis() {
+        let mut text = Text::default();
+        let node = |json: &str| serde_json::from_str::<TextNode>(json).unwrap();
+        let words = "A sentence much too long for its box, which goes on and on and on";
+        let one = text.measure(&node(r#"{"text":"A","size":20,"font":"Helvetica"}"#), None).1;
+        // text-overflow: one line, cut to end within the box.
+        let (w, h) = text.measure(&node(&format!(r#"{{"text":"{words}","size":20,"font":"Helvetica","ellipsis":150}}"#)), None);
+        assert!(w <= 150.0 && w > 120.0, "{w}");
+        assert_eq!(h, one);
+        // -webkit-line-clamp: two lines, as wide as the text wraps.
+        let clamped = node(&format!(r#"{{"text":"{words}","size":20,"font":"Helvetica","clamp":2}}"#));
+        let (w, h) = text.measure(&clamped, Some(150.0));
+        assert!(w <= 150.0, "{w}");
+        assert_eq!(h, 2.0 * one);
+        // Text that fits is left alone.
+        let short = node(r#"{"text":"Short","size":20,"font":"Helvetica","clamp":2,"ellipsis":150}"#);
+        let plain = node(r#"{"text":"Short","size":20,"font":"Helvetica"}"#);
+        assert_eq!(text.measure(&short, None), text.measure(&plain, None));
+    }
 
     #[test]
     fn ascent_raised_by_fifteen_percent() {

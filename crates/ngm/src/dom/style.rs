@@ -30,7 +30,10 @@ pub fn declarations(style: &Map<String, Value>) -> Vec<(String, String)> {
             let value = match v {
                 Value::Number(n) => {
                     let f = n.as_f64()?;
-                    if k.starts_with("--") || UNITLESS.contains(&k.as_str()) || f == 0.0 { format!("{f}") } else { format!("{f}px") }
+                    // React's list holds the vendor-prefixed names too.
+                    let bare = ["Webkit", "Moz", "ms", "O"].iter().find_map(|p| k.strip_prefix(p).filter(|r| r.starts_with(char::is_uppercase))).map(|r| r[..1].to_lowercase() + &r[1..]);
+                    let unitless = UNITLESS.contains(&bare.as_deref().unwrap_or(k));
+                    if k.starts_with("--") || unitless || f == 0.0 { format!("{f}") } else { format!("{f}px") }
                 }
                 Value::String(s) if !s.trim().is_empty() => s.trim().to_string(),
                 _ => return None,

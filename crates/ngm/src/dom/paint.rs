@@ -226,6 +226,10 @@ pub fn placed(style: &Computed, node: &TextNode, b: KRect) -> TextNode {
     if !wraps && n.align.as_deref() == Some("justify") {
         n.align = Some("left".into());
     }
+    // text-overflow: ellipsis, in a box that clips what overflows it.
+    if style.get("textOverflow") == Some("ellipsis") && style.get("overflowX").is_some_and(|o| o != "visible") {
+        n.ellipsis = Some(b.width() as f32);
+    }
     n
 }
 

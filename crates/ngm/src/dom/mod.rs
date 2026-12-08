@@ -412,6 +412,13 @@ impl<'d> Builder<'d, '_> {
             italic: block.italic,
             opacity: 1.0,
             spans,
+            // -webkit-line-clamp, on a vertical -webkit-box.
+            clamp: (block.get("display") == Some("-webkit-box") && block.get("webkitBoxOrient") == Some("vertical"))
+                .then(|| block.get("webkitLineClamp").or(block.get("lineClamp")).and_then(css::number))
+                .flatten()
+                .filter(|n| *n >= 1.0)
+                .map(|n| n as u32),
+            ellipsis: None,
         };
         let i = self.items.len();
         let taffy_node = self.taffy.new_leaf_with_context(Style::default(), Measure::Text(i)).map_err(|e| e.to_string())?;

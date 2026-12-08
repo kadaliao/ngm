@@ -198,6 +198,13 @@ pub struct TextNode {
     /// they replace `text`, and each takes its defaults from the node.
     #[serde(default)]
     pub spans: Vec<Span>,
+    /// At most this many lines, the last ending in an ellipsis if text
+    /// is left (-webkit-line-clamp).
+    #[serde(default)]
+    pub clamp: Option<u32>,
+    /// Lines wider than this end in an ellipsis instead (text-overflow).
+    #[serde(default)]
+    pub ellipsis: Option<f32>,
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
