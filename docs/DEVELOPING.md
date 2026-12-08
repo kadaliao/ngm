@@ -90,8 +90,10 @@ runtime/src/         the embedded JS: host.js (React reconciler host),
                      fonts.js, draw.js, canvas.js (<canvas> and its 2D
                      context, kept as the renderer's nodes)
 vendor/taffy         Taffy 0.16 with calc() (see vendor/README.md)
+vendor/parley_engine parley's shaping, with Blink's extra ascent
 vendor/vello*        Vello 0.12: curves flattened finer, working buffers
-                     checked (vendor/README.md)
+                     checked, glyphs grown and bent as Chromium's
+                     (vendor/README.md)
 bench/               comparison projects (each a Remotion project) and tools
 ```
 
@@ -158,15 +160,15 @@ until explained:
 | Showcase | bench/tailwind3 | 60 | 0.41 |
 | Type | bench/fonts | 60 | 0.29 |
 | Media | bench/media | 60 | 3.82 |
-| Chart | bench/data | 80 | 0.43 |
-| Families | bench/data | 0 | 0.33 |
+| Chart | bench/data | 80 | 0.05 |
+| Families | bench/data | 0 | 0.23 |
 | Compositing | bench/remotion | 30 | 0.62 |
 | Positioning | bench/remotion | 30 | 0.15 |
 | Clipping | bench/remotion | 30 | 0.20 |
 | Typography | bench/remotion | 60 | 0.55 |
 | Transforms | bench/remotion | 60 | 0.27 |
 | Borders | bench/remotion | 0 | 0.49 |
-| Decorations | bench/remotion | 0 | 2.37 |
+| Decorations | bench/remotion | 0 | 0.71 |
 | Breaks | bench/remotion | 0 | 1.36 |
 | Grids | bench/remotion | 0 | 0.07 |
 | Perspective | bench/remotion | 0 | 0.62 |
@@ -179,7 +181,7 @@ until explained:
 | Lists | bench/remotion | 0 | 0.15 |
 | Patterns | bench/remotion | 0 | 0.19 |
 
-The largest left are Media, Decorations and Breaks. `bench/media` needs its files
+The largest left are Media, Breaks and Dense. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
 (Remotion tuned: `--concurrency=8 --gl=angle`). Timings on a busy machine
 are noise: look at `uptime` first.
@@ -198,8 +200,13 @@ are noise: look at `uptime` first.
 - **Remotion renders with headless Chromium, whose generic fonts are not
   Chrome's:** serif and cursive are Times New Roman, sans-serif Arial,
   monospace Menlo, fantasy Impact (`dom/style.rs`). Blink on macOS also
-  adds 15% ascent to Times, Helvetica and Courier (`text.rs`, by patching
-  `hhea` in copies of the fonts; it can be 1 px off Chromium at some sizes).
+  gives Times, Helvetica and Courier more ascent: 15% of the ascent and
+  descent at the size, each rounded, rounded. Whole pixels at each size,
+  so it can't be in the font: copies of the three are marked in `hhea`
+  (`text.rs`, `mark_ascent`) and the vendored parley_engine adds it
+  (`blink_raised`). Added once in font units, as it was before, a third of
+  sizes had lines 1px taller than Chromium's (Helvetica at 16px: 19, not
+  18), and everything below them moved.
 - **Chromium rounds with `roundf`** (halves away from zero); Python's
   `round` doesn't. Check font metric arithmetic with that in mind.
 - **Sound as Remotion's render has it:** mono goes to both sides at -3 dB;

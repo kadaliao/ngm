@@ -688,8 +688,10 @@ pub struct Text {
 /// Chromium on macOS gives Times, Helvetica and Courier 15% more ascent
 /// than the fonts say, "to closely match the vertical metrics of their
 /// Microsoft counterparts" (Blink's font_metrics.cc): their lines are taller
-/// and the text sits lower. Copies of the three with that ascent in `hhea`
-/// join the system's families ahead of the originals (the generic serif,
+/// and the text sits lower. It is whole pixels at each size, 15% of the
+/// ascent and descent there, each rounded, rounded: copies of the three
+/// marked for it in `hhea` (`mark_ascent`; the vendored parley_engine adds
+/// it, `blink_raised`) join the system's families ahead of the originals (the generic serif,
 /// sans-serif and monospace are these families too).
 fn chromium_mac_fonts() -> &'static [Arc<Vec<u8>>] {
     static FONTS: std::sync::OnceLock<Vec<Arc<Vec<u8>>>> = std::sync::OnceLock::new();
@@ -697,14 +699,15 @@ fn chromium_mac_fonts() -> &'static [Arc<Vec<u8>>] {
         ["Times", "Helvetica", "Courier"]
             .iter()
             .filter_map(|name| std::fs::read(format!("/System/Library/Fonts/{name}.ttc")).ok())
-            .filter_map(|mut data| raise_ascent(&mut data).then(|| Arc::new(data)))
+            .filter_map(|mut data| mark_ascent(&mut data).then(|| Arc::new(data)))
             .collect()
     })
 }
 
-/// Adds 15% of ascent + descent to the ascent of every face in a font file
-/// (a collection or a single font); false if it isn't one.
-fn raise_ascent(data: &mut [u8]) -> bool {
+/// Marks every face in a font file (a collection or a single font) for
+/// Blink's extra ascent: `ngm!` in the first reserved fields of `hhea`;
+/// false if it isn't one.
+fn mark_ascent(data: &mut [u8]) -> bool {
     let u16_at = |d: &[u8], i: usize| d.get(i..i + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
     let u32_at = |d: &[u8], i: usize| d.get(i..i + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
     let faces: Vec<usize> = if data.starts_with(b"ttcf") {
@@ -721,13 +724,10 @@ fn raise_ascent(data: &mut [u8]) -> bool {
             .find(|&r| data.get(r..r + 4) == Some(b"hhea"))
             .and_then(|r| u32_at(data, r + 8));
         let Some(at) = hhea.map(|o| o as usize) else { return false };
-        if !done.insert(at) || data.len() < at + 8 {
+        if !done.insert(at) || data.len() < at + 36 {
             continue;
         }
-        let ascent = i16::from_be_bytes([data[at + 4], data[at + 5]]) as f32;
-        let descent = i16::from_be_bytes([data[at + 6], data[at + 7]]) as f32;
-        let raised = (ascent + ((ascent - descent) * 0.15).round()).min(i16::MAX as f32) as i16;
-        data[at + 4..at + 6].copy_from_slice(&raised.to_be_bytes());
+        data[at + 24..at + 28].copy_from_slice(b"ngm!");
     }
     !done.is_empty()
 }
@@ -1857,17 +1857,30 @@ mod tests {
     }
 
     #[test]
-    fn ascent_raised_by_fifteen_percent() {
-        // A minimal font: an offset table with one table, hhea.
+    fn ascent_raised_as_blink_raises_it() {
+        // A minimal font: an offset table with one table, hhea. Marked,
+        // its ascent and descent are left as they are.
         let mut f = vec![0u8; 12 + 16 + 36];
         f[4..6].copy_from_slice(&1u16.to_be_bytes());
         f[12..16].copy_from_slice(b"hhea");
         f[20..24].copy_from_slice(&28u32.to_be_bytes());
         f[28 + 4..28 + 6].copy_from_slice(&1577i16.to_be_bytes());
         f[28 + 6..28 + 8].copy_from_slice(&(-471i16).to_be_bytes());
-        assert!(raise_ascent(&mut f));
-        assert_eq!(i16::from_be_bytes([f[32], f[33]]), 1577 + 307);
-        assert_eq!(i16::from_be_bytes([f[34], f[35]]), -471);
-        assert!(!raise_ascent(&mut [0u8; 4]));
+        assert!(mark_ascent(&mut f));
+        assert_eq!(&f[28 + 24..28 + 28], b"ngm!");
+        assert_eq!(i16::from_be_bytes([f[32], f[33]]), 1577);
+        assert!(!mark_ascent(&mut [0u8; 4]));
+        // Line heights as Chromium's, measured: whole pixels at each size.
+        let mut text = Text::default();
+        for (font, sizes) in [
+            ("Helvetica", [(10, 12), (15, 17), (16, 18), (17, 20), (18, 21), (19, 22), (29, 33), (42, 48), (45, 52)]),
+            ("Times", [(10, 13), (15, 17), (16, 18), (17, 20), (18, 22), (19, 22), (29, 33), (42, 49), (45, 52)]),
+            ("Courier", [(10, 12), (15, 17), (16, 18), (17, 20), (18, 21), (19, 22), (29, 33), (42, 48), (45, 52)]),
+        ] {
+            for (size, line) in sizes {
+                let node: TextNode = serde_json::from_str(&format!(r#"{{"text":"Hg","size":{size},"font":"{font}"}}"#)).unwrap();
+                assert_eq!(text.measure(&node, None).1, line as f32, "{font} {size}px");
+            }
+        }
     }
 }

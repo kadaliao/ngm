@@ -89,3 +89,16 @@ And for text drawn as Chromium draws it on macOS:
   moved by the corner farthest out. Exact, as only translations are
   involved; both are in the glyph cache's key.
 
+## parley_engine 0.14.0
+
+[Parley](https://github.com/linebender/parley)'s shaping engine (MIT or
+Apache-2.0, see `parley_engine/LICENSE-MIT` and `LICENSE-APACHE`), as
+published on crates.io, with one change (marked `ngm:`):
+
+- Blink on macOS gives Times, Helvetica and Courier more ascent than the
+  fonts say: 15% of their ascent and descent, each rounded at the size,
+  rounded (`SimpleFontData::PlatformInit`). Being whole pixels at each
+  size, it can't be patched into the font once; ngm marks its copies of
+  the three (`ngm!` in reserved fields of `hhea`), and
+  `FontMetrics::from_harfrust_font` adds it for marked fonts
+  (`src/shape/shaped_text.rs`, `blink_raised`).

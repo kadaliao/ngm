@@ -10,12 +10,15 @@ repository = "https://github.com/kadaliao/ngm"
 
 # Taffy with calc() resolved (see vendor/taffy/src/tree/taffy_tree.rs,
 # resolve_calc_value); Vello's shaders flattening curves more finely, and
-# Vello checking its working buffers (vendor/README.md).
+# Vello checking its working buffers and drawing text as Chromium does;
+# parley_engine with Blink's extra ascent for three macOS fonts
+# (vendor/README.md).
 [patch.crates-io]
 taffy = { path = "vendor/taffy" }
 vello_shaders = { path = "vendor/vello_shaders" }
 vello_encoding = { path = "vendor/vello_encoding" }
 vello = { path = "vendor/vello" }
+parley_engine = { path = "vendor/parley_engine" }
 
 [profile.release]
 debug = 1
