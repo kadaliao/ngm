@@ -8,11 +8,11 @@ use std::collections::HashMap;
 use serde_json::Value;
 use vello::kurbo::{Affine, BezPath, Circle, Ellipse, Line, Point, Rect, RoundedRect, Shape};
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use super::css::{self, Rgba};
 use super::{DomNode, Element};
-use crate::display::{Group, Node, Paint, Span, Style, TextNode, TextStroke};
+use crate::display::{Clip, Group, Node, Paint, Span, Style, TextNode, TextStroke};
 use crate::text::Text;
 
 /// The size an `<svg>` has when CSS doesn't give it one.
@@ -283,6 +283,11 @@ struct Lower<'e, 't> {
     units: css::Units,
     /// Lays text out.
     text: RefCell<&'t mut Text>,
+    /// The `<svg>`'s painting properties: where a `<mask>`'s content
+    /// inherits from.
+    root: Paints,
+    /// How many `<use>`s deep drawing is.
+    depth: Cell<u32>,
 }
 
 /// The font a text element has, as cascaded (`Builder::svg_styled` puts
@@ -713,10 +718,10 @@ impl Lower<'_, '_> {
         }
         // Not drawn: definitions (drawn where they are used, if at all),
         // and elements SVG doesn't know.
-        const DRAWN: &[&str] = &["path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "g", "svg", "a", "switch", "text"];
+        const DRAWN: &[&str] = &["path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "g", "svg", "a", "switch", "text", "use", "image"];
         match el.t.as_str() {
             t if DRAWN.contains(&t) => {}
-            "tspan" | "textPath" | "use" | "image" | "foreignObject" => {
+            "tspan" | "textPath" | "foreignObject" => {
                 return Err(format!("ngm can't draw <{}> yet", el.t));
             }
             "animate" | "animateTransform" | "animateMotion" | "set" => {
@@ -733,7 +738,7 @@ impl Lower<'_, '_> {
         }
         // What changes the picture and isn't done: an error, not a picture
         // without it.
-        for key in ["clipPath", "mask", "filter", "markerStart", "markerMid", "markerEnd", "marker"] {
+        for key in ["filter", "markerStart", "markerMid", "markerEnd", "marker"] {
             if let Some(v) = prop(el, key).filter(|v| v.trim() != "none") {
                 return Err(format!("ngm can't do {}=\"{v}\" yet", kebab(key)));
             }
@@ -752,7 +757,109 @@ impl Lower<'_, '_> {
         }
         let mut p = self.paints(el, inherited, viewport)?;
         let (vw, vh) = viewport;
-        let shape: Option<BezPath> = match el.t.as_str() {
+        let mut children = Vec::new();
+        let mut bounds = None;
+        if let Some(path) = self.shape(el, viewport)? {
+            // Lines have no inside to fill.
+            if el.t == "line" {
+                p.fill = None;
+            }
+            bounds = Some(path.bounding_box());
+            let (style, space) = self.style(&p, path.bounding_box())?;
+            if p.visible && (style.fill.is_some() || style.stroke.is_some()) {
+                if (p.stroke_first || space.is_some()) && style.fill.is_some() && style.stroke.is_some() {
+                    let stroke = Node::Path { d: path.to_svg(), style: Style { fill: None, ..style.clone() } };
+                    let fill = fill_in(&path, Style { stroke: None, ..style }, space);
+                    // paint-order: the stroke, then the fill over it.
+                    if p.stroke_first {
+                        children.push(stroke);
+                        children.extend(fill);
+                    } else {
+                        children.extend(fill);
+                        children.push(stroke);
+                    }
+                } else {
+                    children.extend(fill_in(&path, style, space));
+                }
+            }
+        } else if el.t == "text" {
+            bounds = self.text(el, &p, viewport, &mut children)?;
+        } else if el.t == "image" {
+            bounds = self.image(el, &p, viewport, &mut children)?;
+        } else if el.t == "use" {
+            self.used(el, &p, viewport, &mut children)?;
+        } else if matches!(el.t.as_str(), "g" | "svg" | "a" | "switch") {
+            let mut inner_viewport = viewport;
+            let mut place = Affine::IDENTITY;
+            if el.t == "svg" {
+                // A nested viewport.
+                let (x, y) = (self.len(el, "x", vw)?, self.len(el, "y", vh)?);
+                let w = if prop(el, "width").is_some() { self.len(el, "width", vw)? } else { vw };
+                let h = if prop(el, "height").is_some() { self.len(el, "height", vh)? } else { vh };
+                place = Affine::translate((x, y)) * fit(el, w, h);
+                inner_viewport = view_box(el).map_or((w, h), |v| (v.2, v.3));
+            }
+            let kids = el.c.iter().filter_map(|c| match c {
+                DomNode::Element(child) => Some(child),
+                _ => None,
+            });
+            // A switch draws its first child (none of them asks for a
+            // feature or language).
+            let kids: Vec<&Element> = if el.t == "switch" { kids.take(1).collect() } else { kids.collect() };
+            for child in kids {
+                self.element(child, &p, inner_viewport, &mut children)?;
+            }
+            if place != Affine::IDENTITY && !children.is_empty() {
+                children = vec![Node::Group(Group { matrix: Some(place.as_coeffs()), ..plain(children) })];
+            }
+        }
+        if children.is_empty() {
+            return Ok(());
+        }
+        // The element's own box, for what is in bounding-box units (worked
+        // out only when something is).
+        let (mask, clip) = (prop(el, "mask").filter(|v| v.trim() != "none"), prop(el, "clipPath").filter(|v| v.trim() != "none"));
+        let own = if mask.is_some() || clip.is_some() || el.s.contains_key("transformBox") { bounds.or_else(|| node_bounds(&children)).unwrap_or(Rect::ZERO) } else { Rect::ZERO };
+        // mask, then clip-path, in the element's own space.
+        if let Some(v) = mask {
+            match self.mask(&v, viewport, own)? {
+                Some(Masked::Nothing) => return Ok(()),
+                Some(Masked::By(mask, luminance)) => children = vec![Node::Group(Group { mask: Some(mask), luminance, ..plain(children) })],
+                Some(Masked::Clip(_)) | None => {}
+            }
+        }
+        if let Some(v) = clip {
+            match self.clip(&v, viewport, own)? {
+                Some(Masked::Nothing) => return Ok(()),
+                Some(Masked::Clip(clip)) => children = vec![Node::Group(Group { clip: Some(clip), ..plain(children) })],
+                Some(Masked::By(mask, luminance)) => children = vec![Node::Group(Group { mask: Some(mask), luminance, ..plain(children) })],
+                None => {}
+            }
+        }
+        let mut g = plain(children);
+        if let Some(m) = self.matrix(el, viewport, own)? {
+            g.matrix = Some(m.as_coeffs());
+        }
+        g.opacity = prop(el, "opacity")
+            .and_then(|v| match v.trim().strip_suffix('%') {
+                Some(pc) => pc.trim().parse::<f64>().ok().map(|n| n / 100.0),
+                None => v.trim().parse().ok(),
+            })
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0);
+        if g.matrix.is_none() && g.opacity >= 1.0 {
+            out.extend(g.children);
+        } else {
+            out.push(Node::Group(g));
+        }
+        Ok(())
+    }
+
+    /// A shape element's outline, in its own space; None for what isn't
+    /// one or has no area to draw (a rect with no width).
+    fn shape(&self, el: &Element, viewport: (f64, f64)) -> Result<Option<BezPath>, String> {
+        let (vw, vh) = viewport;
+        Ok(match el.t.as_str() {
             "path" => prop(el, "d")
                 .map(|d| {
                     // CSS's `d: path("…")`.
@@ -810,130 +917,289 @@ impl Lower<'_, '_> {
                 path
             }),
             _ => None,
-        };
-        let mut children = Vec::new();
-        let mut bounds = None;
-        if let Some(path) = shape {
-            // Lines have no inside to fill.
-            if el.t == "line" {
-                p.fill = None;
-            }
-            bounds = Some(path.bounding_box());
-            let (style, space) = self.style(&p, path.bounding_box())?;
-            if p.visible && (style.fill.is_some() || style.stroke.is_some()) {
-                if (p.stroke_first || space.is_some()) && style.fill.is_some() && style.stroke.is_some() {
-                    let stroke = Node::Path { d: path.to_svg(), style: Style { fill: None, ..style.clone() } };
-                    let fill = fill_in(&path, Style { stroke: None, ..style }, space);
-                    // paint-order: the stroke, then the fill over it.
-                    if p.stroke_first {
-                        children.push(stroke);
-                        children.extend(fill);
-                    } else {
-                        children.extend(fill);
-                        children.push(stroke);
-                    }
-                } else {
-                    children.extend(fill_in(&path, style, space));
-                }
-            }
-        } else if el.t == "text" {
-            bounds = self.text(el, &p, viewport, &mut children)?;
-        } else if matches!(el.t.as_str(), "g" | "svg" | "a" | "switch") {
-            let mut inner_viewport = viewport;
-            let mut place = Affine::IDENTITY;
-            if el.t == "svg" {
-                // A nested viewport.
-                let (x, y) = (self.len(el, "x", vw)?, self.len(el, "y", vh)?);
-                let w = if prop(el, "width").is_some() { self.len(el, "width", vw)? } else { vw };
-                let h = if prop(el, "height").is_some() { self.len(el, "height", vh)? } else { vh };
-                place = Affine::translate((x, y)) * fit(el, w, h);
-                inner_viewport = view_box(el).map_or((w, h), |v| (v.2, v.3));
-            }
-            let kids = el.c.iter().filter_map(|c| match c {
-                DomNode::Element(child) => Some(child),
-                _ => None,
-            });
-            // A switch draws its first child (none of them asks for a
-            // feature or language).
-            let kids: Vec<&Element> = if el.t == "switch" { kids.take(1).collect() } else { kids.collect() };
-            for child in kids {
-                self.element(child, &p, inner_viewport, &mut children)?;
-            }
-            if place != Affine::IDENTITY && !children.is_empty() {
-                children = vec![Node::Group(Group { matrix: Some(place.as_coeffs()), ..plain(children) })];
-            }
-        }
-        if children.is_empty() {
-            return Ok(());
-        }
-        let mut g = plain(children);
+        })
+    }
+
+    /// The element's transform (its attribute, or CSS's with the
+    /// individual properties), about its origin; `own` is its bounding
+    /// box, for transform-box: fill-box. None for none.
+    fn matrix(&self, el: &Element, viewport: (f64, f64), own: Rect) -> Result<Option<Affine>, String> {
         let given = |k: &str| prop(el, k).filter(|v| !matches!(v.trim(), "none" | "initial" | "unset" | "revert" | "revert-layer"));
         let (t, tr, ro, sc) = (given("transform"), given("translate"), given("rotate"), given("scale"));
-        if t.is_some() || tr.is_some() || ro.is_some() || sc.is_some() {
-            // The box transforms are about: the view box, or with
-            // transform-box: fill-box, the element's own.
-            let reference = match el.s.get("transformBox").and_then(Value::as_str).map(str::trim) {
-                None | Some("view-box") => Rect::new(0.0, 0.0, vw, vh),
-                Some("fill-box" | "content-box") => bounds.or_else(|| node_bounds(&g.children)).unwrap_or(Rect::ZERO),
-                Some(other) => return Err(format!("ngm can't do transform-box: {other} on an element in an SVG yet")),
-            };
-            let bad = |k: &str, v: &str| format!("ngm can't do {k}: {v} on an element in an SVG yet");
-            // translate, rotate, scale, then transform, as CSS has them.
-            let mut m = Affine::IDENTITY;
-            if let Some(v) = tr {
-                let w: Vec<&str> = v.split_whitespace().collect();
-                let at = |i: usize, basis: f64| w.get(i).map_or(Some(0.0), |x| length(x, basis, &self.units));
-                match (w.len(), at(0, reference.width()), at(1, reference.height()), w.get(2).map(|z| length(z, 0.0, &self.units))) {
-                    (1..=3, Some(x), Some(y), None | Some(Some(0.0))) => m *= Affine::translate((x, y)),
-                    _ => return Err(bad("translate", &v)),
-                }
-            }
-            if let Some(v) = ro {
-                let w: Vec<&str> = v.split_whitespace().collect();
-                let angle = match w.as_slice() {
-                    [a] | ["z", a] | [a, "z"] | ["0", "0", "1", a] => degrees(a).filter(|_| a.ends_with(|c: char| c.is_ascii_alphabetic()) || a.trim() == "0"),
-                    _ => None,
-                };
-                m *= Affine::rotate(angle.ok_or_else(|| bad("rotate", &v))?.to_radians());
-            }
-            if let Some(v) = sc {
-                let w: Vec<Option<f64>> = v
-                    .split_whitespace()
-                    .map(|x| match x.strip_suffix('%') {
-                        Some(p) => p.parse::<f64>().ok().map(|p| p / 100.0),
-                        None => x.parse().ok(),
-                    })
-                    .collect();
-                match w.as_slice() {
-                    [Some(s)] => m *= Affine::scale(*s),
-                    [Some(x), Some(y)] | [Some(x), Some(y), Some(1.0)] => m *= Affine::scale_non_uniform(*x, *y),
-                    _ => return Err(bad("scale", &v)),
-                }
-            }
-            if let Some(t) = t {
-                m *= transform(&t)?;
-            }
-            // About transform-origin (0 0 unless given: Chromium's sheet
-            // has it so for elements in an SVG).
-            if let Some(o) = el.s.get("transformOrigin").and_then(Value::as_str) {
-                let origin = origin_of(o, reference, &self.units).ok_or_else(|| bad("transform-origin", o))?;
-                m = Affine::translate(origin.to_vec2()) * m * Affine::translate(-origin.to_vec2());
-            } else if reference.origin() != Point::ZERO {
-                m = Affine::translate(reference.origin().to_vec2()) * m * Affine::translate(-reference.origin().to_vec2());
-            }
-            g.matrix = Some(m.as_coeffs());
+        if t.is_none() && tr.is_none() && ro.is_none() && sc.is_none() {
+            return Ok(None);
         }
-        g.opacity = prop(el, "opacity").and_then(|v| match v.trim().strip_suffix('%') {
-            Some(pc) => pc.trim().parse::<f64>().ok().map(|n| n / 100.0),
-            None => v.trim().parse().ok(),
-        }).unwrap_or(1.0).clamp(0.0, 1.0);
-        if g.matrix.is_none() && g.opacity >= 1.0 {
-            out.extend(g.children);
+        // The box transforms are about: the view box, or with
+        // transform-box: fill-box, the element's own.
+        let reference = match el.s.get("transformBox").and_then(Value::as_str).map(str::trim) {
+            None | Some("view-box") => Rect::new(0.0, 0.0, viewport.0, viewport.1),
+            Some("fill-box" | "content-box") => own,
+            Some(other) => return Err(format!("ngm can't do transform-box: {other} on an element in an SVG yet")),
+        };
+        let bad = |k: &str, v: &str| format!("ngm can't do {k}: {v} on an element in an SVG yet");
+        // translate, rotate, scale, then transform, as CSS has them.
+        let mut m = Affine::IDENTITY;
+        if let Some(v) = tr {
+            let w: Vec<&str> = v.split_whitespace().collect();
+            let at = |i: usize, basis: f64| w.get(i).map_or(Some(0.0), |x| length(x, basis, &self.units));
+            match (w.len(), at(0, reference.width()), at(1, reference.height()), w.get(2).map(|z| length(z, 0.0, &self.units))) {
+                (1..=3, Some(x), Some(y), None | Some(Some(0.0))) => m *= Affine::translate((x, y)),
+                _ => return Err(bad("translate", &v)),
+            }
+        }
+        if let Some(v) = ro {
+            let w: Vec<&str> = v.split_whitespace().collect();
+            let angle = match w.as_slice() {
+                [a] | ["z", a] | [a, "z"] | ["0", "0", "1", a] => degrees(a).filter(|_| a.ends_with(|c: char| c.is_ascii_alphabetic()) || a.trim() == "0"),
+                _ => None,
+            };
+            m *= Affine::rotate(angle.ok_or_else(|| bad("rotate", &v))?.to_radians());
+        }
+        if let Some(v) = sc {
+            let w: Vec<Option<f64>> = v
+                .split_whitespace()
+                .map(|x| match x.strip_suffix('%') {
+                    Some(p) => p.parse::<f64>().ok().map(|p| p / 100.0),
+                    None => x.parse().ok(),
+                })
+                .collect();
+            match w.as_slice() {
+                [Some(s)] => m *= Affine::scale(*s),
+                [Some(x), Some(y)] | [Some(x), Some(y), Some(1.0)] => m *= Affine::scale_non_uniform(*x, *y),
+                _ => return Err(bad("scale", &v)),
+            }
+        }
+        if let Some(t) = t {
+            m *= transform(&t)?;
+        }
+        // About transform-origin (0 0 unless given: Chromium's sheet has it
+        // so for elements in an SVG).
+        if let Some(o) = el.s.get("transformOrigin").and_then(Value::as_str) {
+            let origin = origin_of(o, reference, &self.units).ok_or_else(|| bad("transform-origin", o))?;
+            m = Affine::translate(origin.to_vec2()) * m * Affine::translate(-origin.to_vec2());
+        } else if reference.origin() != Point::ZERO {
+            m = Affine::translate(reference.origin().to_vec2()) * m * Affine::translate(-reference.origin().to_vec2());
+        }
+        Ok(Some(m))
+    }
+
+    /// What `url(#id)` in `value` names, if it is an element of this SVG
+    /// of tag `tag`; Err for a value that isn't a url() (a CSS shape or
+    /// picture, which ngm can't do here yet).
+    fn named(&self, value: &str, tag: &str, property: &str) -> Result<Option<&Element>, String> {
+        let v = value.trim();
+        let Some(id) = v.strip_prefix("url(").and_then(|r| r.strip_suffix(')')) else {
+            return Err(format!("ngm can't do {property}: {v} on an element in an SVG yet"));
+        };
+        let id = id.trim().trim_matches(|c| c == '"' || c == '\'');
+        let Some(id) = id.strip_prefix('#') else {
+            return Err(format!("ngm can't do {property}: {v} (another file's) on an element in an SVG yet"));
+        };
+        // Naming nothing, or something else, is as if not given.
+        Ok(self.ids.get(id).copied().filter(|e| e.t == tag))
+    }
+
+    /// clip-path: a `<clipPath>`'s shapes, in the element's space (`own` its
+    /// box). One shape is a clip; more, a mask of them all, which covers
+    /// their union whatever their directions.
+    fn clip(&self, value: &str, viewport: (f64, f64), own: Rect) -> Result<Option<Masked>, String> {
+        let Some(target) = self.named(value, "clipPath", "clip-path")? else { return Ok(None) };
+        if prop(target, "clipPath").is_some_and(|v| v.trim() != "none") {
+            return Err("ngm can't do a <clipPath> clipped by another yet".into());
+        }
+        let mut space = match target.attr("clipPathUnits").as_deref() {
+            Some("objectBoundingBox") => Affine::new([own.width(), 0.0, 0.0, own.height(), own.x0, own.y0]),
+            _ => Affine::IDENTITY,
+        };
+        if let Some(t) = prop(target, "transform") {
+            space *= transform(&t)?;
+        }
+        let inherited_rule = prop(target, "clipRule").is_some_and(|r| r.trim() == "evenodd");
+        let mut shapes = Vec::new();
+        for c in &target.c {
+            let DomNode::Element(c) = c else { continue };
+            if prop(c, "display").as_deref() == Some("none") || prop(c, "visibility").is_some_and(|v| matches!(v.trim(), "hidden" | "collapse")) {
+                continue;
+            }
+            match c.t.as_str() {
+                "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" => {}
+                "text" | "use" => return Err(format!("ngm can't clip with a <{}> yet", c.t)),
+                _ => continue,
+            }
+            if prop(c, "clipPath").is_some_and(|v| v.trim() != "none") {
+                return Err("ngm can't do a clip path whose shapes are clipped yet".into());
+            }
+            let Some(mut path) = self.shape(c, viewport)? else { continue };
+            if let Some(m) = self.matrix(c, viewport, path.bounding_box())? {
+                path.apply_affine(m);
+            }
+            path.apply_affine(space);
+            let even_odd = prop(c, "clipRule").map_or(inherited_rule, |r| r.trim() == "evenodd");
+            shapes.push((path, even_odd));
+        }
+        Ok(Some(match shapes.len() {
+            0 => Masked::Nothing,
+            1 => {
+                let (path, even_odd) = shapes.pop().unwrap();
+                let b = path.bounding_box();
+                Masked::Clip(Clip { x: b.x0, y: b.y0, width: b.width(), height: b.height(), radii: [0.0; 4], exclude: false, path: Some(path.to_svg()), even_odd })
+            }
+            _ => {
+                let fill = |even_odd: bool| Style { fill: Some(Paint::Color("#ffffffff".into())), stroke: None, stroke_width: 0.0, opacity: 1.0, cap: None, join: None, miter: None, dash: None, dash_offset: 0.0, even_odd };
+                Masked::By(shapes.into_iter().map(|(path, even_odd)| Node::Path { d: path.to_svg(), style: fill(even_odd) }).collect(), false)
+            }
+        }))
+    }
+
+    /// mask: a `<mask>`'s content, by its luminance (or alpha, with
+    /// mask-type: alpha), cut to its region; `own` is the element's box.
+    fn mask(&self, value: &str, viewport: (f64, f64), own: Rect) -> Result<Option<Masked>, String> {
+        let Some(target) = self.named(value, "mask", "mask")? else { return Ok(None) };
+        let bbox_units = |k: &str, default_bbox: bool| target.attr(k).map_or(default_bbox, |u| u.trim() == "objectBoundingBox");
+        // The region: x, y, width, height, as fractions of the element's box
+        // (or lengths in its space, with maskUnits="userSpaceOnUse").
+        let region = if bbox_units("maskUnits", true) {
+            let frac = |k: &str, d: f64| prop(target, k).map_or(d, |v| match v.trim().strip_suffix('%') {
+                Some(p) => p.trim().parse::<f64>().unwrap_or(d * 100.0) / 100.0,
+                None => v.trim().parse().unwrap_or(d),
+            });
+            let (x, y, w, h) = (frac("x", -0.1), frac("y", -0.1), frac("width", 1.2), frac("height", 1.2));
+            Rect::new(own.x0 + x * own.width(), own.y0 + y * own.height(), own.x0 + (x + w) * own.width(), own.y0 + (y + h) * own.height())
         } else {
-            out.push(Node::Group(g));
+            let (vw, vh) = viewport;
+            let or = |k: &str, basis: f64, d: f64| -> Result<f64, String> { if prop(target, k).is_some() { self.len(target, k, basis) } else { Ok(d * basis) } };
+            let (x, y) = (or("x", vw, -0.1)?, or("y", vh, -0.1)?);
+            Rect::new(x, y, x + or("width", vw, 1.2)?, y + or("height", vh, 1.2)?)
+        };
+        if region.width() <= 0.0 || region.height() <= 0.0 {
+            return Ok(Some(Masked::Nothing));
+        }
+        // Its content is painted as it would be where the mask is: from the
+        // <svg>'s painting properties down.
+        let p = self.paints(target, &self.root, viewport)?;
+        let mut content = Vec::new();
+        for c in &target.c {
+            if let DomNode::Element(c) = c {
+                self.element(c, &p, viewport, &mut content)?;
+            }
+        }
+        if content.is_empty() {
+            return Ok(Some(Masked::Nothing));
+        }
+        let mut inner = plain(content);
+        if bbox_units("maskContentUnits", false) {
+            inner.matrix = Some([own.width(), 0.0, 0.0, own.height(), own.x0, own.y0]);
+        }
+        let cut = Clip { x: region.x0, y: region.y0, width: region.width(), height: region.height(), radii: [0.0; 4], exclude: false, path: None, even_odd: false };
+        let luminance = !prop(target, "maskType").is_some_and(|t| t.trim() == "alpha");
+        Ok(Some(Masked::By(vec![Node::Group(Group { clip: Some(cut), ..plain(vec![Node::Group(inner)]) })], luminance)))
+    }
+
+    /// A `<use>`: what it names, drawn where it is (moved by x and y),
+    /// inheriting from it; a `<symbol>` as a nested viewport as big as the
+    /// `<use>` says.
+    fn used(&self, el: &Element, p: &Paints, viewport: (f64, f64), out: &mut Vec<Node>) -> Result<(), String> {
+        let (vw, vh) = viewport;
+        let Some(id) = href(el) else { return Ok(()) };
+        let Some(target) = self.ids.get(&id).copied() else {
+            return Err(format!("ngm can't find #{id} in this <svg> (ngm reads a <use> only within its own <svg>)"));
+        };
+        if self.depth.get() > 16 {
+            return Err(format!("<use> of #{id} refers to itself"));
+        }
+        self.depth.set(self.depth.get() + 1);
+        let drawn = (|| -> Result<Vec<Node>, String> {
+            let mut inner = Vec::new();
+            if target.t == "symbol" {
+                let w = if prop(el, "width").is_some_and(|v| v.trim() != "auto") { self.len(el, "width", vw)? } else { vw };
+                let h = if prop(el, "height").is_some_and(|v| v.trim() != "auto") { self.len(el, "height", vh)? } else { vh };
+                let inner_viewport = view_box(target).map_or((w, h), |v| (v.2, v.3));
+                let sp = self.paints(target, p, viewport)?;
+                for c in &target.c {
+                    if let DomNode::Element(c) = c {
+                        self.element(c, &sp, inner_viewport, &mut inner)?;
+                    }
+                }
+                let place = fit(target, w, h);
+                if place != Affine::IDENTITY && !inner.is_empty() {
+                    inner = vec![Node::Group(Group { matrix: Some(place.as_coeffs()), ..plain(inner) })];
+                }
+            } else {
+                self.element(target, p, viewport, &mut inner)?;
+            }
+            Ok(inner)
+        })();
+        self.depth.set(self.depth.get() - 1);
+        let inner = drawn?;
+        let (x, y) = (self.len(el, "x", vw)?, self.len(el, "y", vh)?);
+        if !inner.is_empty() {
+            out.push(Node::Group(Group { matrix: Some(Affine::translate((x, y)).as_coeffs()), ..plain(inner) }));
         }
         Ok(())
     }
+
+    /// An `<image>`: its picture (resolved by `Builder::svg_styled`, in
+    /// `ngm:src` and `ngm:size`) fitted to its box as preserveAspectRatio
+    /// says. Gives its box.
+    fn image(&self, el: &Element, p: &Paints, viewport: (f64, f64), out: &mut Vec<Node>) -> Result<Option<Rect>, String> {
+        let (vw, vh) = viewport;
+        let Some(src) = el.s.get("ngm:src").and_then(Value::as_str) else { return Ok(None) };
+        let size = el.s.get("ngm:size").and_then(Value::as_array).map(|a| (a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0))).unwrap_or((0.0, 0.0));
+        let (nw, nh) = size;
+        if nw <= 0.0 || nh <= 0.0 {
+            return Ok(None);
+        }
+        let given = |k: &str| prop(el, k).filter(|v| v.trim() != "auto");
+        let (x, y) = (self.len(el, "x", vw)?, self.len(el, "y", vh)?);
+        // auto: the picture's own size, or what its proportions make of the
+        // other.
+        let (w, h) = match (given("width"), given("height")) {
+            (Some(_), Some(_)) => (self.len(el, "width", vw)?, self.len(el, "height", vh)?),
+            (Some(_), None) => {
+                let w = self.len(el, "width", vw)?;
+                (w, w * nh / nw)
+            }
+            (None, Some(_)) => {
+                let h = self.len(el, "height", vh)?;
+                (h * nw / nh, h)
+            }
+            (None, None) => (nw, nh),
+        };
+        if w <= 0.0 || h <= 0.0 || !p.visible {
+            return Ok(None);
+        }
+        let par = el.attr("preserveAspectRatio").unwrap_or_else(|| "xMidYMid meet".into());
+        let par = par.trim();
+        let placed = if par == "none" {
+            Rect::new(x, y, x + w, y + h)
+        } else {
+            let s = if par.contains("slice") { (w / nw).max(h / nh) } else { (w / nw).min(h / nh) };
+            let ax = if par.contains("xMin") { 0.0 } else if par.contains("xMax") { 1.0 } else { 0.5 };
+            let ay = if par.contains("YMin") { 0.0 } else if par.contains("YMax") { 1.0 } else { 0.5 };
+            let (iw, ih) = (nw * s, nh * s);
+            let (ix, iy) = (x + (w - iw) * ax, y + (h - ih) * ay);
+            Rect::new(ix, iy, ix + iw, iy + ih)
+        };
+        let pixelated = prop(el, "imageRendering").is_some_and(|v| matches!(v.trim(), "pixelated" | "crisp-edges"));
+        let image = Node::Image { src: src.to_string(), x: placed.x0, y: placed.y0, width: placed.width(), height: placed.height(), opacity: 1.0, repeat: None, pixelated };
+        let frame = Rect::new(x, y, x + w, y + h);
+        if placed.x0 < frame.x0 - 1e-9 || placed.y0 < frame.y0 - 1e-9 || placed.x1 > frame.x1 + 1e-9 || placed.y1 > frame.y1 + 1e-9 {
+            // slice: what falls outside the box isn't drawn.
+            let cut = Clip { x, y, width: w, height: h, radii: [0.0; 4], exclude: false, path: None, even_odd: false };
+            out.push(Node::Group(Group { clip: Some(cut), ..plain(vec![image]) }));
+        } else {
+            out.push(image);
+        }
+        Ok(Some(frame))
+    }
+}
+
+/// What clip-path and mask make of an element: a clip, a mask (by
+/// luminance or not), or nothing drawn at all.
+enum Masked {
+    Clip(Clip),
+    By(Vec<Node>, bool),
+    Nothing,
 }
 
 /// Where `transform-origin` puts the origin in `reference`: keywords,
@@ -965,6 +1231,7 @@ fn origin_of(v: &str, reference: Rect, u: &css::Units) -> Option<Point> {
 fn node_bounds(nodes: &[Node]) -> Option<Rect> {
     nodes.iter().filter_map(|n| match n {
         Node::Path { d, .. } => BezPath::from_svg(d).ok().map(|p| p.bounding_box()),
+        Node::Image { x, y, width, height, .. } => Some(Rect::new(*x, *y, x + width, y + height)),
         Node::Group(g) => node_bounds(&g.children).map(|b| g.transform().transform_rect_bbox(b)),
         _ => None,
     }).reduce(|a, b| a.union(b))
@@ -1017,7 +1284,6 @@ pub fn lower(el: &Element, b: Rect, color: Rgba, style: &HashMap<String, String>
     collect_ids(&el.c, &mut ids);
     let mut gradients = HashMap::new();
     collect_gradients(&ids, &mut gradients)?;
-    let l = Lower { gradients, ids, units, text: RefCell::new(text) };
     let p = Paints {
         fill: Some("black".into()),
         stroke: None,
@@ -1049,6 +1315,7 @@ pub fn lower(el: &Element, b: Rect, color: Rgba, style: &HashMap<String, String>
     root.a.remove("transform");
     root.a.remove("opacity");
     let viewport = view_box(el).map_or((b.width(), b.height()), |v| (v.2, v.3));
+    let l = Lower { gradients, ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0) };
     let mut out = Vec::new();
     l.element(&root, &p, viewport, &mut out)?;
     let place = Affine::translate((b.x0, b.y0)) * fit(el, b.width(), b.height());
@@ -1101,9 +1368,10 @@ mod tests {
     #[test]
     fn what_isnt_drawn_stops() {
         for (json, says) in [
-            (r##"{"t":"svg","c":[{"t":"use","a":{"href":"#a"}}]}"##, "<use>"),
+            (r##"{"t":"svg","c":[{"t":"foreignObject"}]}"##, "<foreignObject>"),
             (r##"{"t":"svg","c":[{"t":"text","a":{"x":"1 2 3"},"s":{"ngm:font":{"family":"Arial","size":10,"weight":400}},"c":["Hi"]}]}"##, "each character"),
-            (r##"{"t":"svg","c":[{"t":"rect","a":{"width":5,"height":5,"clipPath":"url(#c)"}}]}"##, "clip-path"),
+            (r##"{"t":"svg","c":[{"t":"rect","a":{"width":5,"height":5,"clipPath":"circle(50%)"}}]}"##, "clip-path"),
+            (r##"{"t":"svg","c":[{"t":"rect","a":{"width":5,"height":5,"filter":"url(#f)"}}]}"##, "filter"),
             (r##"{"t":"svg","c":[{"t":"pattern","a":{"id":"p"}},{"t":"rect","a":{"width":5,"height":5,"fill":"url(#p)"}}]}"##, "<pattern>"),
             (r##"{"t":"svg","c":[{"t":"rect","a":{"width":5,"height":5},"c":[{"t":"animate"}]}]}"##, "clock"),
         ] {
@@ -1147,6 +1415,52 @@ mod tests {
         assert_eq!(t.spans[1].color.as_deref(), Some("#ff0000ff"));
         let (baseline, _) = text.baselines(t).unwrap();
         assert!((baseline - 57.0).abs() < 1e-3, "{baseline}");
+    }
+
+    #[test]
+    fn clip_paths_and_masks() {
+        // One shape: a clip with its path. Two: a mask covering both.
+        let one = draw(r##"{"t":"svg","c":[{"t":"clipPath","a":{"id":"c"},"c":[{"t":"circle","a":{"r":5}}]},
+            {"t":"rect","a":{"width":10,"height":10,"clipPath":"url(#c)"}}]}"##).unwrap();
+        let Node::Group(root) = &one[0] else { panic!() };
+        let Node::Group(g) = &root.children[0] else { panic!() };
+        assert!(g.clip.as_ref().is_some_and(|c| c.path.is_some() && (c.width - 10.0).abs() < 1e-6));
+        let two = draw(r##"{"t":"svg","c":[{"t":"clipPath","a":{"id":"c"},"c":[{"t":"circle","a":{"r":5}},{"t":"rect","a":{"x":5,"width":5,"height":5}}]},
+            {"t":"rect","a":{"width":10,"height":10,"clipPath":"url(#c)"}}]}"##).unwrap();
+        let Node::Group(root) = &two[0] else { panic!() };
+        let Node::Group(g) = &root.children[0] else { panic!() };
+        assert!(g.mask.as_ref().is_some_and(|m| m.len() == 2) && !g.luminance);
+        // A clip path with nothing in it hides the element; one that names
+        // nothing is as if not given.
+        let none = draw(r##"{"t":"svg","c":[{"t":"clipPath","a":{"id":"c"}},{"t":"rect","a":{"width":10,"height":10,"clipPath":"url(#c)"}}]}"##).unwrap();
+        let Node::Group(root) = &none[0] else { panic!() };
+        assert!(root.children.is_empty());
+        let missing = draw(r##"{"t":"svg","c":[{"t":"rect","a":{"width":10,"height":10,"clipPath":"url(#nope)"}}]}"##).unwrap();
+        let Node::Group(root) = &missing[0] else { panic!() };
+        assert!(matches!(root.children[0], Node::Path { .. }));
+        // A mask is by luminance, cut to its region.
+        let masked = draw(r##"{"t":"svg","c":[{"t":"mask","a":{"id":"m"},"c":[{"t":"rect","a":{"width":10,"height":10,"fill":"white"}}]},
+            {"t":"rect","a":{"width":10,"height":10,"mask":"url(#m)"}}]}"##).unwrap();
+        let Node::Group(root) = &masked[0] else { panic!() };
+        let Node::Group(g) = &root.children[0] else { panic!() };
+        assert!(g.luminance && g.mask.is_some());
+    }
+
+    #[test]
+    fn use_draws_what_it_names() {
+        let nodes = draw(r##"{"t":"svg","c":[{"t":"symbol","a":{"id":"s","viewBox":"0 0 10 10"},"c":[{"t":"rect","a":{"width":10,"height":10}}]},
+            {"t":"use","a":{"href":"#s","x":5,"y":6,"width":20,"height":20,"fill":"red"}}]}"##).unwrap();
+        let Node::Group(root) = &nodes[0] else { panic!() };
+        let Node::Group(moved) = &root.children[0] else { panic!() };
+        assert_eq!(moved.matrix, Some([1.0, 0.0, 0.0, 1.0, 5.0, 6.0]));
+        let Node::Group(fitted) = &moved.children[0] else { panic!() };
+        assert_eq!(fitted.matrix.unwrap()[0], 2.0);
+        let Node::Path { style, .. } = &fitted.children[0] else { panic!() };
+        assert!(matches!(&style.fill, Some(Paint::Color(c)) if c == "#ff0000ff"));
+        let e = draw(r##"{"t":"svg","c":[{"t":"use","a":{"href":"#elsewhere"}}]}"##).unwrap_err();
+        assert!(e.contains("can't find #elsewhere"), "{e}");
+        let e = draw(r##"{"t":"svg","c":[{"t":"g","a":{"id":"g"},"c":[{"t":"use","a":{"href":"#g"}}]}]}"##).unwrap_err();
+        assert!(e.contains("refers to itself"), "{e}");
     }
 
     #[test]

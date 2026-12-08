@@ -3,9 +3,10 @@
 // individual transform properties, paint-order, elliptical corners,
 // gradients that inherit from others and have a focal point, dashes in
 // percentages, lengths in em, a radial gradient stretched over an
-// ellipse; text, anchored and on its baselines, with tspans.
+// ellipse; text, anchored and on its baselines, with tspans; clip paths,
+// masks, <use>, <symbol> and <image>.
 
-import { AbsoluteFill, interpolate, useCurrentFrame } from "remotion";
+import { AbsoluteFill, interpolate, staticFile, useCurrentFrame } from "remotion";
 
 const sheet = `
 .vec { --accent: #f97316; }
@@ -133,6 +134,31 @@ export const Vectors: React.FC = () => {
           <text x={8} y={90} fontFamily="Arial" fontSize={34} fill="#facc15" stroke="#0ea5e9" strokeWidth={2} letterSpacing={2}>
             Outline
           </text>
+        </svg>
+      </Pad>
+      <Pad title="clip paths, masks">
+        <svg width={200} height={120}>
+          <defs>
+            <clipPath id="vec-clip"><circle cx={45} cy={60} r={40} /></clipPath>
+            <clipPath id="vec-tri" clipPathUnits="objectBoundingBox"><polygon points="0.5,0 1,1 0,1" /><rect x={0} y={0.8} width={1} height={0.2} /></clipPath>
+            <linearGradient id="vec-fade"><stop offset={0} stopColor="white" /><stop offset={1} stopColor="black" /></linearGradient>
+            <mask id="vec-mask"><rect x={100} y={10} width={95} height={100} fill="url(#vec-fade)" /></mask>
+          </defs>
+          <rect x={0} y={0} width={90} height={120} fill="#f97316" clipPath="url(#vec-clip)" />
+          <g mask="url(#vec-mask)">
+            <rect x={100} y={10} width={95} height={45} fill="#38bdf8" clipPath="url(#vec-tri)" />
+            <rect x={100} y={65} width={95} height={45} fill="#e879f9" />
+          </g>
+        </svg>
+      </Pad>
+      <Pad title="use, symbol, image">
+        <svg width={200} height={120}>
+          <defs>
+            <symbol id="vec-dot" viewBox="0 0 10 10"><circle cx={5} cy={5} r={4} /></symbol>
+          </defs>
+          <use href="#vec-dot" x={0} y={10} width={50} height={50} fill="#22d3ee" />
+          <use href="#vec-dot" x={0} y={65} width={30} height={30} fill="#fbbf24" />
+          <image href={staticFile("photo.jpg")} x={60} y={10} width={135} height={100} preserveAspectRatio="xMidYMid slice" />
         </svg>
       </Pad>
       <Pad title="nested svg, viewBox">

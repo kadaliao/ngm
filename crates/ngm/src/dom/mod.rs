@@ -469,6 +469,16 @@ impl<'d> Builder<'d, '_> {
                         });
                         styled.s.insert("ngm:font".into(), font);
                     }
+                    // A picture is found and measured now, as an <img>'s is.
+                    if child.t == "image" && computed.display != Show::None {
+                        let href = child.attr("href").or_else(|| child.attr("xlinkHref")).or_else(|| child.attr("xlink:href"));
+                        if let Some(src) = href.filter(|h| !h.trim().is_empty()) {
+                            let path = self.assets.path(&src).map_err(|e| format!("{e}, on {}", describe(child)))?;
+                            let (w, h) = self.assets.size(&src, &path).map_err(|e| format!("{e}, on {}", describe(child)))?;
+                            styled.s.insert("ngm:src".into(), Value::String(path));
+                            styled.s.insert("ngm:size".into(), serde_json::json!([w, h]));
+                        }
+                    }
                     DomNode::Element(styled)
                 }
                 text => text.clone(),

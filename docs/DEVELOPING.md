@@ -172,7 +172,7 @@ until explained:
 | Stage | bench/remotion | 0 | 1.01 |
 | Canvas | bench/remotion | 0 | 0.46 |
 | Pictures | bench/remotion | 0 | 0.23 |
-| Vectors | bench/remotion | 30 | 0.36 |
+| Vectors | bench/remotion | 30 | 0.41 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -523,10 +523,25 @@ are noise: look at `uptime` first.
   A radial gradient in bounding-box units on a shape that isn't square
   is a circle in its own space, an ellipse on the shape: the fill is
   drawn in a group with that transform, the path taken into it.
-  What svg.rs doesn't draw (`<use>`, `<image>`, `<textPath>`, clip
-  paths, masks, filters, markers, patterns, `<animate>`) stops the
-  render; what Chromium doesn't draw either (`<defs>`, `<title>`,
-  unknown elements) is passed over.
+  What svg.rs doesn't draw (`<textPath>`, `<foreignObject>`, filters,
+  markers, patterns, `<animate>`, clipping with text) stops the render;
+  what Chromium doesn't draw either (`<defs>`, `<title>`, unknown
+  elements) is passed over.
+- **SVG clip paths and masks are the group's** (`Lower::clip`, `mask`):
+  a `<clipPath>` of one shape is a `Clip` with its path (its own
+  transform and `clipPathUnits` taken into it); of more, a mask (by
+  alpha) of all of them filled, which covers their union whatever way
+  each path winds. A `<mask>` is a luminance mask (alpha with
+  `mask-type: alpha`) of its content, painted from the `<svg>`'s
+  properties down, cut to its region (-10%, -10%, 120%, 120% of the
+  element's box unless given). Both are in the element's own space,
+  inside its transform. A url() naming nothing, or something else, is as
+  if not given (CSS Masking); one with nothing in it hides the element.
+  `<use>` draws what it names inheriting from itself, moved by x and y
+  (a `<symbol>` as a viewport of the `<use>`'s size); only within its own
+  `<svg>`, so one naming something elsewhere stops the render. `<image>`
+  is found and measured in the cascade (`ngm:src`, `ngm:size`), as an
+  `<img>` is, and fitted by preserveAspectRatio.
 - **SVG text is one line of spans** (`svg.rs`, `Lower::text`): the
   `<text>`'s own text and its `<tspan>`s' (each with its font from the
   cascade, which `svg_styled` puts in `ngm:font`, and its fill and
