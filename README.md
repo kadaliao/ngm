@@ -121,35 +121,54 @@ ngm version; [`bench/remotion`](bench/remotion) is the
 timing in React and CSS (`box-shadow`, `text-shadow`, CSS gradients and
 filters), rendered by Remotion in headless Chromium.
 
-Apple M2 (8 cores, base model), macOS 27.3, Remotion 4.0.549. 600 frames of
-1920×1080 at 30 fps; wall time of the whole command, median of three
+Remotion is measured with its defaults and **tuned**: on this machine its
+fastest settings were 8 tabs and `--gl=angle` (Chromium draws on the GPU),
+which nearly halve its time. Tuned runs also capture PNG frames instead of
+JPEG, so neither renderer loses anything before encoding (it costs Remotion
+no time). ngm runs with its defaults (2 drawing threads, the fastest here).
+
+Apple M2 (8 cores, base model), macOS 27.3, Remotion 4.0.549, 600 frames of
+1920×1080 at 30 fps. Wall time of the whole command, median of five
 interleaved runs:
 
-| | time | frames/s | size | PSNR |
-|---|---:|---:|---:|---:|
-| **ngm**, x264 veryfast CRF 18 | **2.6 s** | **229** | 2.1 MB | 54.3 dB |
-| **ngm**, hybrid (VideoToolbox + x264) | 2.7 s | 221 | 5.6 MB | 56.0 dB |
-| **ngm**, VideoToolbox only | 3.1 s | 191 | 8.5 MB | 58.6 dB |
-| Remotion, x264 veryfast CRF 18 | 11.1 s | 54 | 2.2 MB | 52.1 dB |
-| Remotion, defaults (x264 medium CRF 18) | 12.4 s | 48 | 2.4 MB | 54.1 dB |
+| | encoder | time | frames/s | size | PSNR |
+|---|---|---:|---:|---:|---:|
+| **ngm** | x264 veryfast, CRF 18 | **2.7 s** | **219** | 2.1 MB | 54.3 dB |
+| Remotion, tuned | x264 veryfast, CRF 18 | 7.1 s | 85 | 1.9 MB | 52.5 dB |
+| **ngm** | VideoToolbox, 8 Mbit/s | **3.1 s** | **191** | 7.1 MB | 57.3 dB |
+| Remotion, tuned | VideoToolbox, 8 Mbit/s | 6.7 s | 90 | 14.1 MB | 55.6 dB |
+| **ngm** | hybrid (both above at once) | 2.7 s | 223 | 4.7 MB | 55.5 dB |
+| Remotion, defaults | x264 medium, CRF 18 | 12.8 s | 47 | 2.4 MB | 49.7 dB |
 
-With the same encoder settings (x264 veryfast, CRF 18), ngm renders this
-scene **4.2 times as fast** as Remotion, at about the same size and quality.
+With the same encoder and settings, ngm finished this scene **2.6 times as
+fast** as tuned Remotion with x264 and **2.2 times** with VideoToolbox, at
+similar sizes and the same or better quality.
 
-- PSNR compares each output with a near-lossless render (CRF 1) from the
-  same renderer: ngm and Chromium anti-alias text differently, so their
-  pixels can't be compared with each other.
-- Both sides are timed end to end: ngm's from process start; Remotion's
-  includes starting the browser but not bundling (the bundle is cached by
-  a warm-up run).
-- The machine was busy with other work during the run (load average 7–11),
-  which affects both sides; numbers on an idle machine will differ.
+Part of that gap is a fixed cost: starting Remotion (opening the browser
+and its tabs) took 2.0 s, measured by rendering a single frame, against
+about 0.1 s for ngm. Leaving startup out, ngm drew and encoded 230 frames/s
+against Remotion's 118 (x264), so on long videos expect ngm to be **about
+twice as fast** on a scene like this one.
+
+How it was measured:
+
+- PSNR compares each output with a near-lossless render (CRF 1; PNG frames
+  for Remotion) from the same renderer: ngm and Chromium anti-alias text
+  differently, so their pixels can't be compared with each other. Remotion's
+  defaults score lower mainly because of its JPEG frames.
+- Both hardware rows ask VideoToolbox for 8 Mbit/s; it spent less on ngm's
+  frames, so compare those rows by size and PSNR together.
+- The scene has no film grain, which CSS can't do; grain makes video much
+  harder to encode, and leaving it out of one side would be unfair.
+- The machine was busy with other work during the runs (load average
+  6–16). That affects both renderers, but numbers on an idle machine will
+  differ. Runs of one configuration were within 8% of each other.
 - For a scene this light, x264 alone keeps up with drawing, so the hybrid
-  mode doesn't pay off; it helps when x264 is the bottleneck (slower
+  mode doesn't pay off; it helps when the encoder is the bottleneck (slower
   presets, heavier scenes, faster GPUs).
 
 To run it: `cargo build --release`, `npm install` in `bench/remotion`, then
-`python3 bench/run.py`.
+`python3 bench/run.py` (`--runs`, `--only ngm|remotion`).
 
 ## License
 

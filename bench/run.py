@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
 """Times bench/cards.ts in ngm and bench/remotion (the same scene in Remotion).
 
-    python3 bench/run.py [--runs 3] [--only ngm|remotion]
+    python3 bench/run.py [--runs 5] [--only ngm|remotion]
 
 Run from the repository root after `cargo build --release` and
 `npm install` in bench/remotion. Each configuration runs `--runs` times,
-interleaved, and the median wall time counts; the first Remotion run also
-pays for bundling, so a warm-up run comes first and isn't counted.
+interleaved, and the median wall time of the whole command counts. The
+references render first and double as a warm-up (Remotion caches its
+bundle).
 
-Quality: every output is compared with a near-lossless render (CRF 1) from
-the same renderer, as PSNR over all frames: the two renderers anti-alias
-text differently, so their pixels can't be compared with each other.
+Remotion runs with its defaults, and tuned: the settings that were fastest
+on the test machine (8 tabs, `--gl=angle` so Chromium draws on the GPU),
+with PNG frames so nothing is lost before encoding, as in ngm (JPEG frames
+were no faster). The hardware encoder runs at the same bitrate in both.
+
+Quality: every output is compared with a near-lossless render (CRF 1, PNG
+frames for Remotion) from the same renderer, as PSNR over all frames: the
+two renderers anti-alias text differently, so their pixels can't be
+compared with each other.
 """
 
 import argparse
@@ -28,16 +35,24 @@ OUT = os.path.join(ROOT, "out", "bench")
 NGM = os.path.join(ROOT, "target", "release", "ngm")
 REMOTION = os.path.join(ROOT, "bench", "remotion")
 
+TUNED = ["--concurrency=8", "--gl=angle", "--image-format=png"]
+HW_MBPS = 8
+
 CONFIGS = {
     "ngm": [
-        ("ngm, hybrid (hardware + x264)", ["--encoder", "hybrid"]),
         ("ngm, x264 veryfast CRF 18", ["--encoder", "x264"]),
-        ("ngm, hardware only", ["--encoder", "hardware"]),
+        (f"ngm, hybrid (x264 + VideoToolbox {HW_MBPS} Mbit/s)", ["--encoder", "hybrid", "--bitrate", str(HW_MBPS)]),
+        (f"ngm, VideoToolbox {HW_MBPS} Mbit/s", ["--encoder", "hardware", "--bitrate", str(HW_MBPS)]),
     ],
     "remotion": [
-        ("Remotion, defaults (x264 medium CRF 18)", []),
-        ("Remotion, x264 veryfast CRF 18", ["--x264-preset=veryfast"]),
+        ("Remotion, defaults (x264 medium CRF 18, 4 tabs, JPEG frames)", []),
+        ("Remotion, tuned, x264 veryfast CRF 18", [*TUNED, "--x264-preset=veryfast"]),
+        (f"Remotion, tuned, VideoToolbox {HW_MBPS} Mbit/s", [*TUNED, "--hardware-acceleration=required", f"--video-bitrate={HW_MBPS}M"]),
     ],
+}
+REFERENCE = {
+    "ngm": ["--encoder", "x264", "--crf", "1"],
+    "remotion": [*TUNED, "--crf=1"],
 }
 
 
@@ -64,7 +79,7 @@ def psnr(path, reference):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--runs", type=int, default=3)
+    p.add_argument("--runs", type=int, default=5)
     p.add_argument("--only", choices=CONFIGS)
     a = p.parse_args()
     os.makedirs(OUT, exist_ok=True)
@@ -73,9 +88,8 @@ def main():
     refs = {}
     for kind in kinds:
         refs[kind] = os.path.join(OUT, f"{kind}-reference.mp4")
-        args = ["--encoder", "x264", "--crf", "1"] if kind == "ngm" else ["--crf=1"]
         print(f"reference for {kind} …", file=sys.stderr)
-        run(kind, args, refs[kind])
+        run(kind, REFERENCE[kind], refs[kind])
 
     jobs = [(kind, i, label, args) for kind in kinds for i, (label, args) in enumerate(CONFIGS[kind])]
     times = {j[:2]: [] for j in jobs}
@@ -87,6 +101,11 @@ def main():
 
     load = os.getloadavg()[0]
     chip = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout.strip()
+    startup = None
+    if "remotion" in kinds:
+        # Remotion's fixed cost: one frame, tuned.
+        startup = statistics.median(run("remotion", [*TUNED, "--frames=0-0"], os.path.join(OUT, "one.mp4")) for _ in range(3))
+        print(f"\nRemotion, one frame (startup): {startup:.2f} s")
     print(f"\n{chip}, macOS {platform.mac_ver()[0]}, 600 frames of 1920x1080 at 30 fps, median of {a.runs} (load {load:.1f} at the end)\n")
     print("| | time | fps | size | PSNR vs. CRF 1 |")
     print("|---|---:|---:|---:|---:|")
@@ -99,7 +118,7 @@ def main():
         results.append({"label": label, "seconds": t, "runs": times[(kind, i)], "mb": size, "psnr": q})
         print(f"| {label} | {t:.1f} s | {600 / t:.0f} | {size:.1f} MB | {q:.1f} dB |")
     with open(os.path.join(OUT, "results.json"), "w") as f:
-        json.dump({"chip": chip, "load": load, "results": results}, f, indent=2)
+        json.dump({"chip": chip, "load": load, "remotion_startup": startup, "results": results}, f, indent=2)
 
 
 if __name__ == "__main__":
