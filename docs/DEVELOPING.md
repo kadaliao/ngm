@@ -90,7 +90,8 @@ runtime/src/         the embedded JS: host.js (React reconciler host),
                      fonts.js, draw.js, canvas.js (<canvas> and its 2D
                      context, kept as the renderer's nodes)
 vendor/taffy         Taffy 0.16 with calc() (see vendor/README.md)
-vendor/parley_engine parley's shaping, with Blink's extra ascent
+vendor/parley*       parley 0.14: lines at fractional positions, Blink's
+                     extra ascent
 vendor/vello*        Vello 0.12: curves flattened finer, working buffers
                      checked, glyphs grown and bent as Chromium's
                      (vendor/README.md)
@@ -169,9 +170,9 @@ until explained:
 | Transforms | bench/remotion | 60 | 0.27 |
 | Borders | bench/remotion | 0 | 0.49 |
 | Decorations | bench/remotion | 0 | 0.71 |
-| Breaks | bench/remotion | 0 | 1.36 |
+| Breaks | bench/remotion | 0 | 0.51 |
 | Grids | bench/remotion | 0 | 0.07 |
-| Perspective | bench/remotion | 0 | 0.62 |
+| Perspective | bench/remotion | 0 | 0.60 |
 | Generated | bench/remotion | 0 | 0.09 |
 | Leading | bench/remotion | 0 | 0.49 |
 | Stage | bench/remotion | 0 | 0.10 |
@@ -181,7 +182,10 @@ until explained:
 | Lists | bench/remotion | 0 | 0.15 |
 | Patterns | bench/remotion | 0 | 0.19 |
 
-The largest left are Media, Breaks and Dense. `bench/media` needs its files
+The largest left are Media, Dense and Cards (Dense and Cards: a
+channel 1 off on most pixels, where a CSS filter over a gradient is
+folded into its colors and rounded once; Chromium rounds the gradient,
+then the filtered layer). `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
 (Remotion tuned: `--concurrency=8 --gl=angle`). Timings on a busy machine
 are noise: look at `uptime` first.
@@ -434,6 +438,17 @@ are noise: look at `uptime` first.
   text's at its size (`text.rs`, `own_leading`); parley makes each
   span's box from it (CSS's inline box, half-leading above and below
   its font) and the line holds them all, with the block's strut.
+- **Lines are where Blink's are**, measured: in 1/64 px, not on whole
+  pixels. A line starts where the one above ends (with `line-height:
+  27.5px`, at 27.5, 55, 82.5); its baseline is the font's rounded ascent
+  plus the leading above it, floored, below that; only the glyphs are
+  put on whole pixels, where they are in the page (the vendored parley,
+  `line_break.rs`; it rounded each line's top, which put every other
+  line 1px low in a box starting on a half pixel: Breaks 1.36 to 0.51).
+  A line height is in 1/64 px too (`text.rs`, `times`, `sixty_fourths`):
+  a length rounded to it, a number times the font size floored to it
+  (1.061 at 22px is 1493/64, not 1494), a percentage made a whole one
+  first (107.5% is 107%).
 - **Inline elements are nested in parley as in the page**
   (`TextNode::inlines`, parley's `StyleRunBuilder` with parents): a
   span's style is its element's, inside the style of the element that

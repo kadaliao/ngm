@@ -102,3 +102,16 @@ published on crates.io, with one change (marked `ngm:`):
   the three (`ngm!` in reserved fields of `hhea`), and
   `FontMetrics::from_harfrust_font` adds it for marked fonts
   (`src/shape/shaped_text.rs`, `blink_raised`).
+
+## parley 0.14.0
+
+[Parley](https://github.com/linebender/parley) (MIT or Apache-2.0, see
+`parley/LICENSE-MIT` and `LICENSE-APACHE`), as published on crates.io,
+with one change (marked `ngm:`):
+
+- Lines start where the lines above end, as in Blink, whose line boxes
+  are in 1/64 px, also when quantizing (`src/layout/line_break.rs`).
+  Rounding each line's top, as published, put every other line of
+  `line-height: 27.5px` text 1px off Chromium's wherever the text didn't
+  start on a whole pixel. What is drawn puts the baseline on a whole
+  pixel in the page.

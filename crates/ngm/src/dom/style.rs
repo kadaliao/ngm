@@ -1367,13 +1367,21 @@ impl Computed {
             d => d,
         };
         let atomic = !out_of_flow && matches!(get("display"), Some("inline-block" | "inline-flex" | "inline-grid" | "inline-table"));
-        // A length is inherited as the length, a number as the number.
+        // A length is inherited as the length, a number as the number. A
+        // percentage is a whole one (Blink reads it as an integer: 107.5%
+        // is 107%).
         let leading = match get("lineHeight") {
             None => parent.leading,
             Some("normal") => Leading::Normal,
             Some(v) => match css::number(v) {
                 Some(m) => Leading::Times(m),
-                None => css::length(v).and_then(|l| l.px(&units, font_size)).map_or(parent.leading, Leading::Px),
+                None => css::length(v)
+                    .map(|l| match l {
+                        css::Length::Percent(p) => css::Length::Percent(p.trunc()),
+                        l => l,
+                    })
+                    .and_then(|l| l.px(&units, font_size))
+                    .map_or(parent.leading, Leading::Px),
             },
         };
         let line_height = match leading {

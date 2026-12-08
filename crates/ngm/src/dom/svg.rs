@@ -713,6 +713,7 @@ impl Lower<'_, '_> {
             max_width: None,
             letter_spacing: font.letter_spacing,
             line_height: None,
+            leading: None,
             italic: font.italic,
             opacity: 1.0,
             blurred: false,

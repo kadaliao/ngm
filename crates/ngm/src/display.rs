@@ -233,6 +233,10 @@ pub struct TextNode {
     /// Line height as a multiple of the size; None uses the font's own.
     #[serde(default)]
     pub line_height: Option<f32>,
+    /// The line height as given (a length or a number), where it is
+    /// known; laid out from this rather than `line_height`.
+    #[serde(default)]
+    pub leading: Option<Leading>,
     #[serde(default)]
     pub italic: bool,
     #[serde(default = "one")]

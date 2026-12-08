@@ -1729,6 +1729,7 @@ fn text_node(spans: Vec<display::Span>, inlines: Vec<display::Inline>, block: &C
         max_width: None,
         letter_spacing: block.letter_spacing,
         line_height: block.line_height,
+        leading: Some(block.leading),
         italic: block.italic,
         opacity: 1.0,
         blurred: false,

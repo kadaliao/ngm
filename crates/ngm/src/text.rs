@@ -45,6 +45,7 @@ struct Key {
     max_width: Option<u32>,
     align: u8,
     line_height: Option<u32>,
+    leading: Option<(u8, u32)>,
     /// The block's font: size, weight, family.
     strut: (u32, u32, Option<String>),
     /// Cut short: -webkit-line-clamp, text-overflow's width.
@@ -76,6 +77,21 @@ struct Run {
     inline: Option<usize>,
     word_spacing: f32,
     breaks: Breaks,
+}
+
+/// A length line height as Blink holds it, in 1/64 px (`LayoutUnit`,
+/// rounded: `FromFloatRound`).
+fn sixty_fourths(px: f32) -> f32 {
+    (px * 64.0).round() / 64.0
+}
+
+/// A number line height as Blink works it out: kept as a percentage (a
+/// float), of the font size in 1/64 px, cut to 1/64 px (`LayoutUnit` from
+/// a float). Measured: `line-height: 1.061` at 22px is 1493/64, not 1494.
+fn times(m: f32, size: f32) -> f32 {
+    let percent = (m as f64 * 100.0) as f32;
+    let size = (size * 64.0).trunc() / 64.0;
+    ((size * percent / 100.0) * 64.0).trunc() / 64.0
 }
 
 fn leading_key(l: Leading) -> (u8, u32) {
@@ -196,7 +212,15 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
     // and line height (None is CSS's `normal`: the font's own ascent,
     // descent and gap).
     let family = |f: &str| FontFamily::Source(Cow::Owned(f.to_string()));
-    let line_height = node.line_height.map_or(LineHeight::MetricsRelative(1.0), LineHeight::FontSizeRelative);
+    let leading = |l: Leading, size: f32| match l {
+        Leading::Normal => LineHeight::MetricsRelative(1.0),
+        Leading::Times(m) => LineHeight::Absolute(times(m, size)),
+        Leading::Px(px) => LineHeight::Absolute(sixty_fourths(px)),
+    };
+    let line_height = match node.leading {
+        Some(l) => leading(l, node.size),
+        None => node.line_height.map_or(LineHeight::MetricsRelative(1.0), |m| LineHeight::Absolute(times(m, node.size))),
+    };
     let root = TextStyle {
         font_family: family(node.font.as_deref().unwrap_or(DEFAULT_FONT)),
         font_size: node.size,
@@ -206,15 +230,10 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
         ..TextStyle::default()
     };
     builder.push_style(root, None);
-    let leading = |l: Leading| match l {
-        Leading::Normal => LineHeight::MetricsRelative(1.0),
-        Leading::Times(m) => LineHeight::FontSizeRelative(m),
-        Leading::Px(px) => LineHeight::Absolute(px),
-    };
     // The inline elements' boxes, each in the one it is in: their own
     // vertical-align is against that one's.
     let mut inline_styles: Vec<Option<u16>> = vec![None; node.inlines.len()];
-    fn inline_style(k: usize, node: &TextNode, styles: &mut Vec<Option<u16>>, builder: &mut parley::StyleRunBuilder<'_, u32>, leading: &dyn Fn(Leading) -> LineHeight) -> u16 {
+    fn inline_style(k: usize, node: &TextNode, styles: &mut Vec<Option<u16>>, builder: &mut parley::StyleRunBuilder<'_, u32>, leading: &dyn Fn(Leading, f32) -> LineHeight) -> u16 {
         if let Some(i) = styles[k] {
             return i;
         }
@@ -225,7 +244,7 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
             font_size: e.size,
             font_weight: FontWeight::new(e.weight),
             font_style: if e.italic { FontStyle::Italic } else { FontStyle::Normal },
-            line_height: leading(e.leading),
+            line_height: leading(e.leading, e.size),
             vertical_align: vertical(e.valign),
             brush: u32::MAX,
             ..TextStyle::default()
@@ -256,7 +275,7 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
             font_features: r.features.as_ref().map_or(FontFeatures::empty(), |f| FontFeatures::Source(Cow::Owned(f.clone()))),
             letter_spacing: r.spacing,
             word_spacing: r.word_spacing,
-            line_height: r.leading.map_or(line_height, leading),
+            line_height: r.leading.map_or(line_height, |l| leading(l, r.size)),
             vertical_align: vertical(valign),
             word_break: match r.breaks.word {
                 WordBreak::Normal => parley::WordBreak::Normal,
@@ -888,6 +907,7 @@ impl Text {
             max_width: max_width.map(f32::to_bits),
             align: align_code(node.align.as_deref()),
             line_height: node.line_height.map(f32::to_bits),
+            leading: node.leading.map(leading_key),
             strut: (node.size.to_bits(), node.weight.to_bits(), node.font.clone()),
             clamp: node.clamp,
             ellipsis: node.ellipsis.map(f32::to_bits),
@@ -1120,6 +1140,7 @@ impl Text {
             max_width: None,
             letter_spacing: 0.0,
             line_height: None,
+            leading: None,
             italic: d.italic,
             opacity: 1.0,
             blurred: false,
@@ -1882,5 +1903,21 @@ mod tests {
                 assert_eq!(text.measure(&node, None).1, line as f32, "{font} {size}px");
             }
         }
+    }
+
+    #[test]
+    fn lines_are_where_blinks_are() {
+        // Line heights in 1/64 px, measured in Chromium: a number's is
+        // floored, a length's rounded.
+        assert_eq!(times(1.061, 22.0), 1493.0 / 64.0);
+        assert_eq!(times(1.25, 22.0), 27.5);
+        assert_eq!(sixty_fourths(23.31), 1492.0 / 64.0);
+        // Each line starts where the one above ends (27.5, 55, 82.5), its
+        // baseline the font's rounded ascent and the leading above it,
+        // floored, below that: Arial at 22px, 20 + floor(1.25).
+        let mut text = Text::default();
+        let node: TextNode = serde_json::from_str(r#"{"text":"one two three four","size":22,"font":"Arial","lineHeight":1.25,"leading":{"times":1.25},"maxWidth":40}"#).unwrap();
+        assert_eq!(text.measure(&node, Some(40.0)).1, 110.0);
+        assert_eq!(text.baselines(&node), Some((21.0, 21.0 + 3.0 * 27.5)));
     }
 }
