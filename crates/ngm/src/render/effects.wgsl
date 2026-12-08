@@ -1,0 +1,143 @@
+// Effects on one layer: its content as Vello drew it into the source atlas
+// (straight alpha, sRGB-encoded 8-bit), worked on as premultiplied linear
+// half floats, and finally written back as straight sRGB 8-bit into the
+// result atlas Vello draws from.
+//
+// Blurs are done at reduced resolution: the layer is box-averaged down by
+// a power of two, blurred there with what sigma remains, and the composite
+// that consumes the blur samples it back up bilinearly. Every read is
+// bounds-checked against the region in use: scratch textures are shared by
+// layers and hold old pixels outside it.
+//
+// This file is compiled twice: DST is rgba16float for the intermediate
+// passes and rgba8unorm for the composite that writes the result.
+
+struct K {
+    // Output size (xy) and input size (zw), in texels.
+    sizes: vec4f,
+    // Where the input region starts (xy) and the output region (zw).
+    origins: vec4f,
+    // The blurred texture's region size (xy), and the offset in pixels at
+    // which a composite reads it (zw).
+    aux: vec4f,
+    // sigma, axis (0 x, 1 y), reduction factor, composite kind
+    params: vec4f,
+    // strength, 1 when `color` is set
+    extra: vec4f,
+    // straight sRGB
+    color: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> k: K;
+@group(0) @binding(1) var src: texture_2d<f32>;
+@group(0) @binding(2) var aux: texture_2d<f32>;
+@group(0) @binding(3) var dst: texture_storage_2d<DST, write>;
+
+fn decode(c: vec3f) -> vec3f {
+    return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
+}
+
+fn encode(c: vec3f) -> vec3f {
+    let v = clamp(c, vec3f(0.0), vec3f(1.0));
+    return select(1.055 * pow(v, vec3f(1.0 / 2.4)) - 0.055, v * 12.92, v <= vec3f(0.0031308));
+}
+
+fn outside(id: vec3u) -> bool {
+    return f32(id.x) >= k.sizes.x || f32(id.y) >= k.sizes.y;
+}
+
+fn load(q: vec2i) -> vec4f {
+    if q.x < 0 || q.y < 0 || f32(q.x) >= k.sizes.z || f32(q.y) >= k.sizes.w {
+        return vec4f(0.0);
+    }
+    return textureLoad(src, q + vec2i(k.origins.xy), 0);
+}
+
+fn load_aux(q: vec2i) -> vec4f {
+    if q.x < 0 || q.y < 0 || f32(q.x) >= k.aux.x || f32(q.y) >= k.aux.y {
+        return vec4f(0.0);
+    }
+    return textureLoad(aux, q, 0);
+}
+
+// The blurred texture at full-size pixel center `p`, bilinear.
+fn blurred(p: vec2f) -> vec4f {
+    let q = p / k.params.z - 0.5;
+    let i = floor(q);
+    let f = q - i;
+    let n = vec2i(i);
+    let top = mix(load_aux(n), load_aux(n + vec2i(1, 0)), f.x);
+    let bottom = mix(load_aux(n + vec2i(0, 1)), load_aux(n + vec2i(1, 1)), f.x);
+    return mix(top, bottom, f.y);
+}
+
+fn store(p: vec2u, c: vec4f) {
+    textureStore(dst, vec2i(p) + vec2i(k.origins.zw), c);
+}
+
+// The source atlas to premultiplied linear.
+@compute @workgroup_size(16, 16)
+fn load_layer(@builtin(global_invocation_id) id: vec3u) {
+    if outside(id) { return; }
+    let c = load(vec2i(id.xy));
+    store(id.xy, vec4f(decode(c.rgb) * c.a, c.a));
+}
+
+// Halves: each output texel averages a 2x2 block.
+@compute @workgroup_size(16, 16)
+fn down(@builtin(global_invocation_id) id: vec3u) {
+    if outside(id) { return; }
+    let o = vec2i(id.xy) * 2;
+    let sum = load(o) + load(o + vec2i(1, 0)) + load(o + vec2i(0, 1)) + load(o + vec2i(1, 1));
+    store(id.xy, sum * 0.25);
+}
+
+// One axis of a gaussian, out to three sigma.
+@compute @workgroup_size(16, 16)
+fn blur(@builtin(global_invocation_id) id: vec3u) {
+    if outside(id) { return; }
+    let sigma = max(k.params.x, 0.01);
+    let taps = i32(ceil(3.0 * sigma));
+    var step = vec2i(1, 0);
+    if k.params.y > 0.5 { step = vec2i(0, 1); }
+    let q = vec2i(id.xy);
+    var sum = load(q);
+    var total = 1.0;
+    for (var t = 1; t <= taps; t++) {
+        let w = exp(-f32(t * t) / (2.0 * sigma * sigma));
+        sum += w * (load(q + step * t) + load(q - step * t));
+        total += 2.0 * w;
+    }
+    store(id.xy, sum / total);
+}
+
+fn tint() -> vec4f {
+    return vec4f(decode(k.color.rgb) * k.color.a, k.color.a);
+}
+
+// What an effect makes of the layer (`src`) and its blur (`aux`).
+// Kinds: 0 blur, 1 shadow under the layer, 2 glow under the layer.
+@compute @workgroup_size(16, 16)
+fn composite(@builtin(global_invocation_id) id: vec3u) {
+    if outside(id) { return; }
+    let p = vec2f(id.xy) + 0.5;
+    let c = load(vec2i(id.xy));
+    var out = c;
+    let kind = i32(k.params.w);
+    if kind == 0 {
+        out = blurred(p);
+    } else if kind == 1 {
+        out = c + tint() * blurred(p - k.aux.zw).a * (1.0 - c.a);
+    } else {
+        var g = blurred(p);
+        if k.extra.y > 0.5 { g = tint() * g.a; }
+        out = c + min(g * k.extra.x, vec4f(1.0)) * (1.0 - c.a);
+    }
+    if FINAL {
+        out = clamp(out, vec4f(0.0), vec4f(1.0));
+        if out.a > 0.0 {
+            out = vec4f(encode(out.rgb / out.a), out.a);
+        }
+    }
+    store(id.xy, out);
+}

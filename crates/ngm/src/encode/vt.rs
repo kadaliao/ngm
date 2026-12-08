@@ -1,0 +1,267 @@
+//! A VideoToolbox H.264 session that takes IOSurface-backed NV12 pixel
+//! buffers and hands each encoded frame to a sink.
+
+use std::ffi::c_void;
+use std::sync::Mutex;
+
+use super::ffi::*;
+
+pub struct Settings {
+    pub width: u32,
+    pub height: u32,
+    pub fps: i32,
+    /// Bits per second.
+    pub bitrate: i64,
+    /// Frames between keyframes at most.
+    pub keyframe_interval: i32,
+}
+
+/// One encoded frame: AVCC data (4-byte lengths), whether it is a sync
+/// frame, and the parameter sets (SPS, PPS) on sync frames.
+pub struct EncodedFrame<'a> {
+    pub index: i64,
+    pub data: &'a [u8],
+    pub sync: bool,
+    pub parameter_sets: Option<(Vec<u8>, Vec<u8>)>,
+}
+
+type Sink = Box<dyn FnMut(EncodedFrame) -> Result<(), String> + Send>;
+
+struct Output {
+    sink: Option<Sink>,
+    frames: u64,
+    error: Option<String>,
+    scratch: Vec<u8>,
+}
+
+pub struct Session {
+    raw: VTCompressionSessionRef,
+    pool: CVPixelBufferPoolRef,
+    output: Box<Mutex<Output>>,
+    fps: i32,
+}
+
+// The session and its pool are thread-safe CF objects; the output is behind a mutex.
+unsafe impl Send for Session {}
+unsafe impl Sync for Session {}
+
+impl Session {
+    pub fn new(settings: &Settings) -> Result<Session, String> {
+        let output = Box::new(Mutex::new(Output { sink: None, frames: 0, error: None, scratch: Vec::new() }));
+        let spec = Dict::new();
+        let attrs = Dict::new();
+        let surface_props = Dict::new();
+        let mut raw: VTCompressionSessionRef = std::ptr::null_mut();
+        let status = unsafe {
+            spec.set_bool(kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder, true);
+            attrs.set_i64(kCVPixelBufferPixelFormatTypeKey, PIXEL_NV12_VIDEO as i64);
+            attrs.set_i64(kCVPixelBufferWidthKey, settings.width as i64);
+            attrs.set_i64(kCVPixelBufferHeightKey, settings.height as i64);
+            attrs.set(kCVPixelBufferIOSurfacePropertiesKey, surface_props.as_ptr());
+            attrs.set_bool(kCVPixelBufferMetalCompatibilityKey, true);
+            VTCompressionSessionCreate(
+                std::ptr::null(),
+                settings.width as i32,
+                settings.height as i32,
+                CODEC_H264,
+                spec.as_ptr(),
+                attrs.as_ptr(),
+                std::ptr::null(),
+                Some(on_frame),
+                &*output as *const Mutex<Output> as *mut c_void,
+                &mut raw,
+            )
+        };
+        if status != 0 {
+            return Err(format!("VTCompressionSessionCreate failed: {status}"));
+        }
+        let set = |key: CFStringRef, value: CFTypeRef, name: &str| -> Result<(), String> {
+            let status = unsafe { VTSessionSetProperty(raw, key, value) };
+            if status != 0 {
+                return Err(format!("setting {name} failed: {status}"));
+            }
+            Ok(())
+        };
+        unsafe {
+            set(kVTCompressionPropertyKey_RealTime, boolean(false), "RealTime")?;
+            set(kVTCompressionPropertyKey_AllowFrameReordering, boolean(false), "AllowFrameReordering")?;
+            set(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel, "ProfileLevel")?;
+            let n = number_i64(settings.fps as i64);
+            // Advisory: some encoders ignore it.
+            let _ = VTSessionSetProperty(raw, kVTCompressionPropertyKey_ExpectedFrameRate, n);
+            CFRelease(n);
+            let n = number_i64(settings.keyframe_interval as i64);
+            set(kVTCompressionPropertyKey_MaxKeyFrameInterval, n, "MaxKeyFrameInterval")?;
+            CFRelease(n);
+            set(kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2, "ColorPrimaries")?;
+            set(kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_ITU_R_709_2, "TransferFunction")?;
+            set(kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2, "YCbCrMatrix")?;
+            let n = number_i64(settings.bitrate);
+            set(kVTCompressionPropertyKey_AverageBitRate, n, "AverageBitRate")?;
+            CFRelease(n);
+            let status = VTCompressionSessionPrepareToEncodeFrames(raw);
+            if status != 0 {
+                return Err(format!("PrepareToEncodeFrames failed: {status}"));
+            }
+        }
+        // Our own pool: the session's pool hands out its preferred format
+        // whatever the source attributes asked for.
+        let mut pool: CVPixelBufferPoolRef = std::ptr::null_mut();
+        let status = unsafe { CVPixelBufferPoolCreate(std::ptr::null(), std::ptr::null(), attrs.as_ptr(), &mut pool) };
+        if status != 0 || pool.is_null() {
+            return Err(format!("CVPixelBufferPoolCreate failed: {status}"));
+        }
+        Ok(Session { raw, pool, output, fps: settings.fps })
+    }
+
+    /// A pixel buffer from the session's own pool, retained by the caller.
+    pub fn pixel_buffer(&self) -> Result<CVPixelBufferRef, String> {
+        let mut buffer: CVPixelBufferRef = std::ptr::null_mut();
+        let status = unsafe { CVPixelBufferPoolCreatePixelBuffer(std::ptr::null(), self.pool, &mut buffer) };
+        if status != 0 || buffer.is_null() {
+            return Err(format!("CVPixelBufferPoolCreatePixelBuffer failed: {status}"));
+        }
+        let format = unsafe { CVPixelBufferGetPixelFormatType(buffer) };
+        if format != PIXEL_NV12_VIDEO {
+            unsafe { CFRelease(buffer as CFTypeRef) };
+            return Err(format!("the pool gave pixel format {format:#x}, not NV12"));
+        }
+        // Tag the pixels as what they are (Rec. 709), matching the session.
+        unsafe {
+            for (key, value) in [
+                (kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2),
+                (kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2),
+                (kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2),
+            ] {
+                CVBufferSetAttachment(buffer, key, value, kCVAttachmentMode_ShouldPropagate);
+            }
+        }
+        Ok(buffer)
+    }
+
+    /// Hands every encoded frame to `f`, on the encoder's thread.
+    pub fn set_sink(&self, f: impl FnMut(EncodedFrame) -> Result<(), String> + Send + 'static) {
+        self.output.lock().unwrap().sink = Some(Box::new(f));
+    }
+
+    /// Queues a finished frame, optionally as an IDR. The session retains the
+    /// buffer; the caller still releases its own reference.
+    pub fn encode_frame(&self, buffer: CVPixelBufferRef, index: i64, keyframe: bool) -> Result<(), String> {
+        let options = keyframe.then(|| {
+            let d = Dict::new();
+            unsafe { d.set_bool(kVTEncodeFrameOptionKey_ForceKeyFrame, true) };
+            d
+        });
+        if let Some(e) = &self.output.lock().unwrap().error {
+            return Err(e.clone());
+        }
+        let status = unsafe {
+            VTCompressionSessionEncodeFrame(
+                self.raw,
+                buffer,
+                CMTimeMake(index, self.fps),
+                CMTimeMake(1, self.fps),
+                options.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if status != 0 {
+            return Err(format!("VTCompressionSessionEncodeFrame failed: {status}"));
+        }
+        Ok(())
+    }
+
+    /// Waits for every frame, ends the session; the number of frames encoded.
+    pub fn finish(self) -> Result<u64, String> {
+        unsafe {
+            let status = VTCompressionSessionCompleteFrames(self.raw, kCMTimeInvalid);
+            if status != 0 {
+                return Err(format!("CompleteFrames failed: {status}"));
+            }
+            VTCompressionSessionInvalidate(self.raw);
+            CFRelease(self.raw);
+            CFRelease(self.pool as CFTypeRef);
+        }
+        let mut out = self.output.lock().unwrap();
+        if let Some(e) = &out.error {
+            return Err(e.clone());
+        }
+        out.sink = None;
+        Ok(out.frames)
+    }
+}
+
+extern "C" fn on_frame(refcon: *mut c_void, _frame: *mut c_void, status: OSStatus, _flags: u32, sample: CMSampleBufferRef) {
+    let output = unsafe { &*(refcon as *const Mutex<Output>) };
+    let mut out = output.lock().unwrap();
+    if status != 0 || sample.is_null() {
+        if out.error.is_none() {
+            out.error = Some(format!("the encoder reported {status}"));
+        }
+        return;
+    }
+    if let Err(e) = unsafe { hand_over(&mut out, sample) } {
+        out.error.get_or_insert(e);
+    }
+    out.frames += 1;
+}
+
+unsafe fn hand_over(out: &mut Output, sample: CMSampleBufferRef) -> Result<(), String> {
+    let mut data = std::mem::take(&mut out.scratch);
+    let result = (|| {
+        let (sync, params, nal_len) = unsafe { read_sample(sample, &mut data)? };
+        if nal_len != 4 {
+            return Err(format!("the encoder used {nal_len}-byte NAL lengths"));
+        }
+        let index = out.frames as i64;
+        let sink = out.sink.as_mut().ok_or("the session has no sink")?;
+        let parameter_sets = (params.len() >= 2).then(|| (params[0].clone(), params[1].clone()));
+        sink(EncodedFrame { index, data: &data, sync, parameter_sets })
+    })();
+    out.scratch = data;
+    result
+}
+
+/// Reads an encoded sample: sync flag, parameter sets, and its AVCC data into `scratch`.
+unsafe fn read_sample(sample: CMSampleBufferRef, scratch: &mut Vec<u8>) -> Result<(bool, Vec<Vec<u8>>, usize), String> {
+    unsafe {
+        let mut sync = true;
+        let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, 0);
+        if !attachments.is_null() && CFArrayGetCount(attachments) > 0 {
+            let dict = CFArrayGetValueAtIndex(attachments, 0);
+            let not_sync = CFDictionaryGetValue(dict, kCMSampleAttachmentKey_NotSync);
+            if !not_sync.is_null() && not_sync == kCFBooleanTrue {
+                sync = false;
+            }
+        }
+        let desc = CMSampleBufferGetFormatDescription(sample);
+        let get = CMVideoFormatDescriptionGetH264ParameterSetAtIndex;
+        let mut count = 0usize;
+        let mut nal_len = 4i32;
+        let status = get(desc, 0, std::ptr::null_mut(), std::ptr::null_mut(), &mut count, &mut nal_len);
+        if status != 0 {
+            return Err(format!("reading parameter sets failed: {status}"));
+        }
+        let mut params = Vec::new();
+        if sync {
+            for i in 0..count {
+                let mut ptr: *const u8 = std::ptr::null();
+                let mut size = 0usize;
+                let status = get(desc, i, &mut ptr, &mut size, std::ptr::null_mut(), std::ptr::null_mut());
+                if status != 0 {
+                    return Err(format!("parameter set {i}: {status}"));
+                }
+                params.push(std::slice::from_raw_parts(ptr, size).to_vec());
+            }
+        }
+        let block = CMSampleBufferGetDataBuffer(sample);
+        let len = CMBlockBufferGetDataLength(block);
+        scratch.resize(len, 0);
+        let status = CMBlockBufferCopyDataBytes(block, 0, len, scratch.as_mut_ptr() as *mut c_void);
+        if status != 0 {
+            return Err(format!("copying the frame failed: {status}"));
+        }
+        Ok((sync, params, nal_len as usize))
+    }
+}

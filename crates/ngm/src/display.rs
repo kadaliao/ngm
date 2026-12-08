@@ -1,0 +1,255 @@
+//! What a script hands over for each frame: a tree of nodes, as JSON.
+//!
+//! Coordinates are pixels with the origin at the top left. A group places its
+//! children (translate, then rotate and scale about its origin) and may carry
+//! effects, which need its children rasterized on their own first.
+
+use serde::Deserialize;
+use vello::kurbo::{Affine, Point};
+use vello::peniko::Color;
+
+/// The composition's fixed properties.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Meta {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub frames: u64,
+    #[serde(default)]
+    pub background: Option<String>,
+    #[serde(default)]
+    pub finish: Finish,
+}
+
+/// A grade applied to the whole picture as it is converted for the encoder,
+/// in display (sRGB-encoded) values. The default changes nothing.
+#[derive(Deserialize, Debug, Clone, Copy)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Finish {
+    pub contrast: f32,
+    pub saturation: f32,
+    /// How much the corners darken, 0 to 1.
+    pub vignette: f32,
+    /// Grain amplitude; the grain changes 24 times a second.
+    pub grain: f32,
+}
+
+impl Default for Finish {
+    fn default() -> Finish {
+        Finish { contrast: 1.0, saturation: 1.0, vignette: 0.0, grain: 0.0 }
+    }
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(untagged)]
+pub enum Paint {
+    Color(String),
+    Linear { linear: [f64; 4], stops: Vec<(f64, String)> },
+    Radial { radial: [f64; 3], stops: Vec<(f64, String)> },
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Style {
+    #[serde(default)]
+    pub fill: Option<Paint>,
+    #[serde(default)]
+    pub stroke: Option<Paint>,
+    #[serde(default = "one")]
+    pub stroke_width: f64,
+    #[serde(default = "one")]
+    pub opacity: f64,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(tag = "k", rename_all = "lowercase")]
+pub enum Node {
+    Rect {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        #[serde(default)]
+        radius: f64,
+        #[serde(flatten)]
+        style: Style,
+    },
+    Circle {
+        cx: f64,
+        cy: f64,
+        r: f64,
+        #[serde(flatten)]
+        style: Style,
+    },
+    /// An SVG path string.
+    Path {
+        d: String,
+        #[serde(flatten)]
+        style: Style,
+    },
+    Text(TextNode),
+    Group(Group),
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct TextNode {
+    pub text: String,
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    #[serde(default = "default_size")]
+    pub size: f32,
+    #[serde(default = "default_weight")]
+    pub weight: f32,
+    #[serde(default)]
+    pub font: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    /// Which edge `x` names: left (default), center or right.
+    #[serde(default)]
+    pub align: Option<String>,
+    #[serde(default)]
+    pub max_width: Option<f32>,
+    #[serde(default)]
+    pub letter_spacing: f32,
+    #[serde(default = "one")]
+    pub opacity: f64,
+}
+
+fn default_size() -> f32 {
+    32.0
+}
+
+fn default_weight() -> f32 {
+    400.0
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Group {
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    /// Degrees, clockwise.
+    #[serde(default)]
+    pub rotate: f64,
+    #[serde(default = "one")]
+    pub scale: f64,
+    /// The point rotation and scale keep in place, in the group's own units.
+    #[serde(default)]
+    pub origin_x: f64,
+    #[serde(default)]
+    pub origin_y: f64,
+    #[serde(default = "one")]
+    pub opacity: f64,
+    #[serde(default)]
+    pub effects: Vec<Effect>,
+    #[serde(default)]
+    pub children: Vec<Node>,
+}
+
+impl Group {
+    pub fn transform(&self) -> Affine {
+        let origin = Point::new(self.origin_x, self.origin_y).to_vec2();
+        Affine::translate((self.x, self.y))
+            * Affine::translate(origin)
+            * Affine::rotate(self.rotate.to_radians())
+            * Affine::scale(self.scale)
+            * Affine::translate(-origin)
+    }
+}
+
+/// Radii are about two standard deviations, as with CSS shadows.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(tag = "k", rename_all = "lowercase")]
+pub enum Effect {
+    Blur {
+        radius: f64,
+    },
+    Shadow {
+        #[serde(default)]
+        x: f64,
+        #[serde(default)]
+        y: f64,
+        blur: f64,
+        color: String,
+    },
+    Glow {
+        radius: f64,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default = "one")]
+        strength: f64,
+    },
+}
+
+impl Effect {
+    /// How far past the content this effect can paint.
+    pub fn reach(&self) -> f64 {
+        match self {
+            Effect::Blur { radius } | Effect::Glow { radius, .. } => radius * 1.5,
+            Effect::Shadow { x, y, blur, .. } => blur * 1.5 + x.abs().max(y.abs()),
+        }
+    }
+}
+
+/// `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, or a few names.
+pub fn color(s: &str) -> Result<Color, String> {
+    let named = match s {
+        "white" => Some([255, 255, 255, 255]),
+        "black" => Some([0, 0, 0, 255]),
+        "transparent" => Some([0, 0, 0, 0]),
+        _ => None,
+    };
+    if let Some([r, g, b, a]) = named {
+        return Ok(Color::from_rgba8(r, g, b, a));
+    }
+    let hex = s.strip_prefix('#').ok_or_else(|| format!("not a color: {s:?}"))?;
+    let digit = |c: u8| -> Result<u8, String> {
+        (c as char).to_digit(16).map(|d| d as u8).ok_or_else(|| format!("not a color: {s:?}"))
+    };
+    let b = hex.as_bytes();
+    let (r, g, bl, a) = match b.len() {
+        3 | 4 => {
+            let v = |i: usize| digit(b[i]).map(|d| d * 17);
+            (v(0)?, v(1)?, v(2)?, if b.len() == 4 { v(3)? } else { 255 })
+        }
+        6 | 8 => {
+            let v = |i: usize| Ok::<u8, String>(digit(b[i])? * 16 + digit(b[i + 1])?);
+            (v(0)?, v(2)?, v(4)?, if b.len() == 8 { v(6)? } else { 255 })
+        }
+        _ => return Err(format!("not a color: {s:?}")),
+    };
+    Ok(Color::from_rgba8(r, g, bl, a))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colors() {
+        assert_eq!(color("#fff").unwrap().to_rgba8().to_u8_array(), [255, 255, 255, 255]);
+        assert_eq!(color("#11223380").unwrap().to_rgba8().to_u8_array(), [0x11, 0x22, 0x33, 0x80]);
+        assert!(color("red").is_err());
+    }
+
+    #[test]
+    fn nodes() {
+        let json = r##"[{"k":"rect","x":1,"y":2,"width":3,"height":4,"fill":"#000"},
+            {"k":"group","x":5,"effects":[{"k":"shadow","y":18,"blur":36,"color":"#0009"}],
+             "children":[{"k":"text","text":"hi","size":40}]}]"##;
+        let nodes: Vec<Node> = serde_json::from_str(json).unwrap();
+        assert_eq!(nodes.len(), 2);
+        let Node::Group(g) = &nodes[1] else { panic!() };
+        assert_eq!(g.effects[0].reach(), 36.0 * 1.5 + 18.0);
+    }
+}

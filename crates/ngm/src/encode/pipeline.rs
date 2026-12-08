@@ -1,0 +1,524 @@
+//! A whole render: drawing threads, each running the composition and a
+//! renderer of its own, feeding two encoders at once.
+//!
+//! The timeline is cut into chunks, each starting on a keyframe. The
+//! hardware encoder (VideoToolbox, zero copy from IOSurface) and libx264 (in
+//! process, from a readback) each take whole chunks as they free up, and
+//! both write into one MP4: every chunk lands as it completes, and the
+//! chunk table puts them back in order.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::mpsc::{RecvTimeoutError, SyncSender, channel, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use vello::wgpu;
+
+use super::ffi;
+use super::mp4::{Collector, Placement, Writer};
+use super::vt::{Session, Settings as VtSettings};
+use crate::display::Meta;
+use crate::gpu::{Gpu, wrap_plane};
+use crate::render::Painter;
+use crate::render::output::Output;
+use crate::script::{Instance, Script};
+
+#[derive(Clone, Debug)]
+pub struct Settings {
+    pub out: PathBuf,
+    /// Drawing threads.
+    pub workers: usize,
+    pub vt: bool,
+    pub x264: bool,
+    /// Frames per chunk; each chunk starts on a keyframe.
+    pub chunk: u64,
+    pub vt_bitrate: i64,
+    pub preset: String,
+    pub crf: f32,
+    pub x264_threads: Option<u32>,
+}
+
+pub struct Report {
+    pub frames: u64,
+    pub seconds: f64,
+    pub setup: f64,
+    pub vt_frames: u64,
+    pub x264_frames: u64,
+    pub bytes: u64,
+}
+
+const VT: usize = 0;
+const X264: usize = 1;
+/// Frames the hardware encoder may hold at once.
+const VT_DEPTH: usize = 8;
+/// Readback buffers for x264.
+const X264_SLOTS: usize = 4;
+
+enum Work {
+    Vt { frame: u64, pts: i64, keyframe: bool },
+    X264 { frame: u64, pts: i64, keyframe: bool, slot: usize },
+}
+
+struct VtJob {
+    index: wgpu::SubmissionIndex,
+    buffer: usize,
+    pts: i64,
+    keyframe: bool,
+}
+
+struct XJob {
+    index: wgpu::SubmissionIndex,
+    slot: usize,
+    pts: i64,
+    keyframe: bool,
+}
+
+#[derive(Default)]
+struct Lane {
+    next: u64,
+    end: u64,
+    local: i64,
+    chunks: Vec<usize>,
+}
+
+unsafe extern "C" {
+    fn pthread_set_qos_class_self_np(class: u32, relative_priority: i32) -> i32;
+}
+
+/// Puts the calling thread ahead of ordinary ones (x264's workers).
+fn interactive() {
+    const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+    unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
+}
+
+/// One drawing thread's state: the composition, a renderer, the output
+/// passes, and the IOSurface planes it has wrapped.
+struct Drawer {
+    instance: Instance,
+    painter: Painter,
+    output: Output,
+    planes: HashMap<u32, (wgpu::TextureView, wgpu::TextureView)>,
+}
+
+impl Drawer {
+    fn new(gpu: Gpu, script: &Script, meta: &Meta) -> Result<Drawer, String> {
+        let instance = Instance::new(script)?;
+        let painter = Painter::new(gpu, meta)?;
+        let output = Output::new(&painter.gpu.device, &painter.frame_view, meta.width, meta.height, meta.finish);
+        Ok(Drawer { instance, painter, output, planes: HashMap::new() })
+    }
+
+    fn draw(&mut self, frame: u64, fps: u32) -> Result<(), String> {
+        let nodes = self.instance.frame(frame)?;
+        self.output.prepare(&self.painter.gpu.queue, frame, fps);
+        self.painter.draw(&nodes)
+    }
+
+    fn planes(&mut self, buffer: ffi::CVPixelBufferRef, w: u32, h: u32) -> Result<u32, String> {
+        let surface = unsafe { ffi::CVPixelBufferGetIOSurface(buffer) };
+        if surface.is_null() {
+            return Err("the pixel buffer has no IOSurface".into());
+        }
+        let id = unsafe { ffi::IOSurfaceGetID(surface) };
+        if !self.planes.contains_key(&id) {
+            let gpu = &self.painter.gpu;
+            let y = unsafe { wrap_plane(gpu, surface, 0, wgpu::TextureFormat::R8Unorm, w, h)? };
+            let uv = unsafe { wrap_plane(gpu, surface, 1, wgpu::TextureFormat::Rg8Unorm, w / 2, h / 2)? };
+            self.planes.insert(id, (y.create_view(&Default::default()), uv.create_view(&Default::default())));
+        }
+        Ok(id)
+    }
+}
+
+fn ring(device: &wgpu::Device, slots: usize, bytes: u64) -> Arc<Vec<wgpu::Buffer>> {
+    Arc::new(
+        (0..slots)
+            .map(|_| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("readback"),
+                    size: bytes,
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Maps `buffer` for reading, polling the device until it is.
+fn map(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<(), String> {
+    let (done_tx, done_rx) = channel();
+    buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        let _ = done_tx.send(r);
+    });
+    loop {
+        device.poll(wgpu::PollType::Poll).map_err(|e| e.to_string())?;
+        match done_rx.recv_timeout(Duration::from_micros(50)) {
+            Ok(r) => return r.map_err(|e| format!("map: {e}")),
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
+/// Takes VideoToolbox jobs in timeline order: waits for each frame's GPU
+/// work, then hands its pixel buffer to the session.
+fn spawn_vt(gpu: Gpu, session: Arc<Session>) -> (SyncSender<VtJob>, std::thread::JoinHandle<Result<(), String>>) {
+    let (tx, rx) = sync_channel::<VtJob>(1024);
+    let handle = std::thread::spawn(move || {
+        interactive();
+        let mut failure = None;
+        let mut pending: BTreeMap<i64, VtJob> = BTreeMap::new();
+        let mut next = 0i64;
+        for arrived in rx {
+            pending.insert(arrived.pts, arrived);
+            while let Some(job) = pending.remove(&next) {
+                next += 1;
+                let buffer = job.buffer as ffi::CVPixelBufferRef;
+                if failure.is_none() {
+                    let r = gpu.wait(job.index).and_then(|_| session.encode_frame(buffer, job.pts, job.keyframe));
+                    if let Err(e) = r {
+                        failure = Some(e);
+                    }
+                }
+                unsafe { ffi::CFRelease(buffer as ffi::CFTypeRef) };
+            }
+        }
+        for (_, job) in pending {
+            unsafe { ffi::CFRelease(job.buffer as ffi::CFTypeRef) };
+            failure.get_or_insert("frames went missing before the hardware encoder".into());
+        }
+        failure.map_or(Ok(()), Err)
+    });
+    (tx, handle)
+}
+
+pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Report, String> {
+    let started = Instant::now();
+    if !settings.vt && !settings.x264 {
+        return Err("no encoder selected".into());
+    }
+    if cfg!(not(feature = "x264")) && settings.x264 {
+        return Err("this build has no x264 (built without the `x264` feature)".into());
+    }
+    if meta.width % 16 != 0 || meta.height % 2 != 0 {
+        return Err(format!("the frame size must be a multiple of 16 wide and 2 high, not {}x{}", meta.width, meta.height));
+    }
+    let frames = meta.frames;
+    if frames == 0 {
+        return Err("the composition has no frames".into());
+    }
+    let (w, h, fps) = (meta.width, meta.height, meta.fps);
+    let chunk = settings.chunk.max(1);
+    let n_chunks = frames.div_ceil(chunk) as usize;
+    let gpu = Gpu::new()?;
+    let mp4 = Arc::new(Mutex::new(Writer::create(&settings.out, w, h, fps, n_chunks)?));
+    let placements = [Arc::new(Mutex::new(Vec::<Placement>::new())), Arc::new(Mutex::new(Vec::<Placement>::new()))];
+    let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let fail = {
+        let failure = failure.clone();
+        move |e: String| {
+            failure.lock().unwrap().get_or_insert(e);
+        }
+    };
+    // Free encoder slots, named by lane, in the order they free up.
+    let (ready_tx, ready_rx) = channel::<usize>();
+
+    // Drawing threads, each building its own state; the dispatcher waits
+    // for all of them before timing the frames.
+    let (work_tx, work_rx) = channel::<Work>();
+    let work_rx = Arc::new(Mutex::new(work_rx));
+    let (setup_tx, setup_rx) = channel::<Result<(), String>>();
+
+    // VideoToolbox: each frame it returns frees a slot.
+    let session = if settings.vt {
+        let s = Session::new(&VtSettings { width: w, height: h, fps: fps as i32, bitrate: settings.vt_bitrate, keyframe_interval: chunk as i32 })?;
+        Some(Arc::new(s))
+    } else {
+        None
+    };
+    let vt_collector = Arc::new(Mutex::new(Collector::new(placements[VT].clone(), mp4.clone(), None)));
+    let (vt_tx, vt_thread) = match &session {
+        Some(s) => {
+            let collector = vt_collector.clone();
+            let tx = ready_tx.clone();
+            s.set_sink(move |f| {
+                collector.lock().unwrap().push(f.index, f.data, f.sync, f.parameter_sets)?;
+                let _ = tx.send(VT);
+                Ok(())
+            });
+            for _ in 0..VT_DEPTH {
+                ready_tx.send(VT).unwrap();
+            }
+            let (tx, th) = spawn_vt(gpu.clone(), s.clone());
+            (Some(tx), Some(th))
+        }
+        None => (None, None),
+    };
+
+    // x264: frames read back, encoded in process; a slot frees once x264
+    // has taken the frame.
+    let bytes = Output::i420_bytes(w, h);
+    let slots = ring(&gpu.device, X264_SLOTS, bytes);
+    let (free_tx, free_rx) = channel::<usize>();
+    #[cfg(feature = "x264")]
+    let (x_tx, x_thread) = if settings.x264 {
+        let mut encoder = super::x264::Encoder::new(w, h, fps, &settings.preset, settings.crf, settings.x264_threads)?;
+        let params = encoder.parameter_sets()?;
+        let mut collector = Collector::new(placements[X264].clone(), mp4.clone(), Some(params));
+        for slot in 0..X264_SLOTS {
+            free_tx.send(slot).unwrap();
+            ready_tx.send(X264).unwrap();
+        }
+        let (tx, rx) = channel::<XJob>();
+        let (device, slots, ready, free_tx) = (gpu.device.clone(), slots.clone(), ready_tx.clone(), free_tx.clone());
+        let th = std::thread::spawn(move || -> Result<usize, String> {
+            interactive();
+            let mut pending = BTreeMap::new();
+            let mut next = 0i64;
+            for job in rx {
+                pending.insert(job.pts, job);
+                while let Some(job) = pending.remove(&next) {
+                    next += 1;
+                    device.poll(wgpu::PollType::Wait { submission_index: Some(job.index), timeout: None }).map_err(|e| e.to_string())?;
+                    let buffer = &slots[job.slot];
+                    map(&device, buffer)?;
+                    {
+                        let data = buffer.slice(..).get_mapped_range().map_err(|e| format!("mapped range: {e}"))?;
+                        if let Some(p) = encoder.encode(Some(&data), job.pts, job.keyframe)? {
+                            collector.push(p.pts, p.data, p.keyframe, None)?;
+                        }
+                    }
+                    buffer.unmap();
+                    if free_tx.send(job.slot).is_err() || ready.send(X264).is_err() {
+                        return Err("the dispatcher went away".into());
+                    }
+                }
+            }
+            while encoder.delayed() > 0 {
+                if let Some(p) = encoder.encode(None, 0, false)? {
+                    collector.push(p.pts, p.data, p.keyframe, None)?;
+                }
+            }
+            if collector.incomplete() > 0 {
+                return Err(format!("x264 left {} chunks incomplete", collector.incomplete()));
+            }
+            Ok(collector.chunks_written)
+        });
+        (Some(tx), Some(th))
+    } else {
+        (None, None)
+    };
+    #[cfg(not(feature = "x264"))]
+    let (x_tx, x_thread): (Option<std::sync::mpsc::Sender<XJob>>, Option<std::thread::JoinHandle<Result<usize, String>>>) = (None, None);
+    drop(ready_tx);
+
+    let handles: Vec<_> = (0..settings.workers.max(1))
+        .map(|_| {
+            let (work_rx, fail, setup_tx) = (work_rx.clone(), fail.clone(), setup_tx.clone());
+            let (vt_tx, x_tx, session, slots) = (vt_tx.clone(), x_tx.clone(), session.clone(), slots.clone());
+            let (gpu, script, meta) = (gpu.clone(), script.clone(), meta.clone());
+            std::thread::spawn(move || {
+                interactive();
+                let mut d = match Drawer::new(gpu, &script, &meta) {
+                    Ok(d) => {
+                        let _ = setup_tx.send(Ok(()));
+                        d
+                    }
+                    Err(e) => {
+                        let _ = setup_tx.send(Err(e));
+                        return;
+                    }
+                };
+                drop(setup_tx);
+                let result = (|| -> Result<(), String> {
+                    loop {
+                        let work = { work_rx.lock().unwrap().recv() };
+                        let Ok(work) = work else { return Ok(()) };
+                        let frame = match work {
+                            Work::Vt { frame, .. } | Work::X264 { frame, .. } => frame,
+                        };
+                        d.draw(frame, meta.fps)?;
+                        let mut enc = d.painter.gpu.device.create_command_encoder(&Default::default());
+                        match work {
+                            Work::Vt { pts, keyframe, .. } => {
+                                let session = session.as_ref().ok_or("no hardware encoder")?;
+                                let buffer = session.pixel_buffer()?;
+                                let id = match d.planes(buffer, meta.width, meta.height) {
+                                    Ok(id) => id,
+                                    Err(e) => {
+                                        unsafe { ffi::CFRelease(buffer as ffi::CFTypeRef) };
+                                        return Err(e);
+                                    }
+                                };
+                                let (y, uv) = &d.planes[&id];
+                                d.output.nv12(&mut enc, y, uv);
+                                let index = d.painter.gpu.queue.submit([enc.finish()]);
+                                let job = VtJob { index, buffer: buffer as usize, pts, keyframe };
+                                if vt_tx.as_ref().ok_or("no hardware encoder")?.send(job).is_err() {
+                                    return Err("the hardware encoder thread stopped".into());
+                                }
+                            }
+                            Work::X264 { pts, keyframe, slot, .. } => {
+                                d.output.i420(&mut enc);
+                                enc.copy_buffer_to_buffer(&d.output.i420_buffer, 0, &slots[slot], 0, bytes);
+                                let index = d.painter.gpu.queue.submit([enc.finish()]);
+                                if x_tx.as_ref().ok_or("no x264")?.send(XJob { index, slot, pts, keyframe }).is_err() {
+                                    return Err("the x264 thread stopped".into());
+                                }
+                            }
+                        }
+                    }
+                })();
+                if let Err(e) = result {
+                    fail(e);
+                }
+            })
+        })
+        .collect();
+    drop(setup_tx);
+    drop(vt_tx);
+    drop(x_tx);
+    for r in setup_rx.iter().take(handles.len()) {
+        r?;
+    }
+    let setup = started.elapsed().as_secs_f64();
+    let started = Instant::now();
+
+    // Dispatch: whichever encoder frees a slot gets the next frame of its chunk.
+    let mut lanes = [Lane::default(), Lane::default()];
+    let mut queue: VecDeque<usize> = (0..n_chunks).collect();
+    let mut left = frames;
+    let mut result = Ok(());
+    while left > 0 {
+        if let Some(e) = failure.lock().unwrap().clone() {
+            result = Err(e);
+            break;
+        }
+        let lane_id = match ready_rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(id) => id,
+            Err(_) => {
+                result = Err(failure.lock().unwrap().clone().unwrap_or("no encoder took a frame in 10 s".into()));
+                break;
+            }
+        };
+        let lane = &mut lanes[lane_id];
+        if lane.next >= lane.end {
+            let Some(c) = queue.pop_front() else { continue };
+            lane.next = c as u64 * chunk;
+            lane.end = (lane.next + chunk).min(frames);
+            lane.chunks.push(c);
+            placements[lane_id].lock().unwrap().push(Placement { chunk: c, start: lane.next, len: lane.end - lane.next, local: lane.local });
+        }
+        let frame = lane.next;
+        let keyframe = frame % chunk == 0;
+        let pts = lane.local;
+        lane.next += 1;
+        lane.local += 1;
+        left -= 1;
+        let work = if lane_id == VT {
+            Work::Vt { frame, pts, keyframe }
+        } else {
+            let Ok(slot) = free_rx.recv() else {
+                result = Err("the x264 thread stopped".into());
+                break;
+            };
+            Work::X264 { frame, pts, keyframe, slot }
+        };
+        if work_tx.send(work).is_err() {
+            result = Err("the drawing threads stopped".into());
+            break;
+        }
+    }
+    drop(work_tx);
+    for h in handles {
+        h.join().map_err(|_| "a drawing thread panicked")?;
+    }
+    let vt_result = vt_thread.map(|t| t.join().map_err(|_| "the hardware encoder thread panicked"));
+    let x_result = x_thread.map(|t| t.join().map_err(|_| "the x264 thread panicked"));
+    let vt_frames = match session {
+        Some(s) => Some(Arc::try_unwrap(s).map_err(|_| "the hardware encoder is still shared")?.finish()),
+        None => None,
+    };
+    if let Some(e) = failure.lock().unwrap().clone() {
+        return Err(e);
+    }
+    result?;
+    if let Some(r) = vt_result {
+        r??;
+    }
+    let x264_chunks = match x_result {
+        Some(r) => r??,
+        None => 0,
+    };
+    if let Some(n) = vt_frames {
+        let n = n?;
+        if n != lanes[VT].local as u64 {
+            return Err(format!("the hardware encoder returned {n} frames of {}", lanes[VT].local));
+        }
+    }
+    let vt_chunks = vt_collector.lock().unwrap().chunks_written;
+    drop(vt_collector);
+    if vt_chunks != lanes[VT].chunks.len() || x264_chunks != lanes[X264].chunks.len() {
+        return Err(format!(
+            "chunks written: hardware {vt_chunks} of {}, x264 {x264_chunks} of {}",
+            lanes[VT].chunks.len(),
+            lanes[X264].chunks.len()
+        ));
+    }
+    let writer = Arc::try_unwrap(mp4).map_err(|_| "the MP4 is still shared")?.into_inner().unwrap();
+    let (size, _) = writer.finish()?;
+    Ok(Report {
+        frames,
+        seconds: started.elapsed().as_secs_f64(),
+        setup,
+        vt_frames: lanes[VT].local as u64,
+        x264_frames: lanes[X264].local as u64,
+        bytes: size,
+    })
+}
+
+/// Frame `index` as the encoder would get it (finish applied), as RGBA
+/// bytes: drawn, converted to I420, read back and converted back.
+pub fn still(script: &Script, meta: &Meta, index: u64) -> Result<Vec<u8>, String> {
+    if meta.width % 16 != 0 || meta.height % 2 != 0 {
+        return Err(format!("the frame size must be a multiple of 16 wide and 2 high, not {}x{}", meta.width, meta.height));
+    }
+    let gpu = Gpu::new()?;
+    let mut d = Drawer::new(gpu.clone(), script, meta)?;
+    d.draw(index, meta.fps)?;
+    let bytes = Output::i420_bytes(meta.width, meta.height);
+    let slot = ring(&gpu.device, 1, bytes);
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    d.output.i420(&mut enc);
+    enc.copy_buffer_to_buffer(&d.output.i420_buffer, 0, &slot[0], 0, bytes);
+    gpu.wait(gpu.queue.submit([enc.finish()]))?;
+    map(&gpu.device, &slot[0])?;
+    let data = slot[0].slice(..).get_mapped_range().map_err(|e| format!("mapped range: {e}"))?;
+    Ok(i420_to_rgba(&data, meta.width as usize, meta.height as usize))
+}
+
+/// Rec. 709 limited range back to RGB.
+fn i420_to_rgba(data: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let (y_plane, rest) = data.split_at(w * h);
+    let (u_plane, v_plane) = rest.split_at(w * h / 4);
+    let mut out = vec![0u8; w * h * 4];
+    for j in 0..h {
+        for i in 0..w {
+            let y = (y_plane[j * w + i] as f32 - 16.0) / 219.0;
+            let c = (j / 2) * (w / 2) + i / 2;
+            let cb = (u_plane[c] as f32 - 128.0) / 224.0;
+            let cr = (v_plane[c] as f32 - 128.0) / 224.0;
+            let r = y + 1.5748 * cr;
+            let g = y - 0.1873 * cb - 0.4681 * cr;
+            let b = y + 1.8556 * cb;
+            let px = &mut out[(j * w + i) * 4..][..4];
+            for (k, v) in [r, g, b].into_iter().enumerate() {
+                px[k] = (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            }
+            px[3] = 255;
+        }
+    }
+    out
+}

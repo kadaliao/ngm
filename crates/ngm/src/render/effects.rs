@@ -1,0 +1,315 @@
+//! Runs a layer's effects on the GPU: the kernels in `effects.wgsl`, on
+//! scratch textures shared by every layer of a drawer.
+
+use std::collections::HashMap;
+
+use vello::peniko::Color;
+use vello::wgpu;
+
+use crate::display::Effect;
+
+const WGSL: &str = include_str!("effects.wgsl");
+/// Bytes per uniform record: one per dispatch, at an offset every backend
+/// accepts for dynamic offsets.
+const RECORD: u64 = 256;
+const RECORDS: u64 = 4096;
+/// The most a blur is reduced: by 16 in each direction.
+const LEVELS: usize = 4;
+/// Reduce only while this much sigma (in reduced texels) is left; at 3 the
+/// result stays within 2/255 of a full-size gaussian.
+const MIN_LOW_SIGMA: f64 = 3.0;
+
+/// Names a texture the kernels read or write.
+#[derive(Clone, Copy, Hash, PartialEq, Eq, Debug)]
+pub enum Tex {
+    /// Vello's render of every layer's content.
+    Source,
+    A,
+    B,
+    /// Full-size blur result and its temporary, when a blur isn't reduced.
+    Full,
+    FullTmp,
+    /// Reduced by 2^(n+1), and its temporary.
+    Level(usize),
+    LevelTmp(usize),
+    /// A result atlas Vello draws from.
+    Result(usize),
+}
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum Kernel {
+    Load,
+    Down,
+    Blur,
+    Composite,
+    CompositeFinal,
+}
+
+struct Dispatch {
+    kernel: Kernel,
+    src: Tex,
+    aux: Tex,
+    dst: Tex,
+    groups: (u32, u32),
+    record: u32,
+}
+
+pub struct Effects {
+    pipelines: HashMap<Kernel, wgpu::ComputePipeline>,
+    layout_f16: wgpu::BindGroupLayout,
+    layout_u8: wgpu::BindGroupLayout,
+    uniforms: wgpu::Buffer,
+    views: HashMap<Tex, wgpu::TextureView>,
+    binds: HashMap<(Kernel, Tex, Tex, Tex), wgpu::BindGroup>,
+    /// The largest layer the scratch textures hold.
+    pub max_size: (u32, u32),
+    records: Vec<u8>,
+    dispatches: Vec<Dispatch>,
+}
+
+fn layout(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::BindGroupLayout {
+    let texture = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("effects"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(96),
+                },
+                count: None,
+            },
+            texture(1),
+            texture(2),
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: wgpu::TextureViewDimension::D2 },
+                count: None,
+            },
+        ],
+    })
+}
+
+fn scratch(device: &wgpu::Device, label: &str, w: u32, h: u32) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
+/// How far to reduce a blur of `sigma` pixels: a power of two up to 16.
+fn factor_for(sigma: f64) -> u32 {
+    let mut d = 1;
+    while (d as usize) < (1 << LEVELS) && sigma / (2 * d) as f64 >= MIN_LOW_SIGMA {
+        d *= 2;
+    }
+    d
+}
+
+fn straight(c: Color) -> [f32; 4] {
+    c.components
+}
+
+impl Effects {
+    /// Scratch for layers up to `max_size`; `source` is Vello's render of
+    /// the layers, `results` the atlases Vello draws them from.
+    pub fn new(device: &wgpu::Device, max_size: (u32, u32), source: wgpu::TextureView, results: Vec<wgpu::TextureView>) -> Effects {
+        let layout_f16 = layout(device, wgpu::TextureFormat::Rgba16Float);
+        let layout_u8 = layout(device, wgpu::TextureFormat::Rgba8Unorm);
+        let module = |format: &str, last: bool| {
+            let source = format!("const FINAL = {last};\n{}", WGSL.replace("<DST,", &format!("<{format},")));
+            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("effects"), source: wgpu::ShaderSource::Wgsl(source.into()) })
+        };
+        let f16 = module("rgba16float", false);
+        let u8 = module("rgba8unorm", true);
+        let pipeline = |module: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout, entry: &str| {
+            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(entry), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layout),
+                module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let mut pipelines = HashMap::new();
+        pipelines.insert(Kernel::Load, pipeline(&f16, &layout_f16, "load_layer"));
+        pipelines.insert(Kernel::Down, pipeline(&f16, &layout_f16, "down"));
+        pipelines.insert(Kernel::Blur, pipeline(&f16, &layout_f16, "blur"));
+        pipelines.insert(Kernel::Composite, pipeline(&f16, &layout_f16, "composite"));
+        pipelines.insert(Kernel::CompositeFinal, pipeline(&u8, &layout_u8, "composite"));
+        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("effect uniforms"),
+            size: RECORD * RECORDS,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let (w, h) = max_size;
+        let mut views = HashMap::new();
+        views.insert(Tex::Source, source);
+        for (i, v) in results.into_iter().enumerate() {
+            views.insert(Tex::Result(i), v);
+        }
+        for t in [Tex::A, Tex::B, Tex::Full, Tex::FullTmp] {
+            views.insert(t, scratch(device, "effect scratch", w, h));
+        }
+        for n in 0..LEVELS {
+            let d = 2u32 << n;
+            views.insert(Tex::Level(n), scratch(device, "effect level", w.div_ceil(d), h.div_ceil(d)));
+            views.insert(Tex::LevelTmp(n), scratch(device, "effect level", w.div_ceil(d), h.div_ceil(d)));
+        }
+        Effects { pipelines, layout_f16, layout_u8, uniforms, views, binds: HashMap::new(), max_size, records: Vec::new(), dispatches: Vec::new() }
+    }
+
+    fn push(&mut self, kernel: Kernel, src: Tex, aux: Tex, dst: Tex, k: [[f32; 4]; 6]) -> Result<(), String> {
+        let record = (self.records.len() as u64 / RECORD) as u32;
+        if record as u64 >= RECORDS {
+            return Err("too many effect passes in one frame".into());
+        }
+        let mut bytes = [0u8; RECORD as usize];
+        for (i, v) in k.iter().flatten().enumerate() {
+            bytes[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        self.records.extend_from_slice(&bytes);
+        let groups = ((k[0][0] as u32).div_ceil(16), (k[0][1] as u32).div_ceil(16));
+        self.dispatches.push(Dispatch { kernel, src, aux, dst, groups, record });
+        Ok(())
+    }
+
+    /// Queues the effects of a layer `w` by `h` whose content is at `source`
+    /// in the source atlas; its result goes to the same place in result atlas
+    /// `result`.
+    pub fn layer(&mut self, effects: &[Effect], source: (u32, u32), size: (u32, u32), result: usize) -> Result<(), String> {
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        if size.0 > self.max_size.0 || size.1 > self.max_size.1 {
+            return Err(format!("an effect layer of {}x{} is larger than the {}x{} supported", size.0, size.1, self.max_size.0, self.max_size.1));
+        }
+        let (sx, sy) = (source.0 as f32, source.1 as f32);
+        let zero = [0.0; 4];
+        self.push(Kernel::Load, Tex::Source, Tex::Source, Tex::A, [[w, h, w, h], [sx, sy, 0.0, 0.0], zero, zero, zero, zero])?;
+        let (mut cur, mut other) = (Tex::A, Tex::B);
+        for (i, effect) in effects.iter().enumerate() {
+            let last = i + 1 == effects.len();
+            let (radius, kind, offset, color, strength) = match effect {
+                Effect::Blur { radius } => (*radius, 0.0, (0.0, 0.0), None, 1.0),
+                Effect::Shadow { x, y, blur, color } => (*blur, 1.0, (*x, *y), Some(crate::display::color(color)?), 1.0),
+                Effect::Glow { radius, color, strength } => {
+                    let c = color.as_deref().map(crate::display::color).transpose()?;
+                    (*radius, 2.0, (0.0, 0.0), c, *strength)
+                }
+            };
+            let sigma = radius.max(0.0) / 2.0;
+            // The blur of `cur`: which texture, its region, how reduced.
+            let (blurred, region, factor) = if sigma < 0.3 {
+                (cur, (w, h), 1u32)
+            } else {
+                let d = factor_for(sigma);
+                let df = d as f64;
+                // The box averages and the bilinear way back up blur a little already.
+                let spent = if d > 1 { (df * df - 1.0) / 12.0 + df * df / 6.0 } else { 0.0 };
+                let low = ((sigma * sigma - spent).max(0.0).sqrt() / df) as f32;
+                if d == 1 {
+                    self.push(Kernel::Blur, cur, cur, Tex::FullTmp, [[w, h, w, h], zero, zero, [low, 0.0, 1.0, 0.0], zero, zero])?;
+                    self.push(Kernel::Blur, Tex::FullTmp, Tex::FullTmp, Tex::Full, [[w, h, w, h], zero, zero, [low, 1.0, 1.0, 0.0], zero, zero])?;
+                    (Tex::Full, (w, h), 1)
+                } else {
+                    let (mut from, mut fw, mut fh) = (cur, w, h);
+                    let mut n = 0;
+                    while (2u32 << n) <= d {
+                        let (nw, nh) = ((fw / 2.0).ceil(), (fh / 2.0).ceil());
+                        self.push(Kernel::Down, from, from, Tex::Level(n), [[nw, nh, fw, fh], zero, zero, zero, zero, zero])?;
+                        (from, fw, fh) = (Tex::Level(n), nw, nh);
+                        n += 1;
+                    }
+                    let level = n - 1;
+                    self.push(Kernel::Blur, Tex::Level(level), Tex::Level(level), Tex::LevelTmp(level), [[fw, fh, fw, fh], zero, zero, [low, 0.0, 1.0, 0.0], zero, zero])?;
+                    self.push(Kernel::Blur, Tex::LevelTmp(level), Tex::LevelTmp(level), Tex::Level(level), [[fw, fh, fw, fh], zero, zero, [low, 1.0, 1.0, 0.0], zero, zero])?;
+                    (Tex::Level(level), (fw, fh), d)
+                }
+            };
+            let tint = color.map(straight).unwrap_or([0.0; 4]);
+            let (dst, kernel, dst_origin) = if last { (Tex::Result(result), Kernel::CompositeFinal, (sx, sy)) } else { (other, Kernel::Composite, (0.0, 0.0)) };
+            self.push(
+                kernel,
+                cur,
+                blurred,
+                dst,
+                [
+                    [w, h, w, h],
+                    [0.0, 0.0, dst_origin.0, dst_origin.1],
+                    [region.0, region.1, offset.0 as f32, offset.1 as f32],
+                    [sigma as f32, 0.0, factor as f32, kind],
+                    [strength as f32, if color.is_some() { 1.0 } else { 0.0 }, 0.0, 0.0],
+                    tint,
+                ],
+            )?;
+            if !last {
+                std::mem::swap(&mut cur, &mut other);
+            }
+        }
+        Ok(())
+    }
+
+    fn bind(&mut self, device: &wgpu::Device, d: &Dispatch) -> wgpu::BindGroup {
+        let key = (if d.kernel == Kernel::CompositeFinal { Kernel::CompositeFinal } else { Kernel::Load }, d.src, d.aux, d.dst);
+        if let Some(b) = self.binds.get(&key) {
+            return b.clone();
+        }
+        let layout = if d.kernel == Kernel::CompositeFinal { &self.layout_u8 } else { &self.layout_f16 };
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("effects"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.uniforms, offset: 0, size: wgpu::BufferSize::new(96) }),
+                },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.views[&d.src]) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.views[&d.aux]) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.views[&d.dst]) },
+            ],
+        });
+        self.binds.insert(key, bind.clone());
+        bind
+    }
+
+    /// Records every queued dispatch and clears the queue; nothing to do
+    /// when no layer was queued.
+    pub fn record(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder) {
+        if self.dispatches.is_empty() {
+            return;
+        }
+        queue.write_buffer(&self.uniforms, 0, &self.records);
+        let dispatches = std::mem::take(&mut self.dispatches);
+        for d in &dispatches {
+            let bind = self.bind(device, d);
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("effect"), timestamp_writes: None });
+            pass.set_pipeline(&self.pipelines[&d.kernel]);
+            pass.set_bind_group(0, &bind, &[d.record * RECORD as u32]);
+            pass.dispatch_workgroups(d.groups.0, d.groups.1, 1);
+        }
+        self.records.clear();
+    }
+}
