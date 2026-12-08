@@ -199,6 +199,10 @@ pub enum Node {
         opacity: f64,
         #[serde(default)]
         repeat: Option<[f64; 4]>,
+        /// Each pixel of the picture as a square, unblended
+        /// (`image-rendering: pixelated`).
+        #[serde(default)]
+        pixelated: bool,
     },
     Group(Group),
 }
@@ -590,6 +594,10 @@ pub struct Group {
     /// read bilinearly.
     #[serde(default)]
     pub bitmap: Option<[f64; 2]>,
+    /// The bitmap's pixels as squares, unblended (`image-rendering:
+    /// pixelated`).
+    #[serde(default)]
+    pub pixelated: bool,
     #[serde(default)]
     pub children: Vec<Node>,
 }
@@ -633,6 +641,7 @@ impl Group {
             blend: None,
             isolate: false,
             bitmap: None,
+            pixelated: false,
             children,
         }
     }

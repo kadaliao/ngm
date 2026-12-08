@@ -1056,6 +1056,9 @@ pub struct Computed {
     pub positioned: bool,
     pub z_index: Option<i32>,
     pub visible: bool,
+    /// `image-rendering: pixelated` or `crisp-edges` (inherited): pictures
+    /// scaled with their pixels as squares.
+    pub pixelated: bool,
     pub opacity: f32,
     // Inherited text properties.
     pub color: Rgba,
@@ -1169,6 +1172,7 @@ impl Computed {
             positioned: false,
             z_index: None,
             visible: true,
+            pixelated: false,
             opacity: 1.0,
             color: [0.0, 0.0, 0.0, 1.0],
             font_family: "Times New Roman, Times, serif".into(),
@@ -1510,6 +1514,11 @@ impl Computed {
                 Some("hidden" | "collapse") => false,
                 Some("visible") => true,
                 _ => parent.visible,
+            },
+            pixelated: match get("imageRendering") {
+                Some("pixelated" | "crisp-edges") => true,
+                Some(_) => false,
+                None => parent.pixelated,
             },
             opacity: get("opacity").and_then(|v| amount(v)).unwrap_or(1.0).clamp(0.0, 1.0),
             color,

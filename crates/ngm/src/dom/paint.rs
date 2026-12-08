@@ -928,7 +928,7 @@ fn background_image(
     if let Some((path, _)) = natural {
         // One fill: the renderer repeats the picture itself.
         let copies = (rx || ry).then(|| [cover.x0, cover.y0, cover.width(), cover.height()]);
-        let mut g = group(vec![Node::Image { src: path, x: tile.x0, y: tile.y0, width: dw, height: dh, opacity: 1.0, repeat: copies }]);
+        let mut g = group(vec![Node::Image { src: path, x: tile.x0, y: tile.y0, width: dw, height: dh, opacity: 1.0, repeat: copies, pixelated: false }]);
         g.clip = Some(clip(paint, r, false));
         out.push(Node::Group(g));
         return Ok(());
@@ -1552,6 +1552,18 @@ pub struct Lowering<'a, 'd> {
     pub origin: (f64, f64),
 }
 
+/// Pictures in `nodes` drawn with their pixels as squares
+/// (`image-rendering: pixelated`).
+fn pixelate(nodes: &mut [Node]) {
+    for n in nodes {
+        match n {
+            Node::Image { pixelated, .. } => *pixelated = true,
+            Node::Group(g) => pixelate(&mut g.children),
+            _ => {}
+        }
+    }
+}
+
 /// `r`, in the coordinates of a box at `o` in the page, with each edge
 /// moved to the nearest whole pixel of the page (halves away from zero),
 /// as Chromium paints boxes: backgrounds, borders, shadows, outlines,
@@ -1728,6 +1740,9 @@ impl Lowering<'_, '_> {
                     if let Some(image) = image_of(img, s.color, "background-image")? {
                         background_image(&image, origin, paint_box, &paint_r, &u, &mut back, &mut picture, &pick(&sizes, i, "auto"), &pick(&positions, i, "0% 0%"), &pick(&repeats, i, "repeat"))?;
                     }
+                }
+                if s.pixelated {
+                    pixelate(&mut back);
                 }
             }
             if text_clip {
@@ -2063,6 +2078,9 @@ impl Lowering<'_, '_> {
                         }
                     }
                 }
+                if s.pixelated {
+                    pixelate(&mut parts);
+                }
                 if !clip_text {
                     self.border(&s, &u, local, &r, widths, pbox, &inner(&r, widths), &mut parts);
                 }
@@ -2277,7 +2295,7 @@ impl Lowering<'_, '_> {
     #[allow(clippy::too_many_arguments)]
     fn picture(&self, s: &Computed, u: &Units, path: &str, natural: (f64, f64), cb: KRect, o: (f64, f64), r: &Radii, out: &mut Vec<Node>) {
         let Some(at) = fitted(s, u, natural, cb).map(|at| snapped(o, at)) else { return };
-        let image = Node::Image { src: path.to_string(), x: at.x0, y: at.y0, width: at.width(), height: at.height(), opacity: 1.0, repeat: None };
+        let image = Node::Image { src: path.to_string(), x: at.x0, y: at.y0, width: at.width(), height: at.height(), opacity: 1.0, repeat: None, pixelated: s.pixelated };
         out.push(clipped_to(image, at, cb, r));
     }
 
@@ -2289,6 +2307,7 @@ impl Lowering<'_, '_> {
         let nodes: Vec<Node> = serde_json::from_value(drawn.clone()).map_err(|e| format!("what is drawn on a <canvas>: {e}"))?;
         let mut g = group(nodes);
         g.bitmap = Some([bw, bh]);
+        g.pixelated = s.pixelated;
         g.matrix = Some((Affine::translate((at.x0, at.y0)) * Affine::scale_non_uniform(at.width() / bw, at.height() / bh)).as_coeffs());
         out.push(clipped_to(Node::Group(g), at, cb, r));
         Ok(())

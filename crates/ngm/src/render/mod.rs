@@ -68,6 +68,8 @@ struct Warp {
     size: (u32, u32),
     /// A canvas's bitmap: read as a picture is (`Effects::warp`).
     canvas: bool,
+    /// Its pixels read unblended (`image-rendering: pixelated`).
+    nearest: bool,
     /// From the group's own units to its cell's pixels (from the cell's corner).
     flat: Affine,
     /// From a pixel of the area (from its corner) to the cell (from its
@@ -383,7 +385,7 @@ impl Painter {
                 // A pixel of the area to the frame, to the group's units, to the cell.
                 let back = inverse3(&m).ok_or(BEHIND)?;
                 let matrix = mul3(&mul3(&m3(flat_at), &back), &m3(Affine::translate((area.x0, area.y0))));
-                out.push(Layer { area: Some(area), scale: 1, cell: (0, 0), depth, warp: Some(Warp { size, canvas: g.bitmap.is_some(), flat: flat_at, matrix }) });
+                out.push(Layer { area: Some(area), scale: 1, cell: (0, 0), depth, warp: Some(Warp { size, canvas: g.bitmap.is_some(), nearest: g.pixelated, flat: flat_at, matrix }) });
                 let inside = Rect::new(0.0, 0.0, size.0 as f64, size.1 as f64);
                 self.measure(&g.children, flat_at, inside, depth + 1, out)?;
             } else if !g.effects.is_empty() {
@@ -434,7 +436,7 @@ impl Painter {
                 width: frame.width,
                 height: frame.height,
             };
-            let brush = ImageBrush::new(data).with_quality(ImageQuality::High);
+            let brush = ImageBrush::new(data).with_quality(ImageQuality::Medium);
             *last = Some((key, brush.clone()));
             return Ok(brush);
         }
@@ -444,7 +446,7 @@ impl Painter {
         let decoded = image::open(src).map_err(|e| format!("{src}: {e}"))?.into_rgba8();
         let (width, height) = decoded.dimensions();
         let data = ImageData { data: Blob::new(Arc::new(decoded.into_raw())), format: ImageFormat::Rgba8, alpha_type: ImageAlphaType::Alpha, width, height };
-        let brush = ImageBrush::new(data).with_quality(ImageQuality::High);
+        let brush = ImageBrush::new(data).with_quality(ImageQuality::Medium);
         self.images.insert(src.to_string(), brush.clone());
         Ok(brush)
     }
@@ -494,8 +496,9 @@ impl Painter {
                 let color = display::color(t.color.as_deref().unwrap_or("white"))?;
                 self.text.draw(scene, t, transform, color, t.opacity.clamp(0.0, 1.0) as f32)
             }
-            Node::Image { src, x, y, width, height, opacity, repeat } => {
+            Node::Image { src, x, y, width, height, opacity, repeat, pixelated } => {
                 let brush = self.image(src)?;
+                let brush = if *pixelated { brush.with_quality(ImageQuality::Low) } else { brush };
                 let (w, h) = (brush.image.width as f64, brush.image.height as f64);
                 if w == 0.0 || h == 0.0 || *width <= 0.0 || *height <= 0.0 {
                     return Ok(());
@@ -758,7 +761,7 @@ impl Painter {
             self.vello.render_to_texture(&gpu.device, &gpu.queue, &scenes[depth + 1], &t.source_view, &params).map_err(|e| format!("Vello: {e}"))?;
             for (g, l) in groups.iter().zip(layers).filter(|(_, l)| l.depth == depth) {
                 match (l.size(), &l.warp, l.area) {
-                    (Some(_), Some(w), Some(area)) => self.effects.warp(l.cell, w.size, (area.width() as u32, area.height() as u32), &w.matrix, w.canvas, tier)?,
+                    (Some(_), Some(w), Some(area)) => self.effects.warp(l.cell, w.size, (area.width() as u32, area.height() as u32), &w.matrix, w.canvas, w.nearest, tier)?,
                     (Some(size), None, _) => self.effects.layer(&g.effects, l.cell, size, tier, l.scale)?,
                     _ => {}
                 }

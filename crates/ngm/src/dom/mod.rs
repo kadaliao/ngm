@@ -1748,6 +1748,24 @@ mod tests {
     }
 
     #[test]
+    fn image_rendering_is_inherited() {
+        // pixelated and crisp-edges draw a picture's pixels as squares
+        // (Chromium samples the nearest); -webkit-optimize-contrast is auto.
+        fn bitmap(nodes: &[Node]) -> Option<bool> {
+            nodes.iter().find_map(|n| match n {
+                Node::Group(g) if g.bitmap.is_some() => Some(g.pixelated),
+                Node::Group(g) => bitmap(&g.children),
+                _ => None,
+            })
+        }
+        let canvas = r##"{"t":"canvas","a":{"width":4,"height":4},"v":{"w":4,"h":4,"n":[{"k":"rect","x":0,"y":0,"width":1,"height":1,"fill":"#000000ff"}]}}"##;
+        for (outer, inner, pixelated) in [("pixelated", "", true), ("crisp-edges", "", true), ("-webkit-optimize-contrast", "", false), ("pixelated", r#","s":{"imageRendering":"auto"}"#, false)] {
+            let json = format!(r#"[{{"t":"div","s":{{"imageRendering":"{outer}"}},"c":[{}]}}]"#, canvas.replace(r#""a":{"width":4,"height":4}"#, &format!(r#""a":{{"width":4,"height":4}}{inner}"#)));
+            assert_eq!(bitmap(&lowered(&json)), Some(pixelated), "{outer} {inner}");
+        }
+    }
+
+    #[test]
     fn painted_edges_snap_to_pixels() {
         // Chromium paints a box's background, borders, shadows, outline,
         // overflow clip and pictures with each edge rounded to the page's

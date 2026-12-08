@@ -176,6 +176,11 @@ fn warp(@builtin(global_invocation_id) id: vec3u) {
             let size = k.sizes.zw;
             cover = select(0.0, 1.0, all(c >= vec2f(0.0)) && all(c < size));
             q = clamp(q, vec2f(0.0), size - 1.0);
+            if k.color.y > 0.5 {
+                // `image-rendering: pixelated`: the bitmap pixel the
+                // center is in.
+                q = clamp(floor(c), vec2f(0.0), size - 1.0);
+            }
         }
         let i = floor(q);
         let f = q - i;

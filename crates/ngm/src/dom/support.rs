@@ -142,7 +142,6 @@ const NOT_DONE: &[(&str, &[&str], &str)] = &[
     ("gridTemplate", &["none"], "use grid-template-columns, grid-template-rows and grid-template-areas"),
     ("hyphens", &["manual", "none"], ""),
     ("imageOrientation", &["from-image"], ""),
-    ("imageRendering", &["auto", "smooth", "high-quality"], ""),
     ("initialLetter", &["normal"], ""),
     ("marginTrim", &["none"], ""),
     ("objectViewBox", &["none"], ""),

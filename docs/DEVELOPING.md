@@ -154,7 +154,7 @@ until explained:
 | Showcase | bench/tailwind (v4) | 60 | 1.43 |
 | Showcase | bench/tailwind3 | 60 | 1.46 |
 | Type | bench/fonts | 60 | 2.45 |
-| Media | bench/media | 60 | 3.86 |
+| Media | bench/media | 60 | 3.83 |
 | Chart | bench/data | 80 | 0.82 |
 | Families | bench/data | 0 | 1.15 |
 | Compositing | bench/remotion | 30 | 0.84 |
@@ -494,6 +494,13 @@ are noise: look at `uptime` first.
   composition is checked when it is the one picked, so one with a wrong
   value (a width of `"1080"`, `fps: 0`) names itself and doesn't stop
   the others.
+- **Pictures are read as Chromium reads them**, measured: scaled up,
+  bilinearly (Vello's `ImageQuality::Medium`; bicubic made a 4px checker
+  at 64px a curve where Chromium's is a straight ramp). With
+  `image-rendering: pixelated` or `crisp-edges` (inherited;
+  `-webkit-optimize-contrast` is `auto`), the nearest pixel: pictures and
+  backgrounds through `ImageQuality::Low`, a canvas through the warp
+  kernel (`color.y`).
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma
