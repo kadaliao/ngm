@@ -42,8 +42,8 @@ with their imports unchanged, as long as they keep to what ngm supports
 from time to shapes.
 
 **Status:** early. macOS on Apple silicon only, H.264 MP4 only, no audio
-or video yet, no npm packages yet, and no stylesheets or class names yet
-(so no Tailwind): styles are inline. The API will change.
+or video yet, no web fonts yet. Stylesheets, Tailwind and npm packages
+work. The API will change.
 
 ## Why
 
@@ -106,29 +106,49 @@ An entry imports its own files by relative path, and these modules:
 | `"react"` | React 19, as the runtime embeds it |
 | `"ngm/draw"` | the drawing API (below) |
 
-Pictures (PNG, JPEG, WebP, GIF) can also be imported as files: `import
-logo from "./logo.png"` gives its path. TypeScript and JSX are compiled
-when a file is loaded ([oxc](https://oxc.rs)); npm packages can't be
-imported yet.
+Pictures (PNG, JPEG, WebP, GIF, AVIF) can also be imported as files:
+`import logo from "./logo.png"` gives its path. TypeScript and JSX are
+compiled when a file is loaded ([oxc](https://oxc.rs)).
 
-What the layout and drawing understand, from inline styles:
+npm packages in the project's `node_modules` are imported as a bundler for
+the browser would: `exports` conditions, then `browser`, `module`, `main`.
+ES modules load as they are; CommonJS ones through `require()`. Packages of
+components and helpers (lucide-react, clsx, tailwind-merge, …) work
+unchanged; packages that need the DOM, Node or the network don't.
+
+CSS files are imported the way Remotion's webpack does it: `import
+"./index.css"` applies the sheet, `import styles from "./x.module.css"`
+gives the class names. With Tailwind (`@import "tailwindcss"` in the sheet,
+or a `tailwind.config.js` for version 3), the project's own `tailwindcss`
+builds it from the class names in the composition's files, as
+`@remotion/tailwind-v4` / `@remotion/tailwind` would. Version 4 runs inside
+ngm; version 3 needs Node. Sheets are cascaded as in Chromium: selectors
+(`:is`, `:where`, `:not`, `:has`, `:nth-child`, attributes, combinators),
+specificity, `@layer`, `!important`, nesting, `@media` (against the
+video's size), `@supports`, `@import`, `@property`; `<style>` elements
+count too.
+
+What the layout and drawing understand, from stylesheets and inline
+styles:
 
 | | |
 |---|---|
 | Layout | block, flexbox and grid ([Taffy](https://github.com/DioxusLabs/taffy)); `position` relative and absolute; margins, padding, borders, `box-sizing`, `min-`/`max-` sizes, `aspect-ratio`, `display: none`/`contents`, `z-index` |
 | Boxes | background colors, linear and radial gradients and pictures (`background-size`, `-position`, `-repeat`); borders (solid, dashed, dotted, per-side colors); `border-radius` (elliptical too); `box-shadow` (inset too); `overflow: hidden` |
-| Text | runs of text with inline elements (`<b>`, `<span style>`…) in one paragraph; font family, size, weight, style; `line-height`, `letter-spacing`, `text-align`, `text-transform`, `white-space`, `text-decoration`, `text-shadow`; `background-clip: text` |
+| Text | runs of text with inline elements (`<b>`, `<span style>`…) in one paragraph, those with backgrounds, borders or padding too; font family, size, weight, style; `line-height`, `letter-spacing`, `text-align`, `text-transform`, `white-space`, `text-decoration`, `text-shadow`; `background-clip: text` |
 | Effects | `opacity`, `transform` (2D; `translate`, `rotate`, `scale` too) with `transform-origin`; `filter`: `blur`, `drop-shadow`, `brightness`, `contrast`, `saturate`, `grayscale`, `sepia`, `invert`, `hue-rotate`, `opacity` |
-| Other | `<img>` with `object-fit` and `object-position`; inline `<svg>` (shapes, paths, groups, transforms, strokes with caps, joins and dashes, gradients); CSS colors including `hsl()`, `oklch()` and names; custom properties and `var()` |
+| Other | `<img>` with `object-fit` and `object-position`; inline `<svg>` (shapes, paths, groups, transforms, strokes with caps, joins and dashes, gradients); CSS colors including `hsl()`, `oklch()`, `color-mix()` and names; gradients in any color space (`in oklab`); `calc()`, `min()`, `max()`, `clamp()`; custom properties and `var()` |
 
 To check the CSS against Chromium, [`bench/remotion/src/Features.tsx`](bench/remotion/src/Features.tsx)
 has a tile for each feature above; `python3 bench/compare.py Features`
-renders it with both and reports the difference (now 3/255 on average,
-nearly all of it text anti-aliasing).
+renders it with both and reports the difference (now 2/255 on average,
+nearly all of it text anti-aliasing). [`bench/tailwind`](bench/tailwind) is
+a Tailwind 4 project set up as Remotion's template does, with lucide-react,
+clsx and tailwind-merge: `python3 bench/compare.py Showcase --project
+bench/tailwind` (also about 2/255).
 
-Not yet: stylesheets and `className`, npm packages, `<Audio>`, `<Video>`,
-web fonts, 3D transforms, `calc()`, `mix-blend-mode`, masks, inline boxes
-with their own backgrounds inside a line of text, and `position: absolute`
+Not yet: `<Audio>`, `<Video>`, web fonts, 3D transforms, `mix-blend-mode`,
+masks, `:hover`-style states (a video has none), and `position: absolute`
 relative to an ancestor further up than the parent.
 
 The drawing API, `"ngm/draw"`, is a function from time to shapes, for when
@@ -306,9 +326,8 @@ ffmpeg), on the dense scene:
   to three people; larger for-profit companies need a paid company license.
 
 What Remotion has that ngm doesn't: the whole web platform (all of CSS,
-stylesheets and Tailwind, any npm package, video, audio, web fonts,
-Lottie, WebGL), a preview studio, cloud rendering, and years of use in
-production. ngm draws the part of CSS listed under "Using it", and nothing
+packages that need the DOM, video, audio, web fonts, Lottie, WebGL), a
+preview studio, cloud rendering, and years of use in production. ngm draws the part of CSS listed under "Using it", and nothing
 else yet.
 
 ## License
