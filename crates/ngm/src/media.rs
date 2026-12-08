@@ -43,21 +43,25 @@ struct FfInfo {
 
 /// Where a `src` points: `staticFile()` names, files, URLs (downloaded).
 pub fn resolve(src: &str, public: &Path) -> Result<PathBuf, String> {
+    // A media fragment (`#t=10,20`, which Remotion adds itself, and a
+    // project can to opt out of that) says what part plays; frames are
+    // asked for by time, so the file is the URL before it.
     if src.starts_with("http://") || src.starts_with("https://") {
-        return crate::fetch::get(src);
+        return crate::fetch::get(src.split('#').next().unwrap_or(src));
     }
-    if let Some(name) = src.strip_prefix("ngm-static:") {
-        return Ok(public.join(name.trim_start_matches('/')));
+    // A file's name as given, then without a fragment or query (`?v=2`).
+    let names = [src, src.split(['#', '?']).next().unwrap_or(src)];
+    for name in names {
+        let found = match name.strip_prefix("ngm-static:") {
+            None if Path::new(name).is_absolute() && Path::new(name).is_file() => PathBuf::from(name),
+            n => public.join(n.unwrap_or(name).trim_start_matches('/')),
+        };
+        if found.is_file() {
+            return Ok(found);
+        }
     }
-    let path = Path::new(src);
-    if path.is_absolute() && path.is_file() {
-        return Ok(path.to_path_buf());
-    }
-    let p = public.join(src.trim_start_matches('/'));
-    if p.is_file() {
-        return Ok(p);
-    }
-    Err(format!("{src}: no such file"))
+    let name = names[1].strip_prefix("ngm-static:").unwrap_or(names[1]).trim_start_matches('/');
+    Err(format!("{name}: no such file in {}", public.display()))
 }
 
 /// Containers AVFoundation reads; the rest go to ffmpeg.
@@ -921,5 +925,19 @@ mod tests {
         // Half scale, then -3 dB on each side.
         assert!((p[1000] - 0.5 * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3, "{}", p[1000]);
         assert_eq!(p[1000], p[1001]);
+    }
+
+    #[test]
+    fn media_fragments_and_queries_name_the_file_before_them() {
+        let public = std::env::temp_dir().join(format!("ngm-test-media-resolve-{}", std::process::id()));
+        std::fs::create_dir_all(&public).unwrap();
+        std::fs::write(public.join("time.mp4"), b"").unwrap();
+        std::fs::write(public.join("a#b.mp4"), b"").unwrap();
+        assert_eq!(resolve("ngm-static:time.mp4#t=0,", &public).unwrap(), public.join("time.mp4"));
+        assert_eq!(resolve("/time.mp4?v=2", &public).unwrap(), public.join("time.mp4"));
+        // A name with a # in it is the file it names.
+        assert_eq!(resolve("ngm-static:a#b.mp4", &public).unwrap(), public.join("a#b.mp4"));
+        let e = resolve("ngm-static:missing.mp4#t=1,2", &public).unwrap_err();
+        assert!(e.starts_with("missing.mp4: no such file in "), "{e}");
     }
 }
