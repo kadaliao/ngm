@@ -711,8 +711,16 @@ impl GridItem {
         let padding_border_size = (padding + border).sum_axes();
         let box_sizing_adjustment =
             if self.box_sizing == BoxSizing::ContentBox { padding_border_size } else { Size::ZERO };
+        // ngm: for a compressible replaced element, a percentage preferred size against an indefinite grid
+        // area resolves against zero here (https://drafts.csswg.org/css-sizing-3/#min-content-zero), as in
+        // Chromium, before a size in the other axis is carried across by the aspect ratio: an <img> with
+        // `width: 100%; height: 300px` adds nothing to an auto column's minimum.
+        let mut size_basis = grid_area_size;
+        if self.is_compressible_replaced {
+            size_basis.set(axis, grid_area_size.get(axis).or(Some(0.0)));
+        }
         self.size
-            .maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis))
+            .maybe_resolve(size_basis, |val, basis| tree.calc(val, basis))
             .maybe_apply_aspect_ratio(self.aspect_ratio)
             .maybe_add(box_sizing_adjustment)
             .get(axis)

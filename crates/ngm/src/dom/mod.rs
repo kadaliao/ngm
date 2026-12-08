@@ -911,6 +911,61 @@ mod tests {
     }
 
     #[test]
+    fn percentage_sized_pictures_dont_widen_columns() {
+        // Each canvas would be 200 wide by its proportions; with `width:
+        // 100%` it adds nothing to its column's minimum (as in Chromium),
+        // directly in the grid or in a flex column in it.
+        for item in [
+            r##"{"t":"canvas","s":{"width":"100%","height":100}}"##,
+            r##"{"t":"div","s":{"display":"flex","flexDirection":"column"},"c":[{"t":"canvas","s":{"width":"100%","height":100}}]}"##,
+            r##"{"t":"div","c":[{"t":"canvas","s":{"display":"block","width":"100%","height":100}}]}"##,
+        ] {
+            let json = format!(
+                r##"[{{"t":"div","s":{{"display":"grid","gridTemplateColumns":"repeat(3, 1fr)","width":300}},
+                     "c":[{item},{{"t":"div","s":{{"height":10,"background":"#f00"}}}}]}}]"##
+            );
+            let r = rects(&lowered(&json));
+            assert_eq!(r.iter().find(|x| x.0 == "#ff0000ff").map(|x| x.1), Some(100.0), "{item}");
+        }
+    }
+
+    #[test]
+    fn clip_paths() {
+        fn clip_of(style: &str) -> Result<Option<display::Clip>, String> {
+            let json = format!(r##"[{{"t":"div","s":{{"width":100,"height":50,"padding":5,"background":"#f00",{style}}}}}]"##);
+            let mut text = Text::default();
+            let assets = Assets::new(PathBuf::from("/nonexistent"));
+            let nodes = lower(&dom(&json), &mut text, &assets, &Styles::default(), 400.0, 200.0)?;
+            fn find(nodes: &[Node]) -> Option<display::Clip> {
+                nodes.iter().find_map(|n| match n {
+                    Node::Group(g) => g.clip.clone().or_else(|| find(&g.children)),
+                    _ => None,
+                })
+            }
+            Ok(find(&nodes))
+        }
+        let bounds = |style: &str| {
+            let c = clip_of(style).unwrap().expect("a clip");
+            assert!(c.path.is_some(), "{style}");
+            [c.x, c.y, c.width, c.height].map(|v| (v * 100.0).round() / 100.0)
+        };
+        // The border box is 100 by 50.
+        assert_eq!(bounds(r#""clipPath":"inset(10px 20px round 4px)""#), [20.0, 10.0, 60.0, 30.0]);
+        assert_eq!(bounds(r#""clipPath":"circle(closest-side at 30px 30px)""#), [10.0, 10.0, 40.0, 40.0]);
+        assert_eq!(bounds(r#""clipPath":"ellipse(20% 50% at left top)""#), [-20.0, -25.0, 40.0, 50.0]);
+        assert_eq!(bounds(r#""clipPath":"polygon(50% 0, 100% 100%, 0 100%)""#), [0.0, 0.0, 100.0, 50.0]);
+        assert_eq!(bounds(r#""clipPath":"inset(0) content-box""#), [5.0, 5.0, 90.0, 40.0]);
+        assert_eq!(bounds(r#""WebkitClipPath":"path('M 0 0 L 10 0 L 10 10 Z')""#), [0.0, 0.0, 10.0, 10.0]);
+        assert!(clip_of(r#""clipPath":"polygon(evenodd, 0 0, 10px 0, 0 10px)""#).unwrap().unwrap().even_odd);
+        assert!(clip_of(r#""clipPath":"none""#).unwrap().is_none());
+        // What ngm can't clip to stops the render.
+        for bad in [r#""clipPath":"url(#shape)""#, r#""clipPath":"star(5)""#, r#""clipPath":"polygon(0 0, 10px)""#] {
+            let err = clip_of(bad).unwrap_err();
+            assert!(err.contains("clip-path"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
     fn what_cant_be_drawn_is_an_error() {
         let mut text = Text::default();
         let assets = Assets::new(PathBuf::from("/nonexistent"));

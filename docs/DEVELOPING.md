@@ -129,6 +129,7 @@ until explained:
 | Families | bench/data | 0 | 1.31 |
 | Compositing | bench/remotion | 30 | 2.45 |
 | Positioning | bench/remotion | 30 | 1.39 |
+| Clipping | bench/remotion | 30 | 1.80 |
 
 Most of what remains is text anti-aliasing. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -192,6 +193,16 @@ are noise: look at `uptime` first.
 - **Taffy as published let an aspect ratio beat a given height**: an
   `<img>` in a block with `width` and `height` came out as tall as its own
   proportions. Patched in `vendor/taffy` (see vendor/README.md).
+- **A picture with `width: 100%` adds no width to a box sized to its
+  content** (in Chromium; css-sizing-3 "compressible" replaced elements).
+  Taffy carried its `height` across by the aspect ratio first, which made
+  a `1fr` grid column holding one wider than the rest. Patched in grid,
+  flex and block layout (vendor/README.md); a test covers each
+  (`percentage_sized_pictures_dont_widen_columns`).
+- **`clip-path` is a clip with a path** (`display::Clip::path`, SVG path
+  data in the box's own coordinates), so the renderer treats it like
+  `overflow`: on an element that blends too, it is held and cut inside the
+  blend layer, or the blend would see nothing under it.
 
 ## Not done yet
 

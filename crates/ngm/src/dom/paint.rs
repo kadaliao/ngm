@@ -279,6 +279,12 @@ fn radii(c: &Computed, u: &Units, w: f64, h: f64) -> Radii {
         let y = if parts.len() == 1 && parts[0].ends_with('%') { px(parts[0], h) } else { y };
         r[i] = (x, y);
     }
+    fit(r, w, h)
+}
+
+/// Radii scaled down, all by the same factor, where they overlap in a
+/// `w` by `h` box.
+fn fit(mut r: Radii, w: f64, h: f64) -> Radii {
     let mut f: f64 = 1.0;
     let ratio = |side: f64, a: f64, b: f64| if a + b > side && a + b > 0.0 { side / (a + b) } else { 1.0 };
     f = f.min(ratio(w, r[0].0, r[1].0)).min(ratio(w, r[3].0, r[2].0)).min(ratio(h, r[0].1, r[3].1)).min(ratio(h, r[1].1, r[2].1));
@@ -345,7 +351,7 @@ fn shape(b: KRect, r: &Radii, fill: Paint) -> Node {
 
 fn clip(b: KRect, r: &Radii, exclude: bool) -> Clip {
     // Clips take circular corners: the smaller radius of each.
-    Clip { x: b.x0, y: b.y0, width: b.width(), height: b.height(), radii: r.map(|(x, y)| x.min(y)), exclude }
+    Clip { x: b.x0, y: b.y0, width: b.width(), height: b.height(), radii: r.map(|(x, y)| x.min(y)), exclude, path: None, even_odd: false }
 }
 
 fn group(children: Vec<Node>) -> Group {
@@ -354,6 +360,166 @@ fn group(children: Vec<Node>) -> Group {
 
 fn hex(c: Rgba) -> String {
     css::hex(c)
+}
+
+// ---------------------------------------------------------------- clip-path
+
+/// `clip-path` as a clip in the box's own coordinates; None for `none`.
+/// `boxes`: the margin, border, padding and content boxes, `r` the border
+/// radii.
+fn clip_path(v: &str, u: &Units, boxes: [KRect; 4], r: &Radii) -> Result<Option<Clip>, String> {
+    if v == "none" {
+        return Ok(None);
+    }
+    let bad = |why: &str| format!("clip-path: {why}: {v}");
+    let mut shape = None;
+    let mut reference = None;
+    for part in css::split(v, ' ') {
+        match part {
+            "margin-box" => reference = Some(0),
+            "border-box" | "fill-box" | "stroke-box" | "view-box" => reference = Some(1),
+            "padding-box" => reference = Some(2),
+            "content-box" => reference = Some(3),
+            _ => match css::function(part) {
+                Some(("url", _)) => return Err(bad("ngm can't clip to an SVG <clipPath> (url()); use a shape such as inset(), circle(), ellipse(), polygon() or path()")),
+                Some(f) => shape = Some(f),
+                None => return Err(bad("ngm can't read this")),
+            },
+        }
+    }
+    let rb = boxes[reference.unwrap_or(1)];
+    let (w, h) = (rb.width(), rb.height());
+    let len = |s: &str, basis: f64| -> Result<f64, String> {
+        css::length(s).filter(|l| *l != Length::Auto).and_then(|l| l.px(u, basis as f32)).map(|v| v as f64).ok_or_else(|| bad(&format!("not a length: {s}")))
+    };
+    let mut path = BezPath::new();
+    let mut even_odd = false;
+    let Some((name, args)) = shape else {
+        // A box alone clips to it, corners and all.
+        let inset = |b: KRect| [b.y0 - boxes[1].y0, boxes[1].x1 - b.x1, boxes[1].y1 - b.y1, b.x0 - boxes[1].x0];
+        let corners = if reference == Some(0) { grow(r, (boxes[1].x0 - rb.x0).max(0.0)) } else { inner(r, inset(rb)) };
+        round_path(&mut path, rb, &corners);
+        return Ok(Some(Clip { x: rb.x0, y: rb.y0, width: w, height: h, radii: [0.0; 4], exclude: false, path: Some(path.to_svg()), even_odd: false }));
+    };
+    // `<shape> at <position>`: the point, in the reference box.
+    let at = |words: &[&str]| -> (f64, f64) {
+        match words.iter().position(|w| *w == "at") {
+            Some(i) => {
+                let (x, y) = position_of(&words[i + 1..].join(" "), u, w, h);
+                (rb.x0 + x, rb.y0 + y)
+            }
+            None => (rb.x0 + w / 2.0, rb.y0 + h / 2.0),
+        }
+    };
+    // `round <border-radius>` of a box `b`.
+    let rounding = |words: &[&str], b: KRect| -> Result<Radii, String> {
+        let Some(i) = words.iter().position(|w| *w == "round") else { return Ok([(0.0, 0.0); 4]) };
+        let text = words[i + 1..].join(" ");
+        let (hs, vs) = text.split_once('/').map_or((text.as_str(), None), |(a, b)| (a.trim(), Some(b.trim())));
+        let four = |t: &str, basis: f64| -> Result<[f64; 4], String> {
+            let v = css::split(t, ' ').iter().map(|s| len(s, basis)).collect::<Result<Vec<_>, _>>()?;
+            Ok(match v.as_slice() {
+                [a] => [*a; 4],
+                [a, b] => [*a, *b, *a, *b],
+                [a, b, c] => [*a, *b, *c, *b],
+                [a, b, c, d, ..] => [*a, *b, *c, *d],
+                [] => [0.0; 4],
+            })
+        };
+        let x = four(hs, b.width())?;
+        // Without a `/`, the same radii; a percentage of the height.
+        let y = four(vs.unwrap_or(hs), b.height())?;
+        let r = [(x[0], y[0]), (x[1], y[1]), (x[2], y[2]), (x[3], y[3])].map(|(x, y)| (x.max(0.0), y.max(0.0)));
+        Ok(fit(r, b.width(), b.height()))
+    };
+    let words = css::split(args, ' ');
+    let until_round = |words: &[&str]| -> Vec<String> { words.iter().take_while(|w| **w != "round").map(|w| w.to_string()).collect() };
+    match name {
+        "inset" => {
+            let v = until_round(&words);
+            let side = |i: usize| -> &str { v.get(i).map(String::as_str).unwrap_or("0") };
+            let (t, rt, b, l) = match v.len() {
+                1 => (side(0), side(0), side(0), side(0)),
+                2 => (side(0), side(1), side(0), side(1)),
+                3 => (side(0), side(1), side(2), side(1)),
+                _ => (side(0), side(1), side(2), side(3)),
+            };
+            let b = KRect::new(rb.x0 + len(l, w)?, rb.y0 + len(t, h)?, rb.x1 - len(rt, w)?, rb.y1 - len(b, h)?);
+            let b = KRect::new(b.x0, b.y0, b.x1.max(b.x0), b.y1.max(b.y0));
+            round_path(&mut path, b, &rounding(&words, b)?);
+        }
+        "rect" | "xywh" => {
+            let v = until_round(&words);
+            let get = |i: usize, basis: f64, auto: f64| -> Result<f64, String> {
+                match v.get(i).map(String::as_str) {
+                    Some("auto") | None => Ok(auto),
+                    Some(s) => len(s, basis),
+                }
+            };
+            let b = if name == "rect" {
+                // Top, right, bottom, left, each from the top or left edge.
+                KRect::new(rb.x0 + get(3, w, 0.0)?, rb.y0 + get(0, h, 0.0)?, rb.x0 + get(1, w, w)?, rb.y0 + get(2, h, h)?)
+            } else {
+                KRect::from_origin_size((rb.x0 + get(0, w, 0.0)?, rb.y0 + get(1, h, 0.0)?), (get(2, w, 0.0)?.max(0.0), get(3, h, 0.0)?.max(0.0)))
+            };
+            let b = KRect::new(b.x0, b.y0, b.x1.max(b.x0), b.y1.max(b.y0));
+            round_path(&mut path, b, &rounding(&words, b)?);
+        }
+        "circle" | "ellipse" => {
+            let (cx, cy) = at(&words);
+            let sizes: Vec<&str> = words.iter().take_while(|w| **w != "at").copied().collect();
+            let (near_x, far_x) = ((cx - rb.x0).abs().min((rb.x1 - cx).abs()), (cx - rb.x0).abs().max((rb.x1 - cx).abs()));
+            let (near_y, far_y) = ((cy - rb.y0).abs().min((rb.y1 - cy).abs()), (cy - rb.y0).abs().max((rb.y1 - cy).abs()));
+            let radius = |s: Option<&&str>, near: f64, far: f64, basis: f64| -> Result<f64, String> {
+                match s.copied() {
+                    None | Some("closest-side") => Ok(near),
+                    Some("farthest-side") => Ok(far),
+                    Some(s) => len(s, basis),
+                }
+            };
+            let (rx, ry) = if name == "circle" {
+                let r = match sizes.first().copied() {
+                    None | Some("closest-side") => near_x.min(near_y),
+                    Some("farthest-side") => far_x.max(far_y),
+                    Some(s) => len(s, w.hypot(h) / std::f64::consts::SQRT_2)?,
+                };
+                (r, r)
+            } else {
+                (radius(sizes.first(), near_x, far_x, w)?, radius(sizes.get(1), near_y, far_y, h)?)
+            };
+            path = vello::kurbo::Ellipse::new((cx, cy), (rx.max(0.0), ry.max(0.0)), 0.0).to_path(0.1);
+        }
+        "polygon" => {
+            let mut points = css::split(args, ',');
+            if let Some(rule) = points.first().map(|p| p.trim()).filter(|p| matches!(*p, "nonzero" | "evenodd")) {
+                even_odd = rule == "evenodd";
+                points.remove(0);
+            }
+            for (i, p) in points.iter().enumerate() {
+                let xy = css::split(p, ' ');
+                let [x, y] = xy.as_slice() else { return Err(bad(&format!("a point is two lengths, not {p:?}"))) };
+                let pt = (rb.x0 + len(x, w)?, rb.y0 + len(y, h)?);
+                if i == 0 {
+                    path.move_to(pt);
+                } else {
+                    path.line_to(pt);
+                }
+            }
+            path.close_path();
+        }
+        "path" => {
+            let mut parts = css::split(args, ',');
+            if parts.len() > 1 {
+                even_odd = parts.remove(0).trim() == "evenodd";
+            }
+            let d = parts.first().map(|p| p.trim().trim_matches(|c| c == '"' || c == '\'')).unwrap_or("");
+            let p = BezPath::from_svg(d).map_err(|e| bad(&format!("path data: {e}")))?;
+            path = Affine::translate((rb.x0, rb.y0)) * p;
+        }
+        _ => return Err(bad(&format!("ngm can't clip to {name}(); it clips to inset(), rect(), xywh(), circle(), ellipse(), polygon() and path()"))),
+    }
+    let b = path.bounding_box();
+    Ok(Some(Clip { x: b.x0, y: b.y0, width: b.width(), height: b.height(), radii: [0.0; 4], exclude: false, path: Some(path.to_svg()), even_odd }))
 }
 
 // ---------------------------------------------------------------- gradients
@@ -1176,6 +1342,10 @@ impl Lowering<'_, '_> {
         g.effects = filters(&s, &u);
         g.blend = s.get("mixBlendMode").filter(|v| *v != "normal").map(str::to_string);
         g.isolate = sc && crate::display::blends(&g.children);
+        if let Some(v) = s.get("clipPath") {
+            let margin = KRect::new(-l.margin.left as f64, -l.margin.top as f64, w + l.margin.right as f64, h + l.margin.bottom as f64);
+            g.clip = clip_path(v, &u, [margin, bx, padding_box, content_box], &r)?;
+        }
         if let Some((mask, luminance)) = self.mask(&s, &u, bx, padding_box, content_box)? {
             if !g.effects.is_empty() {
                 // The mask goes on the filtered picture, so the filters

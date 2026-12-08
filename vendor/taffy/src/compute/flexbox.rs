@@ -373,7 +373,7 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
 
     // 1. Generate anonymous flex items as described in §4 Flex Items.
     debug_log!("generate_anonymous_flex_items");
-    let mut flex_items = generate_anonymous_flex_items(tree, node, &constants);
+    let mut flex_items = generate_anonymous_flex_items(tree, node, &constants, available_space);
 
     // 9.2. Line Length Determination
 
@@ -828,6 +828,7 @@ fn generate_anonymous_flex_items(
     tree: &impl LayoutFlexboxContainer,
     node: NodeId,
     constants: &AlgoConstants,
+    available_space: Size<AvailableSpace>,
 ) -> Vec<FlexItem> {
     // Percentage sizes of items resolve against the container's inner size, but only if that size
     // is definite. A known size which is derived from the container's own content is treated as
@@ -838,6 +839,17 @@ fn generate_anonymous_flex_items(
     }
     if !constants.known_cross_size_is_definite {
         percent_resolution_size.set_cross(constants.dir, None);
+    }
+    // ngm: while the container is sized to its min-content, a compressible replaced item resolves a
+    // cyclic percentage preferred or maximum size against zero
+    // (https://drafts.csswg.org/css-sizing-3/#min-content-zero), as Chromium does: an <img> with
+    // `width: 100%` adds no width to a column flexbox's min-content size.
+    let mut compressed_resolution_size = percent_resolution_size;
+    if compressed_resolution_size.width.is_none() && available_space.width == AvailableSpace::MinContent {
+        compressed_resolution_size.width = Some(0.0);
+    }
+    if compressed_resolution_size.height.is_none() && available_space.height == AvailableSpace::MinContent {
+        compressed_resolution_size.height = Some(0.0);
     }
 
     // Allocate once, for the child count, when the first item is generated (some children may not generate one)
@@ -850,6 +862,11 @@ fn generate_anonymous_flex_items(
         .filter(|(_, _, style)| style.box_generation_mode() != BoxGenerationMode::None)
         .map(|(index, child, child_style)| {
             let aspect_ratio = child_style.aspect_ratio();
+            let size_resolution_size = if child_style.is_compressible_replaced() {
+                compressed_resolution_size
+            } else {
+                percent_resolution_size
+            };
             let padding = child_style
                 .padding()
                 .resolve_or_zero(constants.node_inner_size.width, |val, basis| tree.calc(val, basis));
@@ -866,7 +883,7 @@ fn generate_anonymous_flex_items(
                 order: index as u32,
                 size: child_style
                     .size()
-                    .maybe_resolve(percent_resolution_size, |val, basis| tree.calc(val, basis))
+                    .maybe_resolve(size_resolution_size, |val, basis| tree.calc(val, basis))
                     .maybe_apply_aspect_ratio(aspect_ratio)
                     .maybe_add(box_sizing_adjustment),
                 size_style: child_style.size(),
@@ -876,7 +893,7 @@ fn generate_anonymous_flex_items(
                     .maybe_add(box_sizing_adjustment),
                 max_size: child_style
                     .max_size()
-                    .maybe_resolve(percent_resolution_size, |val, basis| tree.calc(val, basis))
+                    .maybe_resolve(size_resolution_size, |val, basis| tree.calc(val, basis))
                     .maybe_add(box_sizing_adjustment),
                 aspect_ratio,
 

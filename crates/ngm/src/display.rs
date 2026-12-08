@@ -306,6 +306,12 @@ pub struct Clip {
     pub radii: [f64; 4],
     #[serde(default)]
     pub exclude: bool,
+    /// A shape of its own (SVG path data) instead of the rounded box,
+    /// which is then its bounds; filled even-odd with `even_odd`.
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub even_odd: bool,
 }
 
 impl Group {

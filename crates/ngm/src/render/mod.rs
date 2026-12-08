@@ -403,8 +403,9 @@ impl Painter {
                 *next += count_layers(&g.children);
                 continue;
             }
-            // A clip with something blending under it is held back.
-            let hold = g.clip.is_some() && !g.isolates() && display::blends(&g.children);
+            // A clip with something blending under it is held back; so is
+            // the clip of a group that blends itself (`clip-path`).
+            let hold = g.clip.is_some() && (blend.is_some() || !g.isolates() && display::blends(&g.children));
             if let Some(c) = &g.clip {
                 let reach = area.map(|a| t.inverse().transform_rect_bbox(a));
                 let (shape, fill) = clip_shape(c, reach);
@@ -659,6 +660,11 @@ fn count_layers(nodes: &[Node]) -> usize {
 /// `exclude` clip draws everywhere but inside the shape; everywhere means
 /// `reach`, what the group's content covers in its own units.
 fn clip_shape(c: &Clip, reach: Option<Rect>) -> (BezPath, Fill) {
+    if let Some(d) = &c.path {
+        // Checked when the clip was made.
+        let path = BezPath::from_svg(d).unwrap_or_default();
+        return (path, if c.even_odd { Fill::EvenOdd } else { Fill::NonZero });
+    }
     let [tl, tr, br, bl] = c.radii;
     let rect = Rect::new(c.x, c.y, c.x + c.width, c.y + c.height);
     let inner = RoundedRect::from_rect(rect, RoundedRectRadii::new(tl, tr, br, bl));

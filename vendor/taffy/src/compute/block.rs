@@ -1109,7 +1109,16 @@ fn determine_content_based_container_width(
             .margin
             .resolve_or_zero(available_space.width.into_option(), |val, basis| tree.calc(val, basis))
             .horizontal_axis_sum();
-        let width = known_dimensions.width.unwrap_or_else(|| {
+        // ngm: a known width is capped too, as one carried across from the height by the aspect ratio:
+        // an <img> with `width: 100%; height: 100px` has a cyclic percentage width, which its min-content
+        // contribution resolves against zero. (A fixed width caps at itself.)
+        let known_width = known_dimensions.width.map(|width| match (item.min_content_width_cap, available_space.width) {
+            (Some(cap), AvailableSpace::MinContent) => {
+                width.min(cap).maybe_max(item.min_size.width)
+            }
+            _ => width,
+        });
+        let width = known_width.unwrap_or_else(|| {
             let item_available_width =
                 match resolve_sizing_keyword(item.size_style.width, None, None, |val, basis| tree.calc(val, basis)) {
                     Some(SizingKeywordResolution::Measure(available_width)) => available_width,

@@ -284,6 +284,7 @@ fn expand(name: &str, value: &str, out: &mut HashMap<String, String>) {
             set("textDecorationLine", &if lines.is_empty() { "none".to_string() } else { lines.join(" ") });
         }
         "webkitTextFillColor" => set("textFillColor", value),
+        "webkitClipPath" => set("clipPath", value),
         "webkitBackgroundClip" => set("backgroundClip", value),
         "mask" | "webkitMask" => mask(value, out),
         // The older names of the compositing operators.

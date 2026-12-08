@@ -1,5 +1,6 @@
 import { Composition } from "remotion";
 import { Cards } from "./Cards";
+import { Clipping } from "./Clipping";
 import { Compositing } from "./Compositing";
 import { Dense } from "./Dense";
 import { Features } from "./Features";
@@ -12,5 +13,6 @@ export const Root = () => (
     <Composition id="Features" component={Features} durationInFrames={90} fps={30} width={1920} height={1080} />
     <Composition id="Compositing" component={Compositing} durationInFrames={90} fps={30} width={1920} height={1080} />
     <Composition id="Positioning" component={Positioning} durationInFrames={90} fps={30} width={1920} height={1080} />
+    <Composition id="Clipping" component={Clipping} durationInFrames={90} fps={30} width={1920} height={1080} />
   </>
 );
