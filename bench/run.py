@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Times a scene in ngm and in Remotion (bench/remotion draws the same scenes).
 
-    python3 bench/run.py [--scene cards|dense] [--runs 5] [--only ngm|remotion]
+    python3 bench/run.py [--scene cards|dense] [--runs 5] [--only ngm|project|remotion]
 
-Scenes: `cards` (bench/cards.ts) is light: three shadowed cards and a
-glowing title. `dense` (bench/dense.ts) is heavy on effects: a strong
-full-frame blur, 24 shadowed cards, 150 particles.
+Scenes: `cards` is light: three shadowed cards and a glowing title.
+`dense` is heavy on effects: a strong full-frame blur, 24 shadowed cards,
+150 particles. Each is written twice: with ngm's drawing API
+(bench/cards.ts, bench/dense.ts; `ngm`) and as React and CSS in the
+Remotion project bench/remotion, which both ngm (`project`) and Remotion
+(`remotion`) render.
 
 Run from the repository root after `cargo build --release` and
 `npm install` in bench/remotion. Each configuration runs `--runs` times,
@@ -54,6 +57,11 @@ CONFIGS = {
         (f"ngm, hybrid (x264 + VideoToolbox {HW_MBPS} Mbit/s)", ["--encoder", "hybrid", "--bitrate", str(HW_MBPS)]),
         (f"ngm, VideoToolbox {HW_MBPS} Mbit/s", ["--encoder", "hardware", "--bitrate", str(HW_MBPS)]),
     ],
+    "project": [
+        ("ngm, the Remotion project, x264 veryfast CRF 18", ["--encoder", "x264"]),
+        (f"ngm, the Remotion project, hybrid (x264 + VideoToolbox {HW_MBPS} Mbit/s)", ["--encoder", "hybrid", "--bitrate", str(HW_MBPS)]),
+        (f"ngm, the Remotion project, VideoToolbox {HW_MBPS} Mbit/s", ["--encoder", "hardware", "--bitrate", str(HW_MBPS)]),
+    ],
     "remotion": [
         ("Remotion, defaults (x264 medium CRF 18, 4 tabs, JPEG frames)", []),
         ("Remotion, tuned, x264 veryfast CRF 18", [*TUNED, "--x264-preset=veryfast"]),
@@ -62,6 +70,7 @@ CONFIGS = {
 }
 REFERENCE = {
     "ngm": ["--encoder", "x264", "--crf", "1"],
+    "project": ["--encoder", "x264", "--crf", "1"],
     "remotion": [*TUNED, "--crf=1"],
 }
 
@@ -74,8 +83,21 @@ def remotion(args, out):
     return ["npx", "remotion", "render", "src/index.ts", SCENES[SCENE][1], out, "--log=error", *args]
 
 
+def project(args, out):
+    return [NGM, "render", "src/index.ts", SCENES[SCENE][1], "-o", out, *args]
+
+
+def command(kind, args, out):
+    """The command line for a configuration, and where it runs."""
+    if kind == "ngm":
+        return ngm(args, out), ROOT
+    if kind == "project":
+        return project(args, out), REMOTION
+    return remotion(args, out), REMOTION
+
+
 def run(kind, args, out):
-    cmd, cwd = (ngm(args, out), ROOT) if kind == "ngm" else (remotion(args, out), REMOTION)
+    cmd, cwd = command(kind, args, out)
     t0 = time.perf_counter()
     subprocess.run(cmd, cwd=cwd, check=True, stdout=subprocess.DEVNULL)
     return time.perf_counter() - t0
