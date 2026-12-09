@@ -82,9 +82,19 @@ under the Unlicense), as published on crates.io, with these changes:
   8 bits again, put down, and the result held in 8 bits. `src/cpu/coarse.rs` writes the
   blend word too (the CPU fine stage doesn't do layers).
 - The fine stage comes in two permutations (`shader/permutations`):
-  `fine_exact` (`#ifdef exact`) has the raster layers and the dither
-  above; `fine_area` reads no layer row and doesn't dither. The leaner
-  shader keeps fewer registers, and every pixel is drawn faster for it.
+  `fine_exact` (`#ifdef exact`) has the raster layers and gradients as
+  above; `fine_area` reads no layer row and keeps no stops between
+  pixels, and every pixel is drawn faster for its fewer registers. It
+  draws a gradient from the colors sampled after its stops (2048 a row,
+  premultiplied 8-bit, `ramp_cache.rs`), mixing the two around a pixel:
+  two reads where finding the stops is a chain of them that a whole SIMD
+  group waits on when one pixel crosses a stop (a third of the GPU's
+  time in Dense). It dithers once, as it writes a pixel, from the
+  target's corner, when the frame has a gradient (`ConfigUniform::dither`
+  says so there): under half a level, so a whole level stays put. Each
+  gradient dithered as above cost 5% of the GPU's time; a bit kept for
+  the pixels a gradient touched, 11% (the shader is at the edge of a
+  register step).
 - Nearest-neighbor image sampling (`IMAGE_QUALITY_LOW` in
   `shader/fine.wgsl`) rounds the coordinate to 1/256 of a texel first, as
   a GPU's sampler takes it: a pixel center that is a rounding error short
@@ -118,7 +128,8 @@ its working buffers checked (changes marked `ngm:`):
   rows of words for layers too (`RampCache::add_words`).
 - `Render::exact` picks `fine_exact` for a scene that has raster layers
   or is dithered, `fine_area` for any other (`vello/src/render.rs`,
-  `FullShaders::fine_exact`).
+  `FullShaders::fine_exact`); for `fine_area`, `ConfigUniform::dither`
+  is whether the scene has a gradient.
 - `Scene::push_raster_layer` pushes a layer as Chromium's raster makes
   one (above): its dither's corner and outset and its color matrix go in
   a `Patch::Layer` (`vello_encoding/src/resolve.rs`), which the resolver

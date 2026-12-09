@@ -109,10 +109,12 @@ its quality.
 `--exact` draws two things the slower way Chromium does. An element with a
 color filter (`filter: contrast(1.1)`, `saturate()`, `brightness()` and the
 like) is drawn into an 8-bit layer of its own and filtered there, and
-gradients are dithered. By default ngm multiplies a color filter into the
-colors the element draws, and leaves gradients smooth: a level or so of 255
-off where those are, nothing moved or missing, and much faster where a
-filter covers the whole frame ([Benchmark](benchmark.md#speed)). ngm
+each gradient is mixed from its stops and dithered as Skia does. By
+default ngm multiplies a color filter into the colors the element draws,
+draws gradients from colors sampled along them, and dithers a frame that
+has a gradient once, as it is written: a level or so of 255 off where
+those are, nothing moved or missing, and much faster where a filter or
+gradients cover the whole frame ([Benchmark](benchmark.md#speed)). ngm
 doesn't aim to match Remotion pixel for pixel, with or without it; it is
 there for the rare frame where that level matters.
 

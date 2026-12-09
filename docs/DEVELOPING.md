@@ -180,30 +180,30 @@ way are fine; update the table.
 | Composition | Project | Frame | Mean diff | `--exact` |
 |---|---|---|---|---|
 | Features | bench/remotion | 60 | 0.27 | 0.18 |
-| Cards | bench/remotion | 30 | 0.79 | 0.39 |
-| Dense | bench/remotion | 30 | 1.27 | 0.92 |
-| Showcase | bench/tailwind (v4) | 60 | 0.45 | 0.45 |
-| Showcase | bench/tailwind3 | 60 | 0.44 | 0.44 |
+| Cards | bench/remotion | 30 | 0.99 | 0.39 |
+| Dense | bench/remotion | 30 | 1.34 | 0.92 |
+| Showcase | bench/tailwind (v4) | 60 | 0.59 | 0.45 |
+| Showcase | bench/tailwind3 | 60 | 0.58 | 0.44 |
 | Type | bench/fonts | 60 | 0.27 | 0.27 |
 | Media | bench/media | 60 | 0.49 | 0.49 |
 | Chart | bench/data | 80 | 0.05 | 0.05 |
 | Families | bench/data | 0 | 0.23 | 0.23 |
-| Compositing | bench/remotion | 30 | 0.32 | 0.18 |
+| Compositing | bench/remotion | 30 | 0.35 | 0.18 |
 | Positioning | bench/remotion | 30 | 0.15 | 0.04 |
-| Clipping | bench/remotion | 30 | 0.20 | 0.07 |
+| Clipping | bench/remotion | 30 | 0.21 | 0.07 |
 | Typography | bench/remotion | 60 | 0.54 | 0.43 |
 | Transforms | bench/remotion | 60 | 0.21 | 0.10 |
 | Borders | bench/remotion | 0 | 0.49 | 0.49 |
 | Decorations | bench/remotion | 0 | 0.71 | 0.71 |
 | Breaks | bench/remotion | 0 | 0.51 | 0.51 |
 | Grids | bench/remotion | 0 | 0.07 | 0.07 |
-| Perspective | bench/remotion | 0 | 0.59 | 0.60 |
+| Perspective | bench/remotion | 0 | 0.60 | 0.60 |
 | Generated | bench/remotion | 0 | 0.09 | 0.09 |
 | Leading | bench/remotion | 0 | 0.49 | 0.49 |
 | Stage | bench/remotion | 0 | 0.10 | 0.10 |
 | Canvas | bench/remotion | 0 | 0.24 | 0.23 |
 | CanvasText | bench/remotion | 0 | 0.12 | 0.12 |
-| Pictures | bench/remotion | 0 | 0.16 | 0.14 |
+| Pictures | bench/remotion | 0 | 0.17 | 0.14 |
 | Vectors | bench/remotion | 30 | 0.17 | 0.16 |
 | Lists | bench/remotion | 0 | 0.15 | 0.15 |
 | Patterns | bench/remotion | 0 | 0.19 | 0.16 |
@@ -215,8 +215,9 @@ way are fine; update the table.
 | CanvasFilters | bench/remotion | 0 | 0.32 | 0.14 |
 
 By default the largest are Dense and Cards: a filter over the whole
-frame folded into the colors, gradients undithered and (Dense) box
-shadows worked out per pixel, each about a level off. With `--exact`,
+frame folded into the colors, gradients from samples, the whole frame
+dithered and (Dense) box shadows worked out per pixel, each about a
+level off. With `--exact`,
 Dense's shadows, Fallback (Chalkduster's chalk texture made bold,
 emoji), Decorations and Perspective.
 
@@ -824,7 +825,11 @@ machine are noise: look at `uptime` first.
   around it at its center, unrounded, the stops held in 8 bits first
   (`rgba(255,255,255,0.39)` has alpha 99/255); then, with `--exact`
   (it costs 7 to 9% of a render's time), it is dithered as Skia dithers: an 8×8 ordered matrix, (2m − 63) / 128 of a level on
-  each channel, kept within the alpha. The matrix starts where what it
+  each channel, kept within the alpha. By default the color is mixed
+  from 2048 samples of the stops instead (a third of Dense's GPU time
+  went to finding the stops), and a frame with a gradient is dithered
+  once with the same matrix from its corner as it is written: without
+  it, a slow gradient on a dark page banded, in the video too. The matrix starts where what it
   is drawn into starts. On the page that is Chromium's raster tile: a
   band as wide as the page, max(256, ⌈H/4⌉ + 2 up to a multiple of 32)
   rows tall (256 at 720, 288 at 1080, 512 at 1920), overlapping the next

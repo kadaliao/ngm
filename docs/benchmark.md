@@ -142,12 +142,12 @@ compositions, each drawing one area (text, borders, blend modes, 3D, canvas,
 video…) case by case, rendered by both and compared pixel by pixel, to
 catch anything out of place, missing or the wrong color. Matching Chromium
 pixel for pixel isn't the aim: where a level of 255 costs speed, ngm takes
-the speed. All 34 are within 1.3/255 on average (1 with `--exact`), most within 0.3. The current number for each is in
+the speed. All 34 are within 1.4/255 on average (1 with `--exact`), most within 0.3. The current number for each is in
 [the table in DEVELOPING.md](DEVELOPING.md#checking-against-remotion), which
 is updated with every change that moves one; [What's supported](support.md#tests)
 says which test covers what.
 
-The two speed scenes themselves: ngm's render of the Cards project is within 0.79/255 of Remotion's on average, Dense within 1.27/255; with `--exact`, 0.39 and 0.92.
+The two speed scenes themselves: ngm's render of the Cards project is within 0.99/255 of Remotion's on average, Dense within 1.34/255; with `--exact`, 0.39 and 0.92.
 
 ## How it was measured
 

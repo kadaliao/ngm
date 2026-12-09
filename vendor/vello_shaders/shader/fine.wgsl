@@ -897,11 +897,26 @@ fn premul(c: vec4<f32>) -> vec4<f32> {
     return vec4(c.rgb * c.a, c.a);
 }
 
-// ngm: a gradient's color at `t` (extended to 0..1), premultiplied, mixed
-// from its stops as Chromium's Skia mixes them for each pixel: their
-// colors premultiplied, or (a canvas's) premultiplied after mixing. At a
-// stop's offset, the color after it.
+// ngm: where a ramp's samples start in its row, and how many
+// (`ramp_cache.rs`).
+const RAMP_SAMPLES_AT = 512u;
+const RAMP_SAMPLES = 2048u;
+
+// ngm: a gradient's color at `t` (extended to 0..1), premultiplied. With
+// `exact`, mixed from its stops as Chromium's Skia mixes them for each
+// pixel: their colors premultiplied, or (a canvas's) premultiplied after
+// mixing; at a stop's offset, the color after it. Otherwise mixed from
+// the two samples of those colors around `t`: two reads, the same for
+// every pixel, where finding the stops is a chain of reads that a whole
+// SIMD group waits on when one of its pixels crosses a stop.
 fn ramp(row: u32, t: f32) -> vec4<f32> {
+#ifndef exact
+    let x = clamp(t, 0.0, 1.0) * f32(RAMP_SAMPLES - 1u);
+    let i = min(u32(x), RAMP_SAMPLES - 2u);
+    let a = textureLoad(gradients, vec2(i32(RAMP_SAMPLES_AT + i), i32(row)), 0);
+    let b = textureLoad(gradients, vec2(i32(RAMP_SAMPLES_AT + i + 1u), i32(row)), 0);
+    return mix(a, b, x - f32(i));
+#else
     if row != seg_row || !(t >= seg_o0 && t < seg_o1) {
         find_segment(row, t);
     }
@@ -913,6 +928,7 @@ fn ramp(row: u32, t: f32) -> vec4<f32> {
         return premul(mix(seg_c0, seg_c1, f));
     }
     return mix(premul(seg_c0), premul(seg_c1), f);
+#endif
 }
 
 // ngm: the stops around the last `t` a thread read, and the row: the
@@ -922,6 +938,7 @@ fn ramp(row: u32, t: f32) -> vec4<f32> {
 // whole frame cost more GPU time than all else in it. `seg_kind`: 0 mixed
 // premultiplied, 1 mixed straight (a canvas's), 2 one color (`seg_c0`),
 // before the first stop or from the last.
+#ifdef exact
 var<private> seg_row: u32 = 0xffffffffu;
 var<private> seg_o0: f32;
 var<private> seg_o1: f32;
@@ -969,6 +986,7 @@ fn find_segment(row: u32, t: f32) {
     seg_c0 = ramp_color(row, lo - 1u);
     seg_c1 = ramp_color(row, lo);
 }
+#endif
 
 // ngm: stop `j`'s offset.
 fn ramp_offset(row: u32, j: u32) -> f32 {
@@ -1013,13 +1031,16 @@ fn dither(c: vec4<f32>, x: u32, y: u32) -> vec4<f32> {
         col = i32(x) - (max(o.x, 0) - o.z);
         row = i32(y) - (max(o.y, top) - o.z);
     }
-    let cx = u32(col & 7);
-    let cy = u32(row & 7);
-    let m = 16u * (cx & 1u) + 4u * ((cx >> 1u) & 1u) + ((cx >> 2u) & 1u)
-        + 32u * (cy & 1u) + 8u * ((cy >> 1u) & 1u) + 2u * ((cy >> 2u) & 1u);
-    let d = (f32(2u * m) - 63.0) / (128.0 * 255.0);
+    let d = ordered(u32(col), u32(row));
     return vec4(clamp(c.rgb + d, vec3(0.0), vec3(c.a)), c.a);
 #endif
+}
+
+// ngm: Skia's 8x8 ordered dither at (x, y): (2m - 63) / 128 of a level.
+fn ordered(x: u32, y: u32) -> f32 {
+    let m = 16u * (x & 1u) + 4u * ((x >> 1u) & 1u) + ((x >> 2u) & 1u)
+        + 32u * (y & 1u) + 8u * ((y >> 1u) & 1u) + 2u * ((y >> 2u) & 1u);
+    return (f32(2u * m) - 63.0) / (128.0 * 255.0);
 }
 
 // ngm: held in 8 bits, as in Chromium's raster (premultiplied; halves
@@ -1667,6 +1688,13 @@ fn main(
         }
     }
     let xy_uint = vec2<u32>(xy);
+#ifndef exact
+    // ngm: the dither's row, and the bit of x a thread's pixels share
+    // (they start on a multiple of 4).
+    let y = xy_uint.y;
+    let dither_row = 32u * (y & 1u) + 8u * ((y >> 1u) & 1u) + 2u * ((y >> 2u) & 1u) + ((xy_uint.x >> 2u) & 1u);
+    let dithered = config.dither != 0u;
+#endif
     for (var i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
         let coords = xy_uint + vec2(i, 0u);
         if coords.x < config.target_width && coords.y < config.target_height {
@@ -1675,7 +1703,21 @@ fn main(
             // Max with a small epsilon to avoid NaNs
             let a_inv = 1.0 / max(fg.a, 1e-6);
             let rgba_sep = vec4(fg.rgb * a_inv, fg.a);
+#ifdef exact
             textureStore(output, vec2<i32>(coords), rgba_sep);
+#else
+            // ngm: a frame with a gradient is dithered once, as it is
+            // written, from the target's corner, so a slow gradient on a
+            // dark page doesn't band (Chromium dithers gradients). Under
+            // half a level: what is on a whole level stays there.
+            // Dithering each gradient as Skia does (with `exact`) cost 5%
+            // of the GPU's time in a frame of stacked gradients; this,
+            // 1%. Keeping a bit for the pixels a gradient was drawn on
+            // cost 11%: the shader is at the edge of a register step.
+            let m = dither_row + 16u * (i & 1u) + 4u * ((i >> 1u) & 1u);
+            let d = select(0.0, (f32(2u * m) - 63.0) / (128.0 * 255.0), dithered);
+            textureStore(output, vec2<i32>(coords), vec4(clamp(rgba_sep.rgb + d, vec3(0.0), vec3(1.0)), rgba_sep.a));
+#endif
         }
     } 
 }

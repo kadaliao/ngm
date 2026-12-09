@@ -9,7 +9,11 @@ use peniko::color::cache_key::{BitEq, BitHash, CacheKey};
 use peniko::color::Srgb;
 use peniko::{ColorStop, ColorStops, InterpolationAlphaSpace};
 
-const N_SAMPLES: usize = 512;
+/// ngm: a row of the ramps: `STOP_WORDS` words of stops (or a layer's
+/// words), then `SAMPLES` colors sampled from the stops.
+const STOP_WORDS: usize = 512;
+const SAMPLES: usize = 2048;
+const N_SAMPLES: usize = STOP_WORDS + SAMPLES;
 const RETAINED_COUNT: usize = 64;
 
 /// Data and dimensions for a set of resolved gradient ramps.
@@ -82,7 +86,7 @@ impl RampCache {
 
     /// ngm: a row holding `words` (at most a row's width), for a layer.
     pub(crate) fn add_words(&mut self, words: &[u32]) -> u32 {
-        let words = &words[..words.len().min(N_SAMPLES)];
+        let words = &words[..words.len().min(STOP_WORDS)];
         self.insert(RampKey::Words(words.to_vec()), || {
             let mut row = words.to_vec();
             row.resize(N_SAMPLES, 0);
@@ -132,7 +136,7 @@ impl RampCache {
 }
 
 /// ngm: the most stops a ramp holds.
-const MAX_STOPS: usize = (N_SAMPLES - 1) / 3;
+const MAX_STOPS: usize = (STOP_WORDS - 1) / 3;
 
 /// ngm: a ramp is its stops, which the fine shader mixes for each pixel
 /// (as Chromium's Skia does), not 512 colors it reads the nearest of: a
@@ -141,6 +145,13 @@ const MAX_STOPS: usize = (N_SAMPLES - 1) / 3;
 /// (as Chromium keeps a gradient's colors; the fourth byte unused) and its
 /// alpha (an f32's bits: an opacity multiplied in isn't rounded). Stops
 /// past `MAX_STOPS` are left out.
+///
+/// After the stops, the same colors at `SAMPLES` evenly spaced points from
+/// 0 to 1, premultiplied 8-bit RGBA, for the fine shader's faster way
+/// (`fine_area`): it mixes the two around a pixel's `t` instead of finding
+/// its stops, which took a third of the GPU's time in a frame with a few
+/// full-frame gradients. Within a level of the stops' own mix; a hard
+/// stop is a ramp a sample wide (about a pixel on a 1080p frame).
 fn make_ramp(
     stops: &[ColorStop],
     interpolation_alpha_space: InterpolationAlphaSpace,
@@ -149,11 +160,42 @@ fn make_ramp(
     let straight = matches!(interpolation_alpha_space, InterpolationAlphaSpace::Unpremultiplied);
     let mut words = vec![0_u32; N_SAMPLES];
     words[0] = n as u32 | if straight { 1 << 16 } else { 0 };
+    // Each stop as the shader reads it: 8-bit RGB, an f32 alpha.
+    let mut read = Vec::with_capacity(n);
     for (i, s) in stops.iter().take(n).enumerate() {
         let c = s.color.to_alpha_color::<Srgb>();
+        let rgba8 = c.to_rgba8();
+        let alpha = c.components[3].clamp(0.0, 1.0);
         words[1 + 3 * i] = s.offset.to_bits();
-        words[2 + 3 * i] = c.to_rgba8().to_u32();
-        words[3 + 3 * i] = c.components[3].clamp(0.0, 1.0).to_bits();
+        words[2 + 3 * i] = rgba8.to_u32();
+        words[3 + 3 * i] = alpha.to_bits();
+        read.push((s.offset, [rgba8.r, rgba8.g, rgba8.b].map(|v| f32::from(v) / 255.0), alpha));
+    }
+    let premul = |(rgb, a): ([f32; 3], f32)| [rgb[0] * a, rgb[1] * a, rgb[2] * a, a];
+    let mix = |a: [f32; 4], b: [f32; 4], f: f32| [0, 1, 2, 3].map(|k| a[k] + (b[k] - a[k]) * f);
+    for k in 0..SAMPLES {
+        let t = k as f32 / (SAMPLES - 1) as f32;
+        let color = if n == 0 {
+            [0.0; 4]
+        } else if t < read[0].0 {
+            premul((read[0].1, read[0].2))
+        } else if !(t < read[n - 1].0) {
+            premul((read[n - 1].1, read[n - 1].2))
+        } else {
+            // The first stop past t; at a stop, the color after it.
+            let hi = (1..n).find(|&j| t < read[j].0).unwrap_or(n - 1);
+            let (o0, c0, a0) = read[hi - 1];
+            let (o1, c1, a1) = read[hi];
+            let f = (t - o0) / (o1 - o0);
+            if straight {
+                let m = mix([c0[0], c0[1], c0[2], a0], [c1[0], c1[1], c1[2], a1], f);
+                premul(([m[0], m[1], m[2]], m[3]))
+            } else {
+                mix(premul((c0, a0)), premul((c1, a1)), f)
+            }
+        };
+        let bytes = color.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        words[STOP_WORDS + k] = u32::from_ne_bytes(bytes);
     }
     words.into_iter()
 }
