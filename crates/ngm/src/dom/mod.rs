@@ -412,11 +412,13 @@ struct Piece {
     /// A list marker: white space after it is collapsed as at the start
     /// of the line (measured in Chromium, inside markers too).
     marker: bool,
+    /// A `<br>`: a line on its own even where white space is nothing.
+    br: bool,
 }
 
 impl Piece {
     fn new(text: String, style: Rc<Computed>, decos: &Rc<Vec<usize>>) -> Piece {
-        Piece { text, style, decos: decos.clone(), before: 0.0, after: 0.0, atomic: None, valign: display::VAlign::Baseline, alpha: 1.0, inline: None, marker: false }
+        Piece { text, style, decos: decos.clone(), before: 0.0, after: 0.0, atomic: None, valign: display::VAlign::Baseline, alpha: 1.0, inline: None, marker: false, br: false }
     }
 }
 
@@ -1046,6 +1048,7 @@ impl<'d> Builder<'d, '_> {
         if el.t == "br" {
             let mut p = Piece::new("\n".into(), Rc::new(Computed { white_space: WhiteSpace::Pre, ..(**style).clone() }), decos);
             p.inline = within.cloned();
+            p.br = true;
             pieces.push(p);
             return Ok(true);
         }
@@ -1127,11 +1130,23 @@ impl<'d> Builder<'d, '_> {
         Ok(true)
     }
 
-    /// A run of text as one block; None if it is only white space.
-    /// `first`: its first line is its block's (text-indent).
-    fn run(&mut self, pieces: Vec<Piece>, block: &Rc<Computed>, first: bool) -> Result<Option<usize>, String> {
+    /// A run of text as one block; None if it is only white space that
+    /// collapses. White space that is kept (`pre`, `pre-wrap`, a line
+    /// break in `pre-line`) is a line in a block (`flow`); straight in a
+    /// flex or grid box it is nothing (CSS: such a run isn't rendered),
+    /// but a `<br>` there is a line. `first`: its first line is its
+    /// block's (text-indent).
+    fn run(&mut self, pieces: Vec<Piece>, block: &Rc<Computed>, first: bool, flow: bool) -> Result<Option<usize>, String> {
+        let kept = pieces.iter().any(|p| {
+            let preserved = match p.style.white_space {
+                WhiteSpace::Pre | WhiteSpace::PreWrap => !p.text.is_empty(),
+                WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap => p.text.contains('\n'),
+                WhiteSpace::Normal | WhiteSpace::NoWrap => false,
+            };
+            p.atomic.is_none() && (p.br || flow && preserved)
+        });
         let (spans, span_decos, atomics, inlines) = spans(&pieces, &self.raised)?;
-        if spans.iter().all(|s| s.text.trim().is_empty() && s.before == 0.0 && s.after == 0.0 && s.atomic.is_none()) {
+        if !kept && spans.iter().all(|s| s.text.trim().is_empty() && s.before == 0.0 && s.after == 0.0 && s.atomic.is_none()) {
             return Ok(None);
         }
         // Each boxed inline element, outermost first, with its spans.
@@ -1289,6 +1304,15 @@ impl<'d> Builder<'d, '_> {
                         if flow && self.inline(e, &s, &style, display::VAlign::Baseline, 1.0, i, &mut pieces, &Rc::default(), None)? {
                             continue;
                         }
+                        // A <br> straight in a flex or grid box is text: it
+                        // breaks the line of the text around it (one item),
+                        // and alone it is an item a line tall.
+                        if !flow && e.t == "br" && s.display != Show::None {
+                            let mut p = Piece::new("\n".into(), Rc::new(Computed { white_space: WhiteSpace::Pre, ..(*style).clone() }), &Rc::default());
+                            p.br = true;
+                            pieces.push(p);
+                            continue;
+                        }
                         let away = matches!(s.get("position"), Some("absolute" | "fixed"));
                         if flow && !pieces.is_empty() && away {
                             out_of_flow.push(self.element(e, s, Some(i))?);
@@ -1298,7 +1322,7 @@ impl<'d> Builder<'d, '_> {
                         if !pieces.is_empty() {
                             let first = !flow || children.iter().all(|c: &usize| matches!(self.items[*c].style.get("position"), Some("absolute" | "fixed")));
                             self.mark_line(i, &mut pieces, &style, false);
-                            if let Some(t) = self.run(std::mem::take(&mut pieces), &style, first)? {
+                            if let Some(t) = self.run(std::mem::take(&mut pieces), &style, first, flow)? {
                                 children.push(t);
                             }
                         }
@@ -1326,7 +1350,7 @@ impl<'d> Builder<'d, '_> {
             if !pieces.is_empty() || empty {
                 let first = !flow || children.iter().all(|c: &usize| matches!(self.items[*c].style.get("position"), Some("absolute" | "fixed")));
                 self.mark_line(i, &mut pieces, &style, empty);
-                if let Some(t) = self.run(pieces, &style, first)? {
+                if let Some(t) = self.run(pieces, &style, first, flow)? {
                     children.push(t);
                 }
             }
@@ -1592,6 +1616,13 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
     // Space at the end of the run collapses away too.
     if let Some(last) = out.iter_mut().rev().find(|s| !s.text.is_empty()) {
         if last.text.ends_with(' ') && pieces.last().is_some_and(|p| p.style.white_space != WhiteSpace::Pre && p.style.white_space != WhiteSpace::PreWrap) {
+            last.text.pop();
+        }
+    }
+    // A line break at the very end ends the last line; it doesn't start
+    // another (`x<br>` is one line, `<br><br>` two).
+    if let Some(last) = out.iter_mut().rev().find(|s| !s.text.is_empty()) {
+        if last.text.ends_with('\n') {
             last.text.pop();
         }
     }
@@ -2767,6 +2798,42 @@ mod tests {
         // The letters in a box are spaced by what it inherits.
         let letters = width(r##"{"t":"span","s":{"display":"inline-block"},"c":["A"]},{"t":"span","s":{"display":"inline-block"},"c":["B"]}"##);
         assert!((letters - plain).abs() < 0.01, "{plain} {letters}");
+    }
+
+    #[test]
+    fn line_breaks_and_kept_white_space_make_lines() {
+        // The height of a box of 20px lines, by what is in it.
+        let height = |style: &str, inside: &str| {
+            fn red(nodes: &[Node]) -> Option<f64> {
+                nodes.iter().find_map(|n| match n {
+                    Node::Group(g) => red(&g.children),
+                    Node::Rect { height, style, .. } if matches!(&style.fill, Some(display::Paint::Color(c)) if c == "#ff0000ff") => Some(*height),
+                    _ => None,
+                })
+            }
+            let json = format!(r##"[{{"t":"div","s":{{"width":300}},"c":[{{"t":"div","s":{{"background":"#ff0000","lineHeight":"20px"{style}}},"c":[{inside}]}}]}}]"##);
+            red(&lowered(&json)).unwrap_or(0.0)
+        };
+        let br = r##"{"t":"br"}"##;
+        // A break at the end ends the last line; it starts no other.
+        assert_eq!(height("", &format!(r##""x",{br}"##)), 20.0);
+        assert_eq!(height("", br), 20.0);
+        assert_eq!(height("", &format!("{br},{br}")), 40.0);
+        assert_eq!(height("", &format!(r##""x",{br},{br},"y""##)), 60.0);
+        assert_eq!(height(r##","whiteSpace":"pre""##, r##""x\n""##), 20.0);
+        assert_eq!(height(r##","whiteSpace":"pre""##, r##""\n\n""##), 40.0);
+        assert_eq!(height(r##","whiteSpace":"pre-line""##, r##""\n""##), 20.0);
+        // White space that is kept is a line; collapsing, nothing.
+        assert_eq!(height(r##","whiteSpace":"pre""##, r##""   ""##), 20.0);
+        assert_eq!(height(r##","whiteSpace":"pre-wrap""##, r##"{"t":"span","c":[" "]}"##), 20.0);
+        assert_eq!(height("", r##""   ""##), 0.0);
+        // In a flex box a <br> breaks the text around it, one item, and is
+        // a line alone; white space straight in it is nothing, kept or not.
+        let flex = r##","display":"flex""##;
+        assert_eq!(height(flex, &format!(r##""One",{br},"Two""##)), 40.0);
+        assert_eq!(height(flex, br), 20.0);
+        assert_eq!(height(r##","display":"flex","whiteSpace":"pre""##, r##""   ""##), 0.0);
+        assert_eq!(height(r##","display":"flex","whiteSpace":"pre""##, r##"{"t":"span","c":[" "]}"##), 20.0);
     }
 
     #[test]

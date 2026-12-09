@@ -213,7 +213,7 @@ way are fine; update the table.
 | CanvasImages | bench/remotion | 0 | 0.09 | 0.09 |
 | Frames | bench/media | 30 | 0.00 | 0.00 |
 | CanvasFilters | bench/remotion | 0 | 0.32 | 0.14 |
-| Motifs | bench/remotion | 0 | 1.09 | 1.02 |
+| Motifs | bench/remotion | 0 | 1.10 | 1.03 |
 
 By default the largest are Dense and Cards: a filter over the whole
 frame folded into the colors, gradients from samples, the whole frame
@@ -558,6 +558,17 @@ machine are noise: look at `uptime` first.
   title that animates in) was spaced twice, once in each box and once
   after it: 6px of spacing at 160px came out 36px wider over four
   characters.
+- **A line break at the end of a block starts no line**, measured
+  (`dom/mod.rs`, `spans`, `Builder::run`): `x<br>` is one line, `<br>`
+  alone one, `<br><br>` two, and so for a newline where `white-space`
+  keeps them. parley, given the text with its last break, made a line
+  after it: every block ending in a `<br>` was a line too tall. White
+  space that is kept (`pre`, `pre-wrap`) is a line even when it is all
+  there is (a terminal's prompt written as spans in a flex row lost the
+  space between two of them: `<span> </span>` was no item); straight in
+  a flex or grid box it is nothing, as CSS has it, but a `<br>` there is
+  text: it breaks the text around it, in one item, and alone it is an
+  item a line tall.
 - **An inline element's background is as tall as its own text**: the
   ascent and descent of the fonts of the spans directly in it, of its
   size (`Text::fragments`, `inline_boxes`), whatever the line's height

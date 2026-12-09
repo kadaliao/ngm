@@ -6,7 +6,7 @@ import { AbsoluteFill } from "remotion";
 // radial gradients with two radii, shadows blurred far (alone in their
 // layer, so drawn smaller), numbers as JavaScript writes them (1.2e-16),
 // an <svg> that glows through its own style, a spaced title of letters
-// each in its own box.
+// each in its own box, a terminal's line of spans with white space kept.
 
 const tile: React.CSSProperties = { position: "absolute", width: 600, height: 330 };
 const card: React.CSSProperties = { position: "absolute", width: 380, height: 250, background: "#f4efe6", borderRadius: 24 };
@@ -61,6 +61,25 @@ export const Motifs: React.FC = () => (
         a
         <span style={{ letterSpacing: 12, textTransform: "uppercase", padding: "4px 18px", margin: "0 10px", borderRadius: 99, background: "#dbe4ff" }}>tag</span>
         in a line
+      </div>
+      {/* A terminal's line: spans in a flex row, white space kept, one of
+          them only a space. A <br> at the end starts no line; between
+          text straight in a flex box it breaks it. */}
+      <div style={{ position: "absolute", left: 90, top: 250, display: "flex", alignItems: "center", whiteSpace: "pre", fontFamily: "Menlo", fontSize: 24, color: "#123", background: "#e2e8f0" }}>
+        <span style={{ color: "#15803d", fontWeight: 700 }}>dev</span>
+        <span> </span>
+        <span style={{ color: "#1d4ed8" }}>~/app</span>
+        <span> % </span>
+        <span>ls</span>
+      </div>
+      <div style={{ position: "absolute", left: 330, top: 236, fontFamily: "Arial", fontSize: 24, color: "#123", background: "#fde68a" }}>
+        one
+        <br />
+      </div>
+      <div style={{ position: "absolute", left: 400, top: 236, display: "flex", fontFamily: "Arial", fontSize: 24, color: "#123", background: "#bbf7d0" }}>
+        two
+        <br />
+        lines
       </div>
     </div>
     <div
