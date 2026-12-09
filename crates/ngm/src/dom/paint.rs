@@ -1778,6 +1778,9 @@ impl Lowering<'_, '_> {
         }
         if let Kind::Text(node, decos) = &item.kind {
             let b = KRect::new(x, y, x + w, y + h);
+            if item.style.writing.vertical() {
+                return self.vertical_text(item, node, b, out);
+            }
             if !decos.is_empty() && item.style.visible {
                 self.inline_boxes(item, node, decos, b, out)?;
             }
@@ -1790,6 +1793,15 @@ impl Lowering<'_, '_> {
         }
         let s = item.style.clone();
         let u = s.units(self.viewport);
+        // A box turned, scaled or skewed (more than moved) is painted
+        // from a whole pixel of the page: Chromium drops the fraction of
+        // where it is, which its transform couldn't carry (its origin is
+        // still of the box's own size). Measured: rotate(180deg) on a box
+        // at y = 506.09, 87.81 tall, covers 505.81 to 593.81.
+        let (x, y) = match transform4(&s, &u, w, h) {
+            Ok(Some(m)) if !css::is_translation4(&m) => ((self.origin.0 + x).round() - self.origin.0, (self.origin.1 + y).round() - self.origin.1),
+            _ => (x, y),
+        };
         let back_hidden = s.get("backfaceVisibility") == Some("hidden");
         // In its parent's 3D rendering context, a box of its own is a plane
         // of it, painted on its own; whether its back shows is known at
@@ -2271,6 +2283,44 @@ impl Lowering<'_, '_> {
     /// A run of text placed in its box `b`.
     fn placed(&self, item: &Item, node: &TextNode, b: KRect) -> TextNode {
         placed(&item.style, node, b)
+    }
+
+    /// Text in vertical writing: laid out across, in the box with its
+    /// sides swapped, and turned a quarter into it, clockwise (the tops of
+    /// the letters to the right, the first line rightmost) or, for
+    /// sideways-lr, the other way. Shadows are offset in the page.
+    fn vertical_text(&mut self, item: &Item, node: &TextNode, b: KRect, out: &mut Vec<Node>) -> Result<(), String> {
+        use super::style::Writing;
+        let s = &item.style;
+        let (w, h) = (b.width(), b.height());
+        let turned = KRect::new(0.0, 0.0, h, w);
+        let back = s.writing == Writing::SidewaysLr;
+        if s.writing == Writing::VerticalLr && self.text.baselines(&placed(s, node, turned)).is_some_and(|(first, last)| first != last) {
+            let words: String = node.spans.iter().map(|s| s.text.as_str()).collect();
+            return Err(format!("ngm can't stack lines of vertical-lr text yet (\"{}\" takes more than one): give it room for one line, or use vertical-rl", words.trim()));
+        }
+        let mut inner = Vec::new();
+        self.text_nodes(item, node, turned, &mut inner, true);
+        // A shadow's offset is the page's: turned back into the text's.
+        for n in &mut inner {
+            if let Node::Group(g) = n {
+                let (dx, dy) = (g.x, g.y);
+                (g.x, g.y) = if back { (-dy, dx) } else { (dy, -dx) };
+                for e in &mut g.effects {
+                    if let Effect::Shadow { x, y, .. } = e {
+                        (*x, *y) = if back { (-*y, *x) } else { (*y, -*x) };
+                    }
+                }
+            }
+        }
+        // Its start is put on a whole pixel of the page (measured: a
+        // label at y = 420.3 is drawn as at 420, at 420.6 as at 421).
+        let at = |o: f64, v: f64| (o + v).round() - o;
+        let (x0, y0) = (at(self.origin.0, b.x0), at(self.origin.1, b.y0));
+        let mut g = group(inner);
+        g.matrix = Some(if back { [0.0, -1.0, 1.0, 0.0, x0, y0 + h] } else { [0.0, 1.0, -1.0, 0.0, x0 + w, y0] });
+        out.push(Node::Group(g));
+        Ok(())
     }
 
     fn text_nodes(&mut self, item: &Item, node: &TextNode, b: KRect, out: &mut Vec<Node>, shadows: bool) {

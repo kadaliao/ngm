@@ -597,6 +597,8 @@ fn expand(name: &str, value: &str, out: &mut HashMap<String, String>) {
         "wordWrap" => set("overflowWrap", value),
         "webkitTextFillColor" => set("textFillColor", value),
         "webkitFontFeatureSettings" => set("fontFeatureSettings", value),
+        "webkitWritingMode" => set("writingMode", value),
+        "webkitTextOrientation" => set("textOrientation", value),
         // What isn't given is reset.
         "outline" => {
             let (mut width, mut style, mut color) = ("medium", "none", "currentcolor");
@@ -984,6 +986,62 @@ pub enum Display {
     Contents,
 }
 
+/// writing-mode: which way lines run and stack.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Writing {
+    #[default]
+    Horizontal,
+    /// Lines down the page, stacked right to left.
+    VerticalRl,
+    /// Lines down the page, stacked left to right.
+    VerticalLr,
+    /// As vertical-rl, every character turned.
+    SidewaysRl,
+    /// Lines up the page, stacked left to right; characters turned
+    /// counter-clockwise.
+    SidewaysLr,
+}
+
+impl Writing {
+    fn of(v: &str) -> Option<Writing> {
+        Some(match v.trim() {
+            // SVG 1.1's names too.
+            "horizontal-tb" | "lr" | "lr-tb" | "rl" | "rl-tb" | "initial" => Writing::Horizontal,
+            "vertical-rl" | "tb" | "tb-rl" => Writing::VerticalRl,
+            "vertical-lr" => Writing::VerticalLr,
+            "sideways-rl" => Writing::SidewaysRl,
+            "sideways-lr" => Writing::SidewaysLr,
+            _ => return None,
+        })
+    }
+
+    pub fn vertical(self) -> bool {
+        self != Writing::Horizontal
+    }
+}
+
+/// text-orientation: how characters stand in vertical text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Orientation {
+    /// Those of scripts written across turned, those written down upright.
+    #[default]
+    Mixed,
+    Upright,
+    Sideways,
+}
+
+impl Orientation {
+    fn of(v: &str) -> Option<Orientation> {
+        Some(match v.trim() {
+            // -webkit-text-orientation's names too.
+            "mixed" | "vertical-right" | "initial" => Orientation::Mixed,
+            "upright" => Orientation::Upright,
+            "sideways" | "sideways-right" => Orientation::Sideways,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WhiteSpace {
     Normal,
@@ -1115,6 +1173,9 @@ pub struct Computed {
     pub quotes: Option<Rc<str>>,
     pub text_align: Rc<str>,
     pub text_transform: Rc<str>,
+    /// writing-mode and text-orientation (inherited).
+    pub writing: Writing,
+    pub orientation: Orientation,
     pub white_space: WhiteSpace,
     pub text_shadows: Rc<Vec<Shadow>>,
     /// list-style-type, list-style-image and list-style-position,
@@ -1215,6 +1276,8 @@ impl Computed {
             quotes: None,
             text_align: "start".into(),
             text_transform: "none".into(),
+            writing: Writing::Horizontal,
+            orientation: Orientation::Mixed,
             white_space: WhiteSpace::Normal,
             text_shadows: Rc::new(Vec::new()),
             list_style: Rc::new(("disc".into(), "none".into(), "outside".into())),
@@ -1576,6 +1639,8 @@ impl Computed {
             quotes,
             text_align: get("textAlign").map_or_else(|| parent.text_align.clone(), Rc::from),
             text_transform: get("textTransform").map_or_else(|| parent.text_transform.clone(), Rc::from),
+            writing: get("writingMode").and_then(Writing::of).unwrap_or(parent.writing),
+            orientation: get("textOrientation").and_then(Orientation::of).unwrap_or(parent.orientation),
             white_space,
             text_shadows: match get("textShadow") {
                 Some(v) => Rc::new(css::shadows(v)),

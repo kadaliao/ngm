@@ -159,7 +159,7 @@ until explained:
 |---|---|---|---|
 | Features | bench/remotion | 60 | 0.17 |
 | Cards | bench/remotion | 30 | 0.38 |
-| Dense | bench/remotion | 30 | 0.67 |
+| Dense | bench/remotion | 30 | 0.58 |
 | Showcase | bench/tailwind (v4) | 60 | 0.41 |
 | Showcase | bench/tailwind3 | 60 | 0.40 |
 | Type | bench/fonts | 60 | 0.27 |
@@ -170,7 +170,7 @@ until explained:
 | Positioning | bench/remotion | 30 | 0.04 |
 | Clipping | bench/remotion | 30 | 0.06 |
 | Typography | bench/remotion | 60 | 0.43 |
-| Transforms | bench/remotion | 60 | 0.16 |
+| Transforms | bench/remotion | 60 | 0.10 |
 | Borders | bench/remotion | 0 | 0.49 |
 | Decorations | bench/remotion | 0 | 0.71 |
 | Breaks | bench/remotion | 0 | 0.51 |
@@ -179,14 +179,14 @@ until explained:
 | Generated | bench/remotion | 0 | 0.09 |
 | Leading | bench/remotion | 0 | 0.49 |
 | Stage | bench/remotion | 0 | 0.10 |
-| Canvas | bench/remotion | 0 | 0.30 |
+| Canvas | bench/remotion | 0 | 0.23 |
 | CanvasText | bench/remotion | 0 | 0.12 |
 | Pictures | bench/remotion | 0 | 0.14 |
 | Vectors | bench/remotion | 30 | 0.16 |
 | Lists | bench/remotion | 0 | 0.15 |
 | Patterns | bench/remotion | 0 | 0.16 |
 
-The largest left are Decorations and Dense. `bench/media` needs its files
+The largest left are Decorations and Perspective. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
 (Remotion tuned: `--concurrency=8 --gl=angle`). Timings on a busy machine
 are noise: look at `uptime` first.
@@ -820,6 +820,30 @@ are noise: look at `uptime` first.
   normalized coordinates are F2Dot14), so text is shaped in 64ths of a
   unit (vendor/README.md). Lines at an interpolated width drifted up to
   half a pixel (1.78 to 0.75/255 on a 40px line).
+- **Vertical text is a block of text turned a quarter**, measured
+  (`Builder::vertical`, `measure_vertical`, `Lowering::vertical_text`).
+  Its box keeps its own (physical) sides; its text is laid out across,
+  as long as the box is tall, and drawn turned clockwise (vertical-rl
+  and sideways-rl: the first line rightmost) or counter-clockwise
+  (sideways-lr), its start on a whole pixel of the page (a label at
+  y = 420.3 is drawn as at 420). Its glyphs are on quarter pixels down
+  the line and whole ones across (Skia's subpixel axis turns with the
+  text). The box's height, where none is given, is the text's length
+  rounded up to 1/64 px within the room there is: its containing
+  block's height, or a stretched flex line's, else the viewport's (an
+  orthogonal flow's fallback); its width how far the lines stack, at
+  their narrowest too (Chromium's min- and max-content widths of it are
+  the same). In a block it is as wide as that (`fit-content`), not as the
+  block. What would be set otherwise stops: characters that stand upright
+  (Vertical_Orientation other than R; `text-orientation: upright`),
+  boxes, flex or grid inside, decorations, more than one line of
+  vertical-lr (its lines stack the other way), an inline element of
+  another writing mode (an inline-block, by CSS).
+- **A transformed box starts on a whole pixel** when its transform is
+  more than a move: Chromium drops the fraction of its place, which the
+  transform couldn't carry, and turns it about its own size's origin
+  (`Lowering::item`). `rotate(180deg)` on a box at y = 506.09, 87.81
+  tall, covers 505.81 to 593.81: its edges soft, not where they were.
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma

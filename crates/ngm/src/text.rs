@@ -1361,6 +1361,11 @@ impl Text {
                 let k = transform.as_coeffs();
                 let moved = k[0] == 1.0 && k[1] == 0.0 && k[2] == 0.0 && k[3] == 1.0;
                 let level = k[1] == 0.0 && k[2] == 0.0;
+                // Turned a quarter (vertical text): the line runs down the
+                // page, so the quarter pixels are down it, the baseline on
+                // whole pixels across. (A turn of 180° on top leaves cos
+                // and sin a hair off 0.)
+                let upended = k[0].abs() < 1e-9 && k[3].abs() < 1e-9;
                 let raster = Raster::of(r.font_size() as f64, &k);
                 let quarter = |v: f64| (v * 4.0 + 0.5).floor() / 4.0;
                 let whole = |v: f64| (v + 0.5).floor();
@@ -1371,7 +1376,13 @@ impl Text {
                         let at = Point::new(g.x as f64, g.y as f64);
                         let p = if raster.masked && transform.determinant() != 0.0 {
                             let d = transform * at;
-                            let d = if level { Point::new(quarter(d.x), whole(d.y)) } else { Point::new(quarter(d.x), quarter(d.y)) };
+                            let d = if level {
+                                Point::new(quarter(d.x), whole(d.y))
+                            } else if upended {
+                                Point::new(whole(d.x), quarter(d.y))
+                            } else {
+                                Point::new(quarter(d.x), quarter(d.y))
+                            };
                             inverse * d
                         } else if moved {
                             Point::new(at.x, whole(at.y + k[5]) - k[5])

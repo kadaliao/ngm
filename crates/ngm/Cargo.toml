@@ -36,6 +36,7 @@ vello = "0.12.1"
 wuff = "0.2.10"
 base64 = "0.23"
 roxmltree = "0.21"
+icu_properties = "2.4"
 
 [build-dependencies]
 cc = "1"

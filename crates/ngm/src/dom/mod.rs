@@ -959,6 +959,11 @@ impl<'d> Builder<'d, '_> {
     /// around it, and `block` the item the line is in.
     #[allow(clippy::too_many_arguments)]
     fn inline(&mut self, el: &'d Element, style: &Rc<Computed>, around: &Rc<Computed>, raised: display::VAlign, alpha: f32, block: usize, pieces: &mut Vec<Piece>, decos: &Rc<Vec<usize>>, within: Option<&Rc<InlineEl>>) -> Result<bool, String> {
+        // An inline element of another writing mode is an inline-block.
+        let inline_level = style.atomic || style.display == Show::Inline;
+        if inline_level && (style.writing != around.writing || (style.atomic && style.writing.vertical())) {
+            return Err(format!("ngm can't set vertical text in a line of text yet (`writing-mode: {}` on {}); make it a block, or position it", style.get("writingMode").unwrap_or("vertical-rl"), describe(el)));
+        }
         if style.atomic || (style.display == Show::Inline && REPLACED.contains(&el.t.as_str())) {
             // A box of its own, standing in the line like a character.
             let a = self.element(el, style.clone(), Some(block))?;
@@ -1160,6 +1165,19 @@ impl<'d> Builder<'d, '_> {
             _ => (Kind::Box, None),
         };
         let i = self.items.len();
+        let vertical = style.writing.vertical() && matches!(kind, Kind::Box);
+        if vertical {
+            if matches!(style.display, Show::Flex | Show::Grid) {
+                return Err(format!("ngm can't lay out a flex or grid box in vertical writing yet (`writing-mode: {}` on {}); put the text in a block", style.get("writingMode").unwrap_or("vertical-rl"), describe(el)));
+            }
+            // Across its lines, a block in a block is as wide as they
+            // stack, not as the block it is in (CSS's orthogonal flows).
+            let in_flow = !matches!(style.get("position"), Some("absolute" | "fixed"));
+            let in_block = parent.is_none_or(|p| matches!(self.items[p].style.display, Show::Block | Show::InlineBlock | Show::Inline));
+            if in_flow && in_block && layout.size.width == Dimension::auto() {
+                layout.size.width = Dimension::fit_content();
+            }
+        }
         let mut children = Vec::new();
         let node = if let Some(m) = measure {
             layout.item_is_replaced = true;
@@ -1277,6 +1295,9 @@ impl<'d> Builder<'d, '_> {
         self.items[i].children = children;
         self.items[i].end = self.items.len();
         self.items[i].parent = parent;
+        if vertical {
+            self.vertical(i, el)?;
+        }
         if let Some(cb) = cb {
             // Laid out in its containing block, painted where it is.
             self.moved.entry(cb).or_default().push(node);
@@ -1292,6 +1313,57 @@ impl<'d> Builder<'d, '_> {
             }
         }
         Ok(i)
+    }
+
+    /// A box in vertical writing, as far as ngm sets it: its text, laid
+    /// out across the box's height and turned a quarter (`paint`). What
+    /// would be set otherwise stops the render.
+    fn vertical(&mut self, i: usize, el: &Element) -> Result<(), String> {
+        let style = self.items[i].style.clone();
+        let mode = style.get("writingMode").unwrap_or("vertical-rl").to_string();
+        let cant = |what: &str| Err(format!("ngm can't {what} in vertical writing yet (`writing-mode: {mode}` on {})", describe(el)));
+        if style.get("backgroundClip") == Some("text") {
+            return cant("clip a background to text");
+        }
+        if style.get("textCombineUpright").is_some_and(|v| !matches!(v.trim(), "none" | "initial" | "unset")) {
+            return cant("combine characters upright (`text-combine-upright`)");
+        }
+        for c in self.items[i].children.clone() {
+            let child = &self.items[c];
+            let Kind::Text(node, decos) = &child.kind else {
+                if matches!(child.style.get("position"), Some("absolute" | "fixed")) {
+                    continue;
+                }
+                return cant("lay out boxes inside text (here a child box); only text and inline elements");
+            };
+            if !decos.is_empty() {
+                return cant("draw inline elements with backgrounds, borders or padding");
+            }
+            if node.spans.iter().any(|s| s.atomic.is_some()) {
+                return cant("set boxes in lines of text");
+            }
+            if node.spans.iter().any(|s| !s.decorations.is_empty()) {
+                return cant("draw text decorations");
+            }
+            let text: String = node.spans.iter().map(|s| s.text.as_str()).collect();
+            let sideways = matches!(style.writing, style::Writing::SidewaysRl | style::Writing::SidewaysLr) || style.orientation == style::Orientation::Sideways;
+            if !sideways {
+                let upright = |ch: char| style.orientation == style::Orientation::Upright || !matches!(icu_properties::CodePointMapData::<icu_properties::props::VerticalOrientation>::new().get(ch), icu_properties::props::VerticalOrientation::Rotated);
+                if let Some(ch) = text.chars().find(|&ch| !ch.is_whitespace() && upright(ch)) {
+                    return Err(format!(
+                        "ngm can't set characters upright in vertical text yet (\"{ch}\" in `writing-mode: {mode}` on {}); `text-orientation: sideways` turns them as the rest",
+                        describe(el)
+                    ));
+                }
+            }
+            // As tall as the box, where that is known: the lines are as
+            // long as it.
+            let node = child.node;
+            let mut s = self.taffy.style(node).map_err(|e| e.to_string())?.clone();
+            s.size.height = Dimension::percent(1.0);
+            self.taffy.set_style(node, s).map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     /// The Taffy nodes of `children` that their parent lays out: boxes
@@ -1526,6 +1598,39 @@ fn measure_text(text: &mut Text, item: &Item, known: Size<Option<f32>>, availabl
     Size { width: known.width.unwrap_or(w + 0.01), height: known.height.unwrap_or(h) }
 }
 
+/// How big a text item in vertical writing is: its lines run down the
+/// box (or up), so its height is the length they are laid out to and its
+/// width how far they stack. That length is the height given, else the
+/// room there is, the initial containing block's (the viewport's) where
+/// that isn't known, as Chromium has it for a box across the flow of the
+/// one it is in; within it, as long as the text needs (fit-content).
+fn measure_vertical(text: &mut Text, item: &Item, viewport: (f32, f32), known: Size<Option<f32>>, available: Size<AvailableSpace>, axis: taffy::RequestedAxis) -> Size<f32> {
+    let Kind::Text(node, _) = &item.kind else { return Size::ZERO };
+    let wraps = item.style.white_space.wraps();
+    // Lengths of text are LayoutUnits, rounded up to 1/64 px. It shows
+    // where the lines start at the bottom (sideways-lr, or turned).
+    let up = |w: f32| (w * 64.0).ceil() / 64.0;
+    let longest = up(text.measure(node, None).0);
+    let length = match (known.height, available.height) {
+        (Some(h), _) => h,
+        _ if !wraps => longest,
+        // Its narrowest height is its longest word's; how wide it is,
+        // at its narrowest too, is of its lines as long as there is room
+        // for (Chromium's min- and max-content widths are the same).
+        (None, AvailableSpace::MinContent) if axis == taffy::RequestedAxis::Vertical => up(text.measure(node, Some(0.0)).0),
+        (None, room) => {
+            let room = match room {
+                AvailableSpace::Definite(h) => h,
+                _ => viewport.1,
+            };
+            longest.min(room.max(up(text.measure(node, Some(0.0)).0)))
+        }
+    };
+    // A hair more, so the lines break as they will when drawn.
+    let (_, across) = text.measure(node, if wraps { Some(length + 0.01) } else { None });
+    Size { width: known.width.unwrap_or(across), height: length }
+}
+
 fn measure_natural(known: Size<Option<f32>>, w: f32, h: f32) -> Size<f32> {
     match (known.width, known.height) {
         (Some(kw), Some(kh)) => Size { width: kw, height: kh },
@@ -1619,9 +1724,10 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
     }
     let lay_page = |b: &mut Builder, text: &mut Text| -> Result<(), String> {
         let items = &b.items;
+        let viewport = b.viewport;
         b.taffy
             .compute_layout_with_measure(root, Size { width: AvailableSpace::Definite(width), height: AvailableSpace::Definite(height) }, |inputs, _id, ctx, style| {
-                leaf(text, items, inputs, ctx, style)
+                leaf(text, items, viewport, inputs, ctx, style)
             })
             .map_err(|e| e.to_string())
     };
@@ -1854,9 +1960,10 @@ fn lay_atomic(b: &mut Builder, text: &mut Text, a: usize, room: AvailableSpace, 
     }
     let node = b.items[a].node;
     let items = &b.items;
+    let viewport = b.viewport;
     let height = tall.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite);
     b.taffy
-        .compute_layout_with_measure(node, Size { width: room, height }, |inputs, _id, ctx, style| leaf(text, items, inputs, ctx, style))
+        .compute_layout_with_measure(node, Size { width: room, height }, |inputs, _id, ctx, style| leaf(text, items, viewport, inputs, ctx, style))
         .map_err(|e| e.to_string())?;
     let l = *b.taffy.layout(node).map_err(|e| e.to_string())?;
     let m = l.margin;
@@ -1865,12 +1972,13 @@ fn lay_atomic(b: &mut Builder, text: &mut Text, a: usize, room: AvailableSpace, 
 }
 
 /// Lays out a leaf: text, or something with a natural size.
-fn leaf(text: &mut Text, items: &[Item], inputs: taffy::LayoutInput, ctx: Option<&mut Measure>, style: &Style) -> taffy::LayoutOutput {
+fn leaf(text: &mut Text, items: &[Item], viewport: (f32, f32), inputs: taffy::LayoutInput, ctx: Option<&mut Measure>, style: &Style) -> taffy::LayoutOutput {
     let run = match &ctx {
         Some(Measure::Text(i)) => Some(*i),
         _ => None,
     };
     let mut out = taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, |known, available| match ctx {
+        Some(Measure::Text(i)) if items[*i].style.writing.vertical() => measure_vertical(text, &items[*i], viewport, known, available, inputs.axis),
         Some(Measure::Text(i)) => measure_text(text, &items[*i], known, available),
         Some(Measure::Natural(w, h)) => measure_natural(known, *w, *h),
         None => Size::ZERO,
@@ -1878,6 +1986,7 @@ fn leaf(text: &mut Text, items: &[Item], inputs: taffy::LayoutInput, ctx: Option
     // Text has baselines: its first line's and its last's, which a
     // flex or grid line aligns by (not by its bottom edge).
     if let (Some(i), taffy::RunMode::PerformLayout) = (run, inputs.run_mode)
+        && !items[i].style.writing.vertical()
         && let Kind::Text(node, _) = &items[i].kind
     {
         let placed = paint::placed(&items[i].style, node, vello::kurbo::Rect::new(0.0, 0.0, out.size.width as f64, out.size.height as f64));
@@ -2450,6 +2559,63 @@ mod tests {
         assert!((red.x0 - 10.0).abs() < 1e-3 && (red.y0 - 11.0).abs() < 1e-3 && (red.x1 - 31.0).abs() < 1e-3 && (red.y1 - 21.0).abs() < 1e-3, "{red:?}");
         let green = found(&nodes, Affine::IDENTITY, "#00ff00ff").unwrap();
         assert!((green.x0 - 11.5).abs() < 1e-3 && (green.x1 - 31.5).abs() < 1e-3, "{green:?}");
+    }
+
+    #[test]
+    fn vertical_text_is_turned() {
+        // Each text node's transform on the page, and each box filled red.
+        fn walk(nodes: &[Node], m: Affine, text: &mut Vec<Affine>, red: &mut Vec<vello::kurbo::Rect>) {
+            for n in nodes {
+                match n {
+                    Node::Group(g) => walk(&g.children, m * g.transform(), text, red),
+                    Node::Text(t) => text.push(m * Affine::translate((t.x, t.y))),
+                    Node::Rect { x, y, width, height, style, .. } if matches!(&style.fill, Some(display::Paint::Color(c)) if c == "#ff0000ff") => {
+                        red.push(m.transform_rect_bbox(vello::kurbo::Rect::new(*x, *y, x + width, y + height)));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let at = |json: &str| {
+            let (mut text, mut red) = (Vec::new(), Vec::new());
+            walk(&lowered(json), Affine::IDENTITY, &mut text, &mut red);
+            (text, red)
+        };
+        let label = |mode: &str| format!(r##"[{{"t":"div","s":{{"position":"absolute","left":10,"top":20,"writingMode":"{mode}","fontSize":20,"lineHeight":"30px","backgroundColor":"red"}},"c":["Label"]}}]"##);
+        // Down the page, the tops of the letters to the right: the line
+        // starts at the box's top right.
+        let (text, red) = at(&label("vertical-rl"));
+        let k = text[0].as_coeffs();
+        assert_eq!([k[0], k[1], k[2], k[3]], [0.0, 1.0, -1.0, 0.0], "{k:?}");
+        assert_eq!((k[4], k[5]), (40.0, 20.0));
+        // As wide as the line, as tall as the text.
+        assert_eq!((red[0].width(), red[0].x0), (30.0, 10.0));
+        assert!(red[0].height() > 30.0 && red[0].height() < 80.0, "{red:?}");
+        // Up the page from its bottom left.
+        let (text, _) = at(&label("sideways-lr"));
+        let k = text[0].as_coeffs();
+        assert_eq!([k[0], k[1], k[2], k[3], k[4]], [0.0, -1.0, 1.0, 0.0, 10.0], "{k:?}");
+        assert!(k[5] > 50.0, "{k:?}");
+        // In a block, as wide as its line, not as the block.
+        let (_, red) = at(r##"[{"t":"div","s":{"width":300},"c":[{"t":"div","s":{"writingMode":"vertical-rl","fontSize":20,"lineHeight":"30px","backgroundColor":"red"},"c":["Label"]}]}]"##);
+        assert_eq!(red[0].width(), 30.0, "{red:?}");
+        // Given a height, the lines are as long and stack leftward.
+        let (_, red) = at(r##"[{"t":"div","s":{"writingMode":"vertical-rl","height":60,"fontSize":20,"lineHeight":"30px","backgroundColor":"red"},"c":["one two three"]}]"##);
+        assert!(red[0].width() >= 60.0 && red[0].height() == 60.0, "{red:?}");
+        // What it would set otherwise stops the frame.
+        let fails = |json: &str| {
+            let mut text = Text::default();
+            let assets = Assets::new(PathBuf::from("/nonexistent"));
+            lower(&dom(json), &mut text, &assets, &Styles::default(), 400.0, 200.0).unwrap_err()
+        };
+        assert!(fails(r##"[{"t":"div","s":{"writingMode":"vertical-rl"},"c":["漢字"]}]"##).contains("upright"));
+        assert!(fails(r##"[{"t":"div","s":{"writingMode":"vertical-rl","textOrientation":"upright"},"c":["ab"]}]"##).contains("upright"));
+        assert!(fails(r##"[{"t":"div","s":{"writingMode":"vertical-rl","display":"flex"},"c":["a"]}]"##).contains("flex"));
+        assert!(fails(r##"[{"t":"div","s":{"writingMode":"vertical-rl"},"c":[{"t":"div","c":["a"]}]}]"##).contains("boxes"));
+        assert!(fails(r##"[{"t":"div","c":["a ",{"t":"span","s":{"writingMode":"vertical-rl"},"c":["b"]}]}]"##).contains("line of text"));
+        assert!(fails(r##"[{"t":"div","s":{"writingMode":"vertical-lr","height":40,"fontSize":20},"c":["one two three"]}]"##).contains("vertical-lr"));
+        // Turned as the rest, those characters can be set.
+        assert_eq!(at(r##"[{"t":"div","s":{"writingMode":"vertical-rl","textOrientation":"sideways"},"c":["漢字"]}]"##).0.len(), 1);
     }
 
     /// Each text node's first span, and where the text's box starts on the

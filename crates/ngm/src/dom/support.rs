@@ -65,7 +65,7 @@ const INERT: &[&str] = &[
     "webkitHyphenateCharacter", "anchorName", "anchorScope", "positionAnchor", "positionTry", "positionTryFallbacks",
     "positionTryOrder", "positionVisibility", "containIntrinsicBlockSize", "containIntrinsicHeight",
     "containIntrinsicInlineSize", "containIntrinsicSize", "containIntrinsicWidth", "containerName", "textCombineUpright",
-    "textOrientation", "webkitTextCombine", "webkitTextOrientation", "rubyAlign", "rubyOverhang", "rubyPosition",
+    "webkitTextCombine", "rubyAlign", "rubyOverhang", "rubyPosition",
     "webkitRubyPosition", "textEmphasisColor", "textEmphasisPosition", "borderImageOutset", "borderImageRepeat",
     "borderImageSlice", "borderImageWidth", "webkitMaskBoxImageOutset", "webkitMaskBoxImageRepeat",
     "webkitMaskBoxImageSlice", "webkitMaskBoxImageWidth", "perspectiveOrigin", "webkitPerspectiveOriginX",
@@ -173,8 +173,6 @@ const NOT_DONE: &[(&str, &[&str], &str)] = &[
     ("webkitMaskPositionY", &["0%", "0", "0px", "top"], "use mask-position"),
     ("webkitTextSecurity", &["none"], ""),
     ("wordBreak", &["normal", "break-all", "keep-all", "break-word"], ""),
-    ("writingMode", &["horizontal-tb", "lr", "lr-tb", "rl", "rl-tb"], ""),
-    ("webkitWritingMode", &["horizontal-tb"], ""),
     ("zoom", &["1", "normal", "100%"], "use transform: scale()"),
 ];
 
@@ -1190,7 +1188,8 @@ mod tests {
         assert!(check("cursor", "pointer", &cx).is_ok());
         assert!(check("display", "inline-flex", &cx).is_ok());
         assert!(check("display", "table-cell", &cx).is_err());
-        assert!(check("writingMode", "vertical-rl", &cx).is_err());
+        // Read; what vertical text can't have yet the builder stops on.
+        assert!(check("writingMode", "vertical-rl", &cx).is_ok());
         assert!(check("animation", "none", &cx).is_ok());
         assert!(check("animation", "0.3s ease-in 2 reverse", &cx).is_ok());
         assert!(check("animation", "spin 1s linear infinite", &cx).is_err());

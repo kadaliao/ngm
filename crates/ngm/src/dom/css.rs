@@ -1007,6 +1007,12 @@ pub fn mul4(a: &M4, b: &M4) -> M4 {
     m
 }
 
+/// Whether `m` only moves across the page (Chromium's
+/// IsIdentityOr2dTranslation).
+pub fn is_translation4(m: &M4) -> bool {
+    (0..4).all(|r| (0..4).all(|c| (r < 2 && c == 3) || m[r][c] == IDENTITY4[r][c]))
+}
+
 pub fn translate4(x: f64, y: f64, z: f64) -> M4 {
     let mut m = IDENTITY4;
     (m[0][3], m[1][3], m[2][3]) = (x, y, z);
