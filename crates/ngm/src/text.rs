@@ -169,7 +169,9 @@ fn runs(node: &TextNode) -> Vec<Run> {
             weight: s.weight.unwrap_or(node.weight),
             font: s.font.or_else(|| node.font.clone()).unwrap_or_else(|| DEFAULT_FONT.to_string()),
             italic: s.italic.unwrap_or(node.italic),
-            spacing: s.letter_spacing.unwrap_or(node.letter_spacing),
+            // No letter spacing after a box standing in the line (Chromium
+            // adds none after an inline-block; what is in it has its own).
+            spacing: if s.atomic.is_some() { 0.0 } else { s.letter_spacing.unwrap_or(node.letter_spacing) },
             features: s.features,
             variations: s.variations,
             stretch: s.stretch.unwrap_or(1.0),
@@ -343,30 +345,48 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
             brush: i as u32,
             ..TextStyle::default()
         };
-        let Some(upright) = node.upright else {
-            let index = builder.push_style(style, parent);
-            builder.push_style_run(index, ranges[i].clone());
-            continue;
-        };
-        // Vertical text: the characters that stand upright are a style
-        // run of their own, set upright.
-        let mut styles: [Option<u16>; 2] = [None, None];
-        let mut push = |range: Range<usize>, up: bool, builder: &mut parley::StyleRunBuilder<'_, u32>| {
-            let index = *styles[up as usize]
-                .get_or_insert_with(|| builder.push_style(TextStyle { font_features: marks(node, up, r.features.as_deref()), ..style.clone() }, parent));
-            builder.push_style_run(index, range);
-        };
-        let range = ranges[i].clone();
-        let (mut start, mut current) = (range.start, None);
-        for (at, ch) in text[range.clone()].char_indices() {
-            let up = stands(ch, upright);
-            if current.is_some_and(|c| c != up) {
-                push(start..range.start + at, !up, &mut builder);
-                start = range.start + at;
+        // The room before and after an inline element (its padding, border
+        // and margin) is a box in the line: no letter spacing after it
+        // (Chromium spaces characters, not an element's edges).
+        let mut range = ranges[i].clone();
+        let mut after = None;
+        if r.spacing != 0.0 && (r.before > 0.0 || r.after > 0.0) {
+            let bare = builder.push_style(TextStyle { letter_spacing: 0.0, ..style.clone() }, parent);
+            if r.before > 0.0 {
+                builder.push_style_run(bare, range.start..range.start + BOX.len_utf8());
+                range.start += BOX.len_utf8();
             }
-            current = Some(up);
+            if r.after > 0.0 {
+                range.end -= BOX.len_utf8();
+                after = Some((bare, range.end..range.end + BOX.len_utf8()));
+            }
         }
-        push(start..range.end, current.unwrap_or(false), &mut builder);
+        if let Some(upright) = node.upright {
+            // Vertical text: the characters that stand upright are a style
+            // run of their own, set upright.
+            let mut styles: [Option<u16>; 2] = [None, None];
+            let mut push = |range: Range<usize>, up: bool, builder: &mut parley::StyleRunBuilder<'_, u32>| {
+                let index = *styles[up as usize]
+                    .get_or_insert_with(|| builder.push_style(TextStyle { font_features: marks(node, up, r.features.as_deref()), ..style.clone() }, parent));
+                builder.push_style_run(index, range);
+            };
+            let (mut start, mut current) = (range.start, None);
+            for (at, ch) in text[range.clone()].char_indices() {
+                let up = stands(ch, upright);
+                if current.is_some_and(|c| c != up) {
+                    push(start..range.start + at, !up, &mut builder);
+                    start = range.start + at;
+                }
+                current = Some(up);
+            }
+            push(start..range.end, current.unwrap_or(false), &mut builder);
+        } else {
+            let index = builder.push_style(style, parent);
+            builder.push_style_run(index, range);
+        }
+        if let Some((bare, range)) = after {
+            builder.push_style_run(bare, range);
+        }
     }
     let mut layout = builder.build(&text);
     let alignment = match align {

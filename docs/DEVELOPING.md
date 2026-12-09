@@ -549,6 +549,15 @@ machine are noise: look at `uptime` first.
   line's height. A box standing in the line is aligned against the
   element it is in. `Span::valign` (the raise as accumulated) is kept for
   decorations.
+- **Letter spacing is after characters, not after boxes**, measured
+  (`text.rs`, `runs`, the `bare` style): a box standing in the line (an
+  inline-block, a picture) gets none after it, nor does the room an
+  inline element's padding, border and margin take, which parley is
+  given as boxes too. With it, a title set a letter at a time (each in
+  an inline-block of its own, to move it: what an AI writes for every
+  title that animates in) was spaced twice, once in each box and once
+  after it: 6px of spacing at 160px came out 36px wider over four
+  characters.
 - **An inline element's background is as tall as its own text**: the
   ascent and descent of the fonts of the spans directly in it, of its
   size (`Text::fragments`, `inline_boxes`), whatever the line's height

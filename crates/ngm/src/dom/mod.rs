@@ -2745,6 +2745,31 @@ mod tests {
     }
 
     #[test]
+    fn letter_spacing_is_between_characters_only() {
+        // Not after a box standing in the line, nor after the room an
+        // inline element's padding takes (Chromium spaces characters).
+        let width = |inside: &str| {
+            fn red(nodes: &[Node]) -> Option<f64> {
+                nodes.iter().find_map(|n| match n {
+                    Node::Group(g) => red(&g.children),
+                    Node::Rect { width, style, .. } if matches!(&style.fill, Some(display::Paint::Color(c)) if c == "#ff0000ff") => Some(*width),
+                    _ => None,
+                })
+            }
+            let json = format!(r##"[{{"t":"div","c":[{{"t":"div","s":{{"display":"inline-block","background":"#ff0000","letterSpacing":30,"whiteSpace":"nowrap"}},"c":[{inside}]}}]}}]"##);
+            red(&lowered(&json)).unwrap()
+        };
+        let boxed = r##"{"t":"span","s":{"display":"inline-block","width":20,"height":20}}"##;
+        assert_eq!(width(&format!("{boxed},{boxed}")), 40.0);
+        let plain = width(r##"{"t":"span","c":["AB"]}"##);
+        let padded = width(r##"{"t":"span","s":{"padding":"0 20px"},"c":["AB"]}"##);
+        assert!((padded - plain - 40.0).abs() < 0.01, "{plain} {padded}");
+        // The letters in a box are spaced by what it inherits.
+        let letters = width(r##"{"t":"span","s":{"display":"inline-block"},"c":["A"]},{"t":"span","s":{"display":"inline-block"},"c":["B"]}"##);
+        assert!((letters - plain).abs() < 0.01, "{plain} {letters}");
+    }
+
+    #[test]
     fn image_rendering_is_inherited() {
         // pixelated and crisp-edges draw a picture's pixels as squares
         // (Chromium samples the nearest); -webkit-optimize-contrast is auto.

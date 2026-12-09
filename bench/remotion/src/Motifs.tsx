@@ -5,7 +5,8 @@ import { AbsoluteFill } from "remotion";
 // lines drawn on with pathLength and dashes, vignettes and glows from
 // radial gradients with two radii, shadows blurred far (alone in their
 // layer, so drawn smaller), numbers as JavaScript writes them (1.2e-16),
-// an <svg> that glows through its own style.
+// an <svg> that glows through its own style, a spaced title of letters
+// each in its own box.
 
 const tile: React.CSSProperties = { position: "absolute", width: 600, height: 330 };
 const card: React.CSSProperties = { position: "absolute", width: 380, height: 250, background: "#f4efe6", borderRadius: 24 };
@@ -46,6 +47,21 @@ export const Motifs: React.FC = () => (
     <div style={{ ...tile, left: 1300, top: 20, background: "radial-gradient(ellipse 70% 75% at 50% 46%, #141c48 0%, #0a0e2a 42%, #04050f 100%)" }} />
     <div style={{ ...tile, left: 1300, top: 370, background: "#fff", outline: "1px solid #ccc" }}>
       <div style={{ position: "absolute", inset: 0, background: "radial-gradient(ellipse 75% 75% at 50% 48%, rgba(0, 0, 0, 0) 55%, rgba(0, 0, 0, 0.55) 100%)" }} />
+      {/* A title a letter at a time, each in a box of its own to move:
+          letter spacing is between characters, not after a box, nor
+          after an inline element's padding. */}
+      <div style={{ position: "absolute", left: 90, top: 70, fontFamily: "Arial", fontSize: 72, fontWeight: 700, letterSpacing: 14, whiteSpace: "nowrap", color: "#123" }}>
+        {"Letters".split("").map((c, i) => (
+          <span key={i} style={{ display: "inline-block", transform: `translateY(${(i % 3) * 4}px) rotate(${i * 2 - 6}deg)` }}>
+            {c}
+          </span>
+        ))}
+      </div>
+      <div style={{ position: "absolute", left: 90, top: 190, fontFamily: "Arial", fontSize: 30, color: "#123" }}>
+        a
+        <span style={{ letterSpacing: 12, textTransform: "uppercase", padding: "4px 18px", margin: "0 10px", borderRadius: 99, background: "#dbe4ff" }}>tag</span>
+        in a line
+      </div>
     </div>
     <div
       style={{
