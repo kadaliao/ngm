@@ -93,6 +93,8 @@ crates/ngm/src/
   media.rs           video/audio decoding: AVFoundation (objc2), ffmpeg
   yuv.rs             video samples to RGB as Remotion's process makes them
                      (swscale's tables)
+  noise.rs           feTurbulence's noise as Chromium's GPU makes it, and
+                     what color matrices and merges make of it
   render/            Vello painter, effect layers (compute), output (YUV)
   encode/            pipeline.rs (threads, chunks, hybrid VT+x264,
                      Preview), vt.rs, x264.rs, mp4.rs (mux), audio.rs (mix),
@@ -217,6 +219,7 @@ way are fine; update the table.
 | CanvasFilters | bench/remotion | 0 | 0.32 | 0.14 |
 | Motifs | bench/remotion | 0 | 1.10 | 1.03 |
 | Scenes | bench/remotion | 15 | 0.08 | 0.10 |
+| Grain | bench/remotion | 0 | 0.59 | 0.28 |
 
 By default the largest are Dense and Cards: a filter over the whole
 frame folded into the colors, gradients from samples, the whole frame
@@ -931,6 +934,44 @@ machine are noise: look at `uptime` first.
   differ from one from alpha. Color matrices that work in display
   values are put on the group's layer (`fold.rs`); in linear light they
   go through the effects pass.
+- **feTurbulence is a picture made a pixel at a time**, measured from
+  Chromium (`noise.rs`; `svg.rs` `Fx::Noise`, `Fx::made`;
+  `Painter::made`). Of 48 videos written by an AI in December 2026, 6
+  had it, each as film grain or paper: a rect as big as the frame whose
+  filter is noise through an feColorMatrix or two, under `opacity` or a
+  blend mode. Such a filter takes nothing from its element, so the
+  element is replaced by a picture of the filter's region, named by
+  what it is made of (`ngm-noise:` and JSON: noise, floods, whole color
+  matrices, merges, `in` and `out`), and the renderer makes its pixels
+  where it is drawn: each pixel's center taken into the element's
+  space, so the noise is as fine as the frame at any scale, as
+  Chromium's is. Noise blurred, moved or put together with the
+  element's own picture stops the render. The noise is the SVG
+  specification's, with what Skia's GPU code does to it: a point is its
+  place plus half a unit, times the frequency (the pixel in the
+  `<svg>`'s corner is at (1, 1) times it), from the space's origin
+  wherever the region is; the gradients are kept in 16 bits and read as
+  two bytes of a texture, (high + low / 256) / 255 × 2 − 1 (read as the
+  CPU code reads them, 90% of channels matched; so, 99.9%); the lattice
+  is read from bytes too, each a 255th, times 256, so its 255 is 256
+  and wraps to 0: one lattice line in 256 has another's gradients
+  (whole columns up to 99/255 off, 301px apart at a frequency of 0.85,
+  until that was found); at most 9 octaves; a negative frequency is
+  none, and no frequency or no octaves is every channel at a half
+  (fractalNoise) or nothing; the seed is truncated, and one of 0 or
+  less is 1 less it (−3.7 is 4, by C's `%`). Stitched, the frequency is
+  fitted to the tile, which is the region's size in whole pixels as
+  Blink's single precision has it (120% of 1920 is 2304; a hair under
+  in double, and every pixel differed). The type is `turbulence` unless
+  given, the work in linear light unless the filter says `sRGB`: the
+  result is encoded at the end (from a table: a power for each channel
+  of each pixel took as long as the noise). Chromium keeps each
+  primitive's result premultiplied in 8 bits, which shows where a
+  matrix makes alpha out of little (`0 0 0 1.6 -0.72`): a matrix's
+  input is rounded so (`noise::held`). What a place takes from its x is
+  worked out once a column; with that a grain of 1920×1080 with a new
+  seed each frame renders at 30 fps (19 before), and the last four
+  pictures are kept, so a still grain is made once.
 - **SVG text is one line of spans** (`svg.rs`, `Lower::text`): the
   `<text>`'s own text and its `<tspan>`s' (each with its font from the
   cascade, which `svg_styled` puts in `ngm:font`, and its fill and
@@ -1308,10 +1349,17 @@ Blink's tables; SVG filters work in linear light, which the layer's
 steps don't, so it needs the effects pass), then the rest below.
 
 - SVG filters: more than one shadow or glow under one picture (Figma's
-  stacked shadows), inner shadows (`arithmetic`), `feTurbulence` (grain),
+  stacked shadows), inner shadows (`arithmetic`), `feTurbulence`'s noise
+  blurred, moved or put together with the element's picture (a
+  displacement map, noise cut to the element's shape),
   `feMorphology`, `feComponentTransfer`, lighting, displacement, blends
   other than normal, subregions; an SVG filter on an element outside an
   `<svg>` (`filter: url(#…)`). All stop the render.
+- A box that fills its clip, between pixels (an `<svg>` moved by
+  `translate(0.5px)`, a rect or a filter's picture as big as it): its
+  edge pixels are covered twice, by the clip and by the fill (a quarter
+  where Chromium has a half). `render::needed` keeps a clip that its
+  content touches.
 
 - On a `<canvas>`: `strokeText`, text in a font sized or weighted from
   the canvas element's (`em`, `%`, `larger`, `bolder`) or with

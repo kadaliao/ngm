@@ -1,0 +1,445 @@
+//! What an SVG filter makes without the element's picture: feTurbulence's
+//! noise, and what feColorMatrix, feFlood and the merging primitives make
+//! of it, a pixel at a time. The display list names such a picture by what
+//! it is made of (`Picture::src`); the renderer makes its pixels where it
+//! is drawn (`render`), since Chromium works the noise out at each pixel
+//! of the page, wherever the element's transform puts it.
+//!
+//! The noise is the SVG specification's, as Skia makes it on the GPU,
+//! measured from Remotion's render (99.9% of channels the same, the rest
+//! a level off):
+//!
+//! - A point's noise is taken at its place in the element's space plus
+//!   half a unit, times the frequency: the pixel in the `<svg>`'s corner
+//!   at (1, 1) times it. The filter's region moves nothing.
+//! - The lattice's gradients are kept in 16 bits and read back as two
+//!   bytes of a texture, each a 255th: (high + low / 256) / 255 × 2 − 1,
+//!   a 255th of 256 longer than they were made. The lattice is read
+//!   that way too: its 255 is 256, so 0.
+//! - Stitched, a frequency is fitted to the tile (the region's size) and
+//!   the lattice wraps at the tile's count from the space's origin.
+//! - At most 9 octaves; a negative frequency is none; the seed is
+//!   truncated, and one of 0 or less is 1 less it.
+//!
+//! Chromium keeps a primitive's result premultiplied in 8 bits, which
+//! shows where an feColorMatrix makes much of little (`held`).
+
+use serde::{Deserialize, Serialize};
+use vello::kurbo::{Affine, Point};
+
+/// An feTurbulence: its noise's parameters.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Turbulence {
+    /// fractalNoise; else turbulence.
+    pub fractal: bool,
+    pub frequency: (f64, f64),
+    pub octaves: u32,
+    pub seed: f64,
+    /// stitchTiles: the size of the tile (the filter's region).
+    pub tile: Option<(f64, f64)>,
+}
+
+/// What a filter makes of nothing but its own primitives.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Made {
+    Noise(Turbulence),
+    /// A color everywhere (straight sRGB).
+    Flood([f32; 4]),
+    /// feColorMatrix: four rows of r, g, b, a and an offset.
+    Matrix([f64; 20], Box<Made>),
+    /// Each over the ones before it.
+    Over(Vec<Made>),
+    /// The first where the second is, or where it isn't.
+    In(Box<Made>, Box<Made>),
+    Out(Box<Made>, Box<Made>),
+}
+
+/// A picture a filter makes: what, and whether its primitives work in
+/// linear light.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Picture {
+    pub made: Made,
+    pub linear: bool,
+}
+
+const PREFIX: &str = "ngm-noise:";
+
+impl Picture {
+    /// The name a display list's picture has for it.
+    pub fn src(&self) -> String {
+        format!("{PREFIX}{}", serde_json::to_string(self).expect("numbers and lists"))
+    }
+
+    /// The picture `src` names, if it names one.
+    pub fn named(src: &str) -> Option<Result<Picture, String>> {
+        src.strip_prefix(PREFIX).map(|json| serde_json::from_str(json).map_err(|e| format!("a filter's picture: {e}")))
+    }
+
+    /// Its pixels (straight RGBA) for the `width` by `height` pixels from
+    /// (`x`, `y`), each taken where `to_local` puts its center in the
+    /// element's space.
+    pub fn render(&self, to_local: Affine, x: i32, y: i32, width: u32, height: u32) -> Vec<u8> {
+        let mut noises = Vec::new();
+        let program = compile(&self.made, self.linear, &mut noises);
+        let tables: Vec<Table> = noises.iter().map(Table::new).collect();
+        let mut out = vec![0u8; width as usize * height as usize * 4];
+        if width == 0 || height == 0 {
+            return out;
+        }
+        let row = width as usize * 4;
+        let bands = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(height as usize);
+        let rows = (height as usize).div_ceil(bands);
+        let c = to_local.as_coeffs();
+        // Not turned (nearly always), a column's part of each place is the
+        // same down the picture: worked out once.
+        let upright = c[1] == 0.0 && c[2] == 0.0;
+        let columns: Vec<Vec<Step>> = tables
+            .iter()
+            .map(|table| {
+                let octaves = table.octaves as usize;
+                let mut steps = vec![Step::default(); if upright { octaves * width as usize } else { 0 }];
+                for (i, column) in steps.chunks_mut(octaves.max(1)).enumerate() {
+                    table.steps((to_local * Point::new(x as f64 + i as f64 + 0.5, 0.0)).x, true, column);
+                }
+                steps
+            })
+            .collect();
+        let encode = self.linear.then(encoding);
+        std::thread::scope(|s| {
+            for (band, chunk) in out.chunks_mut(rows * row).enumerate() {
+                let (program, tables, columns, encode) = (&program, &tables, &columns, &encode);
+                s.spawn(move || {
+                    let mut samples = vec![[0f32; 4]; tables.len()];
+                    let mut down: Vec<Vec<Step>> = tables.iter().map(|t| vec![Step::default(); t.octaves as usize]).collect();
+                    let mut along: Vec<Vec<Step>> = down.clone();
+                    for (j, line) in chunk.chunks_mut(row).enumerate() {
+                        let start = to_local * Point::new(x as f64 + 0.5, (y + (band * rows + j) as i32) as f64 + 0.5);
+                        if upright {
+                            for (table, steps) in tables.iter().zip(&mut down) {
+                                table.steps(start.y, false, steps);
+                            }
+                        }
+                        for (i, px) in line.chunks_exact_mut(4).enumerate() {
+                            for (k, table) in tables.iter().enumerate() {
+                                let octaves = table.octaves as usize;
+                                samples[k] = if upright {
+                                    table.mix(&columns[k][i * octaves..(i + 1) * octaves], &down[k])
+                                } else {
+                                    table.steps(start.x + c[0] * i as f64, true, &mut along[k]);
+                                    table.steps(start.y + c[1] * i as f64, false, &mut down[k]);
+                                    table.mix(&along[k], &down[k])
+                                };
+                            }
+                            let color = program.eval(&samples);
+                            for (k, (byte, v)) in px.iter_mut().zip(color).enumerate() {
+                                let v = v.clamp(0.0, 1.0);
+                                *byte = match encode {
+                                    Some(table) if k < 3 => table[(v * (table.len() - 1) as f32 + 0.5) as usize],
+                                    _ => (v * 255.0 + 0.5) as u8,
+                                };
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        out
+    }
+}
+
+/// sRGB's encoding of a linear value.
+fn encoded(v: f32) -> f32 {
+    if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+}
+
+/// `encoded` in 8 bits for each of 16384 linear values (a fifth of a level
+/// apart where it is steepest): a power for each channel of each pixel
+/// took as long as the noise.
+fn encoding() -> &'static [u8] {
+    static TABLE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| (0..16384).map(|i| (encoded(i as f32 / 16383.0) * 255.0 + 0.5) as u8).collect())
+}
+
+/// A linear value from its sRGB encoding.
+fn linear(v: f32) -> f32 {
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+/// `Made` with each different noise named once, so a pixel works it out
+/// once however many primitives read it.
+enum Program {
+    Noise(usize),
+    Flood([f32; 4]),
+    Matrix([f32; 20], Box<Program>),
+    Over(Vec<Program>),
+    In(Box<Program>, Box<Program>),
+    Out(Box<Program>, Box<Program>),
+}
+
+fn compile(made: &Made, in_linear: bool, noises: &mut Vec<Turbulence>) -> Program {
+    let mut go = |m: &Made| compile(m, in_linear, noises);
+    match made {
+        Made::Noise(t) => Program::Noise(noises.iter().position(|n| n == t).unwrap_or_else(|| {
+            noises.push(t.clone());
+            noises.len() - 1
+        })),
+        // A flood's color is sRGB; the filter may work in linear light.
+        Made::Flood(c) => Program::Flood(if in_linear { [linear(c[0]), linear(c[1]), linear(c[2]), c[3]] } else { *c }),
+        Made::Matrix(m, x) => Program::Matrix(m.map(|v| v as f32), Box::new(go(x))),
+        Made::Over(items) => Program::Over(items.iter().map(go).collect()),
+        Made::In(a, b) => Program::In(Box::new(go(a)), Box::new(go(b))),
+        Made::Out(a, b) => Program::Out(Box::new(go(a)), Box::new(go(b))),
+    }
+}
+
+impl Program {
+    /// A pixel's straight color, from its noises.
+    fn eval(&self, samples: &[[f32; 4]]) -> [f32; 4] {
+        match self {
+            Program::Noise(i) => samples[*i],
+            Program::Flood(c) => *c,
+            Program::Matrix(m, x) => {
+                let c = held(x.eval(samples));
+                let row = |r: usize| (m[r * 5] * c[0] + m[r * 5 + 1] * c[1] + m[r * 5 + 2] * c[2] + m[r * 5 + 3] * c[3] + m[r * 5 + 4]).clamp(0.0, 1.0);
+                [row(0), row(1), row(2), row(3)]
+            }
+            Program::Over(items) => {
+                // Premultiplied while they are put on each other.
+                let mut acc = [0f32; 4];
+                for item in items {
+                    let c = item.eval(samples);
+                    let under = 1.0 - c[3];
+                    for k in 0..3 {
+                        acc[k] = c[k] * c[3] + acc[k] * under;
+                    }
+                    acc[3] = c[3] + acc[3] * under;
+                }
+                let alpha = acc[3];
+                if alpha > 0.0 {
+                    for v in &mut acc[..3] {
+                        *v /= alpha;
+                    }
+                }
+                acc
+            }
+            Program::In(a, b) => {
+                let (mut c, d) = (a.eval(samples), b.eval(samples));
+                c[3] *= d[3];
+                c
+            }
+            Program::Out(a, b) => {
+                let (mut c, d) = (a.eval(samples), b.eval(samples));
+                c[3] *= 1.0 - d[3];
+                c
+            }
+        }
+    }
+}
+
+/// A color as a primitive is handed it: Chromium keeps what the one
+/// before made premultiplied in 8 bits, so a color of little alpha is
+/// coarse, and one of none is no color.
+fn held(c: [f32; 4]) -> [f32; 4] {
+    let alpha = (c[3] * 255.0 + 0.5).floor();
+    if alpha <= 0.0 {
+        return [0.0; 4];
+    }
+    let color = |v: f32| ((v * c[3] * 255.0 + 0.5).floor() / alpha).min(1.0);
+    [color(c[0]), color(c[1]), color(c[2]), alpha / 255.0]
+}
+
+/// A turbulence's lattice: which gradient each point has, and the
+/// gradients of each channel.
+struct Table {
+    lattice: [u8; 256],
+    gradients: [[[f32; 2]; 256]; 4],
+    frequency: (f32, f32),
+    /// Where the lattice wraps, when stitched.
+    wrap: Option<(f32, f32)>,
+    octaves: u32,
+    fractal: bool,
+}
+
+impl Table {
+    fn new(t: &Turbulence) -> Table {
+        // The specification's generator (Park and Miller's), from the seed
+        // truncated and brought into its range.
+        const M: i64 = 2147483647;
+        let mut seed = t.seed.trunc().clamp(-(M as f64), M as f64) as i64;
+        if seed <= 0 {
+            seed = -(seed % (M - 1)) + 1;
+        }
+        seed = seed.min(M - 1);
+        let mut random = move || {
+            let mut r = 16807 * (seed % 127773) - 2836 * (seed / 127773);
+            if r <= 0 {
+                r += M;
+            }
+            seed = r;
+            r
+        };
+        let mut lattice = [0u8; 256];
+        let mut raw = [[[0f32; 2]; 256]; 4];
+        for channel in &mut raw {
+            for (i, pair) in channel.iter_mut().enumerate() {
+                lattice[i] = i as u8;
+                *pair = [(random() % 512) as f32, (random() % 512) as f32];
+            }
+        }
+        for i in (1..256).rev() {
+            lattice.swap(i, (random() % 256) as usize);
+        }
+        let mut gradients = [[[0f32; 2]; 256]; 4];
+        for (channel, made) in gradients.iter_mut().enumerate() {
+            for (i, pair) in made.iter_mut().enumerate() {
+                let [x, y] = raw[channel][lattice[i] as usize].map(|v| (v - 256.0) / 256.0);
+                let length = x.hypot(y);
+                let unit = if length > 0.0 { [x / length, y / length] } else { [0.0, 0.0] };
+                // Kept in 16 bits; read as the GPU reads them, two bytes
+                // each a 255th.
+                *pair = unit.map(|v| {
+                    let kept = ((v + 1.0) * 32767.5 + 0.5).floor() as u32;
+                    ((kept >> 8) as f32 / 255.0 + (kept & 255) as f32 / 255.0 / 256.0) * 2.0 - 1.0
+                });
+            }
+        }
+        // Stitched, each frequency becomes the nearer of the two that fit
+        // the tile a whole number of times.
+        let (mut fx, mut fy) = (t.frequency.0 as f32, t.frequency.1 as f32);
+        let mut wrap = None;
+        if let Some((w, h)) = t.tile {
+            let (w, h) = ((w as i32) as f32, (h as i32) as f32);
+            if w > 0.0 && h > 0.0 {
+                let fit = |f: f32, size: f32| {
+                    if f == 0.0 {
+                        return f;
+                    }
+                    let (low, high) = ((size * f).floor() / size, (size * f).ceil() / size);
+                    if f / low < high / f { low } else { high }
+                };
+                (fx, fy) = (fit(fx, w), fit(fy, h));
+                wrap = Some(((w * fx).round(), (h * fy).round()));
+            }
+        }
+        // The GPU reads the lattice from a texture of bytes, each a 255th,
+        // times 256: its 255 comes out 256, which is 0 around the table.
+        // One lattice line in 256 has another's gradients for it.
+        for v in &mut lattice {
+            if *v == 255 {
+                *v = 0;
+            }
+        }
+        Table { lattice, gradients, frequency: (fx, fy), wrap, octaves: t.octaves.min(9), fractal: t.fractal }
+    }
+
+    /// What a place's noise takes from one of its coordinates, an octave
+    /// each: which lattice lines it is between and how far along. `x`:
+    /// across the page (those lines are looked up in the lattice), else down.
+    fn steps(&self, at: f64, x: bool, out: &mut [Step]) {
+        let (frequency, mut wrap) = if x { (self.frequency.0, self.wrap.map(|w| w.0)) } else { (self.frequency.1, self.wrap.map(|w| w.1)) };
+        let mut n = (at as f32 + 0.5) * frequency;
+        for step in out.iter_mut() {
+            let mut low = n.floor();
+            let part = n - low;
+            let mut high = low + 1.0;
+            if let Some(w) = wrap {
+                if low >= w {
+                    low -= w;
+                }
+                if high >= w {
+                    high -= w;
+                }
+                wrap = Some(w * 2.0);
+            }
+            let (mut low, mut high) = (low as i64, high as i64);
+            if x {
+                (low, high) = (self.lattice[(low & 255) as usize] as i64, self.lattice[(high & 255) as usize] as i64);
+            }
+            *step = Step { low, high, part, smooth: part * part * (3.0 - 2.0 * part) };
+            n *= 2.0;
+        }
+    }
+
+    /// The noise where `xs` and `ys` meet: r, g, b, a, straight.
+    fn mix(&self, xs: &[Step], ys: &[Step]) -> [f32; 4] {
+        let mut ratio = 1.0f32;
+        let mut sum = [0f32; 4];
+        for (x, y) in xs.iter().zip(ys) {
+            let corners = [((x.low + y.low) & 255) as usize, ((x.high + y.low) & 255) as usize, ((x.low + y.high) & 255) as usize, ((x.high + y.high) & 255) as usize];
+            let (rx, ry) = (x.part, y.part);
+            for (channel, total) in sum.iter_mut().enumerate() {
+                let g = &self.gradients[channel];
+                let dot = |corner: usize, dx: f32, dy: f32| g[corner][0] * dx + g[corner][1] * dy;
+                let (u, v) = (dot(corners[0], rx, ry), dot(corners[1], rx - 1.0, ry));
+                let top = u + (v - u) * x.smooth;
+                let (u, v) = (dot(corners[2], rx, ry - 1.0), dot(corners[3], rx - 1.0, ry - 1.0));
+                let bottom = u + (v - u) * x.smooth;
+                let n = top + (bottom - top) * y.smooth;
+                *total += if self.fractal { n } else { n.abs() } * ratio;
+            }
+            ratio *= 0.5;
+        }
+        if self.fractal {
+            sum = sum.map(|v| v * 0.5 + 0.5);
+        }
+        sum.map(|v| v.clamp(0.0, 1.0))
+    }
+}
+
+/// One coordinate's part of a place in the lattice, at an octave.
+#[derive(Clone, Copy, Default)]
+struct Step {
+    low: i64,
+    high: i64,
+    part: f32,
+    smooth: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn noise(fractal: bool, frequency: (f64, f64), octaves: u32, seed: f64, tile: Option<(f64, f64)>) -> Picture {
+        Picture { made: Made::Noise(Turbulence { fractal, frequency, octaves, seed, tile }), linear: false }
+    }
+
+    #[test]
+    fn noise_as_chromium_makes_it() {
+        // Pixels read from Remotion's render of each (the filter alone on
+        // a transparent page): premultiplied there, so colors are within a
+        // level of these after the division.
+        let near = |picture: &Picture, at: (i32, i32), want: [u8; 4]| {
+            let got = picture.render(Affine::IDENTITY, at.0, at.1, 1, 1);
+            assert!(got.iter().zip(want).all(|(a, b)| (*a as i32 - b as i32).abs() <= 2), "{picture:?} at {at:?}: {got:?}, not {want:?}");
+        };
+        let plain = noise(true, (0.05, 0.05), 1, 0.0, None);
+        near(&plain, (0, 0), [136, 128, 123, 135]);
+        near(&plain, (1, 0), [136, 125, 123, 137]);
+        near(&plain, (0, 1), [140, 131, 118, 140]);
+        // A name and back.
+        assert_eq!(Picture::named(&plain.src()).unwrap().unwrap(), plain);
+        assert!(Picture::named("picture.png").is_none());
+        // No octaves, or no frequency: gray, half there.
+        near(&noise(true, (0.05, 0.05), 0, 0.0, None), (5, 5), [128, 128, 128, 128]);
+        near(&noise(true, (0.0, 0.0), 2, 0.0, None), (5, 5), [128, 128, 128, 128]);
+    }
+
+    #[test]
+    fn a_matrix_and_a_merge_over_noise() {
+        // Alpha from red, in white; and that over black where it isn't.
+        let t = Turbulence { fractal: true, frequency: (0.05, 0.05), octaves: 1, seed: 0.0, tile: None };
+        let mut light = [0.0; 20];
+        (light[4], light[9], light[14], light[15]) = (1.0, 1.0, 1.0, 1.0);
+        let picture = Picture { made: Made::Matrix(light, Box::new(Made::Noise(t.clone()))), linear: false };
+        // Red as the matrix is handed it: premultiplied in 8 bits.
+        let noise = Picture { made: Made::Noise(t.clone()), linear: false }.render(Affine::IDENTITY, 3, 4, 1, 1);
+        let red = ((noise[0] as f32 * noise[3] as f32 / 255.0).round() / noise[3] as f32 * 255.0).round() as u8;
+        assert!(red.abs_diff(noise[0]) <= 1);
+        assert_eq!(picture.render(Affine::IDENTITY, 3, 4, 1, 1), [255, 255, 255, red]);
+        let over = Picture { made: Made::Over(vec![Made::Flood([0.0, 0.0, 0.0, 1.0]), picture.made.clone()]), linear: false };
+        assert_eq!(over.render(Affine::IDENTITY, 3, 4, 1, 1), [red, red, red, 255]);
+        // In linear light the colors are encoded at the end.
+        let linear = Picture { made: Made::Noise(t), linear: true }.render(Affine::IDENTITY, 3, 4, 1, 1)[0];
+        assert!(linear.abs_diff((encoded(noise[0] as f32 / 255.0) * 255.0).round() as u8) <= 1);
+    }
+}

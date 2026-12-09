@@ -64,6 +64,8 @@ crates/ngm/src/
   media.rs           音视频解码：AVFoundation（objc2）、ffmpeg
   yuv.rs             把视频采样转成 RGB，和 Remotion 的进程转出来的一样
                      （swscale 的查找表）
+  noise.rs           feTurbulence 的噪声（和 Chromium 的 GPU 算出来的一样），
+                     以及颜色矩阵、合并在它上面得到的结果
   render/            Vello 绘制、特效层（compute）、输出（YUV）
   encode/            pipeline.rs（线程、分块、VT+x264 混合编码、
                      预览）、vt.rs、x264.rs、mp4.rs（封装）、audio.rs（混音）、
@@ -246,7 +248,7 @@ python3 bench/compare.py Showcase --project bench/tailwind --frames 60
 
 接下来按顺序大概是：画布阴影（`shadowBlur`、`shadowOffsetX/Y`；源码里 Blink 把它做成每次绘制上的一个图像滤镜，见 `CanvasRenderingContext2DState`，所以 `__draw` 可以像加 `filter` 那样加上它；模糊量还要实测），画布图案（`createPattern`），SVG 的 `feComponentTransfer`（`display::Transfer` 已有 Blink 的查找表；SVG 滤镜在线性光下计算，图层的步骤做不到，所以要走特效 pass），然后是下面其余各项。
 
-- SVG 滤镜：同一图片下多个阴影或发光（Figma 的叠加阴影）、内阴影（`arithmetic`）、`feTurbulence`（颗粒）、`feMorphology`、`feComponentTransfer`、光照、置换、normal 以外的混合、子区域；`<svg>` 之外的元素上的 SVG 滤镜（`filter: url(#…)`）。都会让渲染停下并报错。
+- SVG 滤镜：同一图片下多个阴影或发光（Figma 的叠加阴影）、内阴影（`arithmetic`）、`feTurbulence` 的噪声再做模糊、位移，或和元素自己的画面合在一起（置换贴图、按元素形状裁出的噪声）、`feMorphology`、`feComponentTransfer`、光照、置换、normal 以外的混合、子区域；`<svg>` 之外的元素上的 SVG 滤镜（`filter: url(#…)`）。都会让渲染停下并报错。
 - 画布上：`strokeText`；字号或字重相对画布元素而定的字体（`em`、`%`、`larger`、`bolder`），或带 small-caps、stretch、从右到左的文字；画在画布上的 SVG 图片或 ImageBitmap（`drawImage`）、图案、阴影、SVG 滤镜（`url()`）、`isPointInPath`，以及 `clip()` 内的 `source-in`、`source-out` 或 `destination-atop`：都会让渲染停下并报错。读回像素做不到。Chromium 的解码缓存会跨帧保留图片的上传结果（`canvas.js` `uploadFor`）；ngm 每帧都会忘掉，所以在 Chromium 里复用前面帧上传结果的那次绘制，在 ngm 里会按该帧第一次绘制它来画。
 - 计数器（`content` 里的 `counter()`，以及作用于 `list-item` 的 `counter-reset`、`-increment` 或 `-set`，它们会给列表项重新编号）、`content` 里的图片、`::first-line`、`::first-letter`、英语以外的 `lang` 的引号：都会让渲染停下并报错。图片列表标记（`list-style-image`）、其他计数器样式（armenian、cjk……）、从右到左、伪元素上的列表标记，以及找不到第一行的列表项外侧的标记（以 flex 盒子或图片开头，或者只有空块的项）也一样。
 - `subgrid` 和 `masonry`（Taffy 都没有）；会让渲染停下并报错。

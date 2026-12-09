@@ -8,6 +8,7 @@ pub mod fetch;
 pub mod fonts;
 pub mod google;
 pub mod media;
+pub mod noise;
 pub mod preview;
 pub mod gpu;
 pub mod render;

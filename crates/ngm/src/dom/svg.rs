@@ -13,6 +13,7 @@ use std::cell::{Cell, RefCell};
 use super::css::{self, Rgba};
 use super::{DomNode, Element};
 use crate::display::{Clip, Effect, Group, Node, Paint, Span, Style, TextNode, TextStroke};
+use crate::noise::{Made, Picture, Turbulence};
 use crate::text::Text;
 
 /// An SVG file, as its `<svg>` would be in the page: attributes as React
@@ -1001,6 +1002,9 @@ impl Lower<'_, '_> {
                 Filtered::Nothing => return Ok(()),
                 Filtered::Unchanged => {}
                 Filtered::Cut(r) => children = cut(children, Some(r)),
+                Filtered::Made(src, r) => {
+                    children = vec![Node::Image { src, x: r.x0, y: r.y0, width: r.width(), height: r.height(), opacity: 1.0, repeat: None, pixelated: false, area: None, smoothing: None, upload: None, snap: None }];
+                }
                 Filtered::By { effects, linear, region } => {
                     // The region cuts what goes in and what comes out.
                     let g = Group { effects, linear, ..plain(cut(children, region)) };
@@ -1445,8 +1449,42 @@ impl Lower<'_, '_> {
                     }
                 }
                 "feColorMatrix" => {
-                    let (m, a) = fe_color_matrix(c).map_err(|why| bad(&why))?;
-                    Fx::Matrix(m, a, Box::new(input("in")?))
+                    let full = fe_color_matrix(c).map_err(|why| bad(&why))?;
+                    let i = input("in")?;
+                    if i.noisy() {
+                        Fx::Full(full, Box::new(i))
+                    } else {
+                        let (m, a) = on_a_picture(&full).map_err(|why| bad(why))?;
+                        Fx::Matrix(m, a, Box::new(i))
+                    }
+                }
+                "feTurbulence" => {
+                    // As Blink reads them: a frequency for each way (one is
+                    // both; either negative, neither), whole octaves.
+                    let v = c.attr("baseFrequency").unwrap_or_default();
+                    let f: Vec<f64> = v.split(|ch: char| ch == ',' || ch.is_whitespace()).filter(|t| !t.is_empty()).map(|t| t.parse::<f64>()).collect::<Result<_, _>>().map_err(|_| bad(&format!("ngm can't read baseFrequency=\"{v}\"")))?;
+                    let frequency = match f.as_slice() {
+                        [] => (0.0, 0.0),
+                        [a] => (*a, *a),
+                        [a, b] => (*a, *b),
+                        _ => return Err(bad(&format!("ngm can't read baseFrequency=\"{v}\""))),
+                    };
+                    let frequency = if frequency.0 < 0.0 || frequency.1 < 0.0 { (0.0, 0.0) } else { frequency };
+                    let fractal = match c.attr("type").as_deref().map(str::trim) {
+                        None | Some("turbulence") => false,
+                        Some("fractalNoise") => true,
+                        Some(t) => return Err(bad(&format!("ngm can't read type=\"{t}\""))),
+                    };
+                    let octaves = num("numOctaves", 1.0)?;
+                    if octaves < 0.0 || octaves.fract() != 0.0 {
+                        return Err(bad(&format!("ngm can't read numOctaves=\"{octaves}\"")));
+                    }
+                    // The tile is the region's size cut to whole pixels,
+                    // in Blink's single precision: 120% of 1920 is 2304
+                    // there, a hair under it in double.
+                    let whole = |v: f64| if (v - v.round()).abs() < 1e-3 { v.round() } else { v.trunc() };
+                    let tile = c.attr("stitchTiles").is_some_and(|v| v.trim() == "stitch").then_some((whole(region.width()), whole(region.height())));
+                    Fx::Noise(Turbulence { fractal, frequency, octaves: octaves as u32, seed: num("seed", 0.0)?, tile })
                 }
                 "feDropShadow" => {
                     let i = input("in")?;
@@ -1468,6 +1506,14 @@ impl Lower<'_, '_> {
         };
         if fx == Fx::Merge(Vec::new()) || matches!(fx, Fx::Flood(c) if c[3] <= 0.0) {
             return Ok(Filtered::Nothing);
+        }
+        // Noise, and what is made of it alone, is a picture in the region
+        // whatever the element draws.
+        if fx.noisy() {
+            return match fx.made() {
+                Some(made) => Ok(Filtered::Made(Picture { made, linear }.src(), region)),
+                None => Err(bad(format!("ngm can't blur or move feTurbulence's noise, or put it together with the element's picture, yet ({})", tags.join(", ")))),
+            };
         }
         let opaque = opaque(drawn);
         let effects = effects_of(&fx, linear, opaque).map_err(|why| bad(format!("{why} ({})", tags.join(", "))))?;
@@ -1591,6 +1637,9 @@ enum Filtered {
     Cut(Rect),
     /// Effects, working in linear light or not, cut to a region.
     By { effects: Vec<Effect>, linear: bool, region: Option<Rect> },
+    /// A picture the filter makes itself (`noise::Picture::src`), in the
+    /// region, in place of the element.
+    Made(String, Rect),
 }
 
 /// What a filter's primitives make, as far as ngm draws it: the element's
@@ -1614,6 +1663,43 @@ enum Fx {
     /// feColorMatrix: rows for red, green and blue (r, g, b, offset) and
     /// alpha times a number.
     Matrix([f64; 12], f64, Box<Fx>),
+    /// feTurbulence: noise, whatever the element draws.
+    Noise(Turbulence),
+    /// feColorMatrix, whole (four rows of r, g, b, a and an offset), over
+    /// what holds noise: that is made a pixel at a time, so any matrix does.
+    Full([f64; 20], Box<Fx>),
+}
+
+impl Fx {
+    /// Whether noise is in it.
+    fn noisy(&self) -> bool {
+        match self {
+            Fx::Noise(_) => true,
+            Fx::Source | Fx::Alpha | Fx::Flood(_) => false,
+            Fx::Blur(_, x) | Fx::Offset(_, _, x) | Fx::Matrix(_, _, x) | Fx::Full(_, x) => x.noisy(),
+            Fx::In(a, b) | Fx::Out(a, b) => a.noisy() || b.noisy(),
+            Fx::Merge(items) => items.iter().any(Fx::noisy),
+        }
+    }
+
+    /// As a picture made without the element's (`noise::Made`), if it
+    /// takes nothing from the element and nothing is blurred or moved.
+    fn made(&self) -> Option<Made> {
+        Some(match self {
+            Fx::Noise(t) => Made::Noise(t.clone()),
+            Fx::Flood(c) => Made::Flood(*c),
+            Fx::Full(m, x) => Made::Matrix(*m, Box::new(x.made()?)),
+            Fx::Matrix(m, a, x) => {
+                let mut full = colors(*m);
+                full[18] = *a;
+                Made::Matrix(full, Box::new(x.made()?))
+            }
+            Fx::Merge(items) => Made::Over(items.iter().map(Fx::made).collect::<Option<_>>()?),
+            Fx::In(a, b) => Made::In(Box::new(a.made()?), Box::new(b.made()?)),
+            Fx::Out(a, b) => Made::Out(Box::new(a.made()?), Box::new(b.made()?)),
+            Fx::Source | Fx::Alpha | Fx::Blur(..) | Fx::Offset(..) => return None,
+        })
+    }
 }
 
 fn merge(items: Vec<Fx>) -> Fx {
@@ -1628,9 +1714,22 @@ fn merge(items: Vec<Fx>) -> Fx {
     if out.len() == 1 { out.pop().unwrap() } else { Fx::Merge(out) }
 }
 
-/// An feColorMatrix ngm can do: rows for red, green and blue that don't
-/// read alpha, and alpha scaled.
-fn fe_color_matrix(c: &Element) -> Result<([f64; 12], f64), String> {
+/// An feColorMatrix as the effects on an element's picture can do it:
+/// rows for red, green and blue that don't read alpha, and alpha scaled.
+fn on_a_picture(v: &[f64; 20]) -> Result<([f64; 12], f64), &'static str> {
+    if [3, 8, 13].iter().any(|&i| v[i] != 0.0) {
+        return Err("ngm can't do a color matrix whose colors read alpha yet");
+    }
+    if [15, 16, 17, 19].iter().any(|&i| v[i] != 0.0) || v[18] < 0.0 {
+        return Err("ngm can't do a color matrix whose alpha is more than a multiple of alpha yet");
+    }
+    let row = |r: usize| [v[r * 5], v[r * 5 + 1], v[r * 5 + 2], v[r * 5 + 4]];
+    let (r, g, b) = (row(0), row(1), row(2));
+    Ok(([r[0], r[1], r[2], r[3], g[0], g[1], g[2], g[3], b[0], b[1], b[2], b[3]], v[18]))
+}
+
+/// An feColorMatrix's matrix: four rows of r, g, b, a and an offset.
+fn fe_color_matrix(c: &Element) -> Result<[f64; 20], String> {
     let values = c.attr("values");
     let numbers = || -> Result<Vec<f64>, String> {
         let v = values.clone().unwrap_or_default();
@@ -1647,25 +1746,27 @@ fn fe_color_matrix(c: &Element) -> Result<([f64; 12], f64), String> {
         "matrix" => {
             let v = numbers()?;
             if values.is_none() {
-                return Ok(([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], 1.0));
+                return Ok(colors([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]));
             }
-            if v.len() != 20 {
-                return Err(format!("ngm can't read values=\"{}\" (20 numbers)", values.unwrap_or_default()));
-            }
-            if [3, 8, 13].iter().any(|&i| v[i] != 0.0) {
-                return Err("ngm can't do a color matrix whose colors read alpha yet".into());
-            }
-            if [15, 16, 17, 19].iter().any(|&i| v[i] != 0.0) || v[18] < 0.0 {
-                return Err("ngm can't do a color matrix whose alpha is more than a multiple of alpha yet".into());
-            }
-            let row = |r: usize| [v[r * 5], v[r * 5 + 1], v[r * 5 + 2], v[r * 5 + 4]];
-            let (r, g, b) = (row(0), row(1), row(2));
-            Ok(([r[0], r[1], r[2], r[3], g[0], g[1], g[2], g[3], b[0], b[1], b[2], b[3]], v[18]))
+            v.try_into().map_err(|_| format!("ngm can't read values=\"{}\" (20 numbers)", values.unwrap_or_default()))
         }
-        "saturate" => Ok((super::paint::color_matrix("saturate", one(1.0)?.max(0.0)).unwrap(), 1.0)),
-        "hueRotate" => Ok((super::paint::color_matrix("hue-rotate", one(0.0)?.to_radians()).unwrap(), 1.0)),
+        "saturate" => Ok(colors(super::paint::color_matrix("saturate", one(1.0)?.max(0.0)).unwrap())),
+        "hueRotate" => Ok(colors(super::paint::color_matrix("hue-rotate", one(0.0)?.to_radians()).unwrap())),
+        // Alpha from the color's luminance, the color black.
+        "luminanceToAlpha" => Ok([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.2125, 0.7154, 0.0721, 0.0, 0.0]),
         t => Err(format!("ngm can't do type=\"{t}\" yet")),
     }
+}
+
+/// A matrix of the colors alone (rows of r, g, b and an offset) as a whole one.
+fn colors(m: [f64; 12]) -> [f64; 20] {
+    let mut full = [0.0; 20];
+    for row in 0..3 {
+        full[row * 5..row * 5 + 3].copy_from_slice(&m[row * 4..row * 4 + 3]);
+        full[row * 5 + 4] = m[row * 4 + 3];
+    }
+    full[18] = 1.0;
+    full
 }
 
 /// Whether everything in `nodes` is opaque where it is drawn (edges aside):
@@ -2009,6 +2110,42 @@ mod tests {
     }
 
     #[test]
+    fn noise_is_a_picture_in_the_filters_region() {
+        // feTurbulence, and a matrix and a merge of it: a picture named by
+        // what it is made of, in the region, whatever the rect draws.
+        let filter = |primitives: &str, region: &str| format!(r##"{{"t":"svg","c":[{{"t":"filter","a":{{"id":"f"{region}}},"c":[{primitives}]}},{{"t":"rect","a":{{"x":10,"y":20,"width":50,"height":40,"filter":"url(#f)"}}}}]}}"##);
+        let picture = |primitives: &str, region: &str| -> (Picture, [f64; 4]) {
+            let nodes = draw(&filter(primitives, region)).unwrap();
+            fn find(n: &Node) -> Option<(String, [f64; 4])> {
+                match n {
+                    Node::Image { src, x, y, width, height, .. } => Some((src.clone(), [*x, *y, *width, *height])),
+                    Node::Group(g) => g.children.iter().find_map(find),
+                    _ => None,
+                }
+            }
+            let (src, place) = nodes.iter().find_map(find).unwrap();
+            (Picture::named(&src).unwrap().unwrap(), place)
+        };
+        let turbulence = r##"{"t":"feTurbulence","a":{"type":"fractalNoise","baseFrequency":"0.8 0.4","numOctaves":3,"seed":7,"stitchTiles":"stitch"}}"##;
+        let (made, place) = picture(turbulence, "");
+        // The default region: a tenth of the box more on each side (the
+        // tile, its size in whole pixels).
+        assert!(place.iter().zip([5.0, 16.0, 60.0, 48.0]).all(|(a, b)| (a - b).abs() < 1e-9), "{place:?}");
+        let noise = Turbulence { fractal: true, frequency: (0.8, 0.4), octaves: 3, seed: 7.0, tile: Some((60.0, 48.0)) };
+        assert_eq!(made, Picture { made: Made::Noise(noise.clone()), linear: true });
+        // Gray, in sRGB, in a region given: any matrix does over noise.
+        let gray = format!(r##"{turbulence},{{"t":"feColorMatrix","a":{{"type":"matrix","values":"0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  2 0 0 0 -1"}}}}"##);
+        let (made, place) = picture(&gray, r##","filterUnits":"userSpaceOnUse","x":0,"y":0,"width":100,"height":80,"colorInterpolationFilters":"sRGB""##);
+        assert_eq!(place, [0.0, 0.0, 100.0, 80.0]);
+        let Made::Matrix(m, inner) = &made.made else { panic!("{made:?}") };
+        assert_eq!((m[4], m[15], m[19], made.linear), (1.0, 2.0, -1.0, false));
+        assert_eq!(**inner, Made::Noise(Turbulence { tile: Some((100.0, 80.0)), ..noise }));
+        // The defaults: turbulence, one octave, no frequency, not stitched.
+        let (made, _) = picture(r##"{"t":"feTurbulence"}"##, "");
+        assert_eq!(made.made, Made::Noise(Turbulence { fractal: false, frequency: (0.0, 0.0), octaves: 1, seed: 0.0, tile: None }));
+    }
+
+    #[test]
     fn styles_beat_attributes() {
         // A style sheet's fill (in `s`, as cascaded) over the attribute;
         // an em length in the element's style; `inherit` is the parent's.
@@ -2028,7 +2165,8 @@ mod tests {
             (r##"{"t":"svg","c":[{"t":"foreignObject"}]}"##, "<foreignObject>"),
             (r##"{"t":"svg","c":[{"t":"text","a":{"x":"1 2 3"},"s":{"ngm:font":{"family":"Arial","size":10,"weight":400}},"c":["Hi"]}]}"##, "each character"),
             (r##"{"t":"svg","c":[{"t":"rect","a":{"width":5,"height":5,"clipPath":"circle(50%)"}}]}"##, "clip-path"),
-            (r##"{"t":"svg","c":[{"t":"filter","a":{"id":"f"},"c":[{"t":"feTurbulence"}]},{"t":"rect","a":{"width":5,"height":5,"filter":"url(#f)"}}]}"##, "filter #f: <feTurbulence>"),
+            (r##"{"t":"svg","c":[{"t":"filter","a":{"id":"f"},"c":[{"t":"feMorphology"}]},{"t":"rect","a":{"width":5,"height":5,"filter":"url(#f)"}}]}"##, "filter #f: <feMorphology>"),
+            (r##"{"t":"svg","c":[{"t":"filter","a":{"id":"f"},"c":[{"t":"feTurbulence"},{"t":"feGaussianBlur","a":{"stdDeviation":"2"}}]},{"t":"rect","a":{"width":5,"height":5,"filter":"url(#f)"}}]}"##, "blur or move feTurbulence's noise"),
             (r##"{"t":"svg","c":[{"t":"pattern","a":{"id":"p"}},{"t":"rect","a":{"width":5,"height":5,"fill":"url(#p)"}}]}"##, "<pattern>"),
             (r##"{"t":"svg","c":[{"t":"rect","a":{"width":5,"height":5},"c":[{"t":"animate"}]}]}"##, "clock"),
         ] {

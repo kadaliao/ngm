@@ -151,7 +151,9 @@ pixel. The current difference for each is in
 - Text with `<tspan>`s, `text-anchor` and `dominant-baseline`, with its
   font's features (`tabular-nums`…) and variation settings.
 - Filters: blurs, glows and shadows (`feDropShadow`, the same made of
-  primitives, Figma's), color matrices, CSS's filter functions.
+  primitives, Figma's), color matrices, CSS's filter functions;
+  `feTurbulence`'s noise for film grain and paper, as it is or through
+  color matrices, floods and merges.
 - Style sheet rules and Tailwind classes on the elements in it; CSS
   transforms about `transform-origin`.
 
@@ -211,9 +213,10 @@ planned; none is drawn wrong instead.
 
 - `<textPath>`, a `<tspan>` placed on its own, `<foreignObject>`, markers,
   patterns, SVG's own animations (`<animate>`).
-- Filter primitives ngm doesn't draw (`feTurbulence`, `feMorphology`,
+- Filter primitives ngm doesn't draw (`feMorphology`,
   `feComponentTransfer`, lighting, displacement) or combines differently
-  (more than one shadow under one picture, inner shadows).
+  (more than one shadow under one picture, inner shadows, `feTurbulence`'s
+  noise blurred or put together with the element's own picture).
 
 **Canvas**
 

@@ -255,6 +255,9 @@ pub struct Painter {
     scenes: Vec<Scene>,
     /// Pictures by file and how many times halved (`image_level`).
     images: HashMap<(String, u32), ImageBrush>,
+    /// Pictures made for filters (`noise::Picture`), the last few: by
+    /// what they are of, where, and through which transform.
+    made: Vec<(String, ImageBrush)>,
     /// Videos being drawn, by file: readers (one for each place the file
     /// plays at once), each with its last frame as a brush.
     videos: HashMap<String, Vec<(crate::media::VideoReader, Option<(usize, ImageBrush)>)>>,
@@ -453,6 +456,7 @@ impl Painter {
             tiers: TIERS.iter().map(|_| None).collect(),
             scenes: Vec::new(),
             images: HashMap::new(),
+            made: Vec::new(),
             videos: HashMap::new(),
             held: Vec::new(),
             exact: meta.exact,
@@ -682,6 +686,45 @@ impl Painter {
         Ok(brush)
     }
 
+    /// A picture a filter makes itself (noise), in `region`: made for the
+    /// pixels the region covers here, each worked out where it is in the
+    /// element's space, as Chromium does, so it is as fine as the frame
+    /// whatever the scale. The last few are kept: a still grain is made
+    /// once, one with a new seed each frame doesn't pile up.
+    fn made(&mut self, scene: &mut Scene, picture: &crate::noise::Picture, src: &str, region: Rect, opacity: f64, transform: Affine) {
+        if transform.determinant().abs() < 1e-12 || region.width() <= 0.0 || region.height() <= 0.0 {
+            return;
+        }
+        // No further than a GPU's largest texture: the rest isn't in any frame.
+        let r = transform.transform_rect_bbox(region).intersect(Rect::new(0.0, 0.0, 16384.0, 16384.0));
+        let (x0, y0, x1, y1) = (r.x0.floor(), r.y0.floor(), r.x1.ceil(), r.y1.ceil());
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let key = format!("{src}|{:?}|{x0},{y0},{x1},{y1}", transform.as_coeffs());
+        let brush = match self.made.iter().position(|(k, _)| *k == key) {
+            Some(i) => {
+                let entry = self.made.remove(i);
+                self.made.push(entry);
+                self.made.last().unwrap().1.clone()
+            }
+            None => {
+                let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+                let pixels = picture.render(transform.inverse(), x0 as i32, y0 as i32, w, h);
+                let data = ImageData { data: Blob::new(Arc::new(pixels)), format: ImageFormat::Rgba8, alpha_type: ImageAlphaType::Alpha, width: w, height: h };
+                let brush = ImageBrush::new(data).with_quality(ImageQuality::Low);
+                if self.made.len() >= 4 {
+                    self.made.remove(0);
+                }
+                self.made.push((key, brush.clone()));
+                brush
+            }
+        };
+        let brush = if opacity < 1.0 { brush.multiply_alpha(opacity.max(0.0) as f32) } else { brush };
+        // A pixel of it to a pixel of the frame.
+        scene.fill(Fill::NonZero, transform, &brush, Some(transform.inverse() * Affine::translate((x0, y0))), &region);
+    }
+
     fn shape(&mut self, scene: &mut Scene, node: &Node, transform: Affine) -> Result<(), String> {
         let draw = |scene: &mut Scene, shape: &dyn Fn(&mut Scene, Option<&Brush>, Option<(&Brush, &Stroke)>), style: &Style| -> Result<(), String> {
             let fill = style.fill.as_ref().map(|p| brush(p, style.opacity)).transpose()?;
@@ -741,6 +784,11 @@ impl Painter {
             Node::Text(t) => {
                 let color = display::color(t.color.as_deref().unwrap_or("white"))?;
                 self.text.draw(scene, t, transform, color, t.opacity.clamp(0.0, 1.0) as f32)
+            }
+            Node::Image { src, x, y, width, height, opacity, .. } if src.starts_with("ngm-noise:") => {
+                let picture = crate::noise::Picture::named(src).expect("its prefix")?;
+                self.made(scene, &picture, src, Rect::new(*x, *y, x + width, y + height), *opacity, transform);
+                Ok(())
             }
             Node::Image { src, x, y, width, height, opacity, repeat, pixelated, area, smoothing, upload, snap } => {
                 let mut brush = self.image(src)?;
