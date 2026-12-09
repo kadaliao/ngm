@@ -152,6 +152,11 @@ python3 bench/compare.py Showcase --project bench/tailwind --frames 60
 Pass the composition and `--project` as separate arguments (quoting them
 together makes a folder named after the whole string).
 
+`python3 bench/all.py` runs every row of the table below and marks the
+numbers that moved (`bench/all.py Canvas` only those starting so); the
+table is its list, so a new bench composition gets a row here. Run it
+after changing anything that draws: about ten minutes.
+
 Current numbers (December 2026); a change that raises one is a regression
 until explained:
 
@@ -193,7 +198,36 @@ until explained:
 | CanvasFilters | bench/remotion | 0 | 0.14 |
 
 The largest left are Fallback (Chalkduster's chalk texture made bold,
-emoji), Decorations and Perspective. `bench/media` needs its files
+emoji), Decorations and Perspective.
+
+### Measuring something new
+
+How the rules under "Things learned the hard way" were found, and how to
+find the next one:
+
+1. A probe: a composition in a scratch Remotion project (a copy of
+   `bench/remotion` outside the repo, `npm install` in it) that draws
+   each case in its own place, a few hundred pixels apart. Render it
+   with both: `npx remotion still src/index.ts Probe p.png --frame=0
+   --gl=angle` and `target/release/ngm still src/index.ts Probe n.png
+   --frame 0`. `python3 bench/regions.py p.png n.png a=x0,y0,x1,y1 ...`
+   gives each case's difference, and where its ink is.
+2. Isolate. To learn what an effect does, draw the same thing without it
+   too (a second composition) and fit a model of the effect from one to
+   the other in Python, counting exact matches per channel. Draw at 1:1
+   on whole pixels so nothing is resampled; a picture of every byte value
+   (256×256, a channel each way) gives an operation's whole table at
+   once. Expect exact matches: a model at 80% is wrong somewhere (single
+   against double precision, truncating against rounding, clamping
+   between steps), not noisy.
+3. Read Chromium's source to know what to model (it is BSD; read it,
+   don't copy it): files come as base64 from
+   `https://chromium.googlesource.com/chromium/src/+/refs/heads/main/<path>?format=TEXT`.
+   Blink is `third_party/blink/renderer/`, the compositor `cc/`, Skia
+   `third_party/skia/`. What Remotion's Chromium does is what counts;
+   where the source and the measurement disagree, the measurement wins.
+4. Then a bench composition from the probe (`bench/remotion/src/`, a row
+   in the table) and the rule written up below. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
 (Remotion tuned: `--concurrency=8 --gl=angle`). Timings on a busy machine
 are noise: look at `uptime` first.
@@ -1010,6 +1044,14 @@ are noise: look at `uptime` first.
   centers) makes a 5px disc a little fuller than Vello's.
 
 ## Not done yet
+
+Likely next, in that order: canvas shadows (`shadowBlur`,
+`shadowOffsetX/Y`; in the source Blink makes them an image filter on
+each draw, `CanvasRenderingContext2DState`, so `__draw` can put them on
+as it puts on `filter`; the blur is to be measured), canvas patterns
+(`createPattern`), SVG `feComponentTransfer` (`display::Transfer` has
+Blink's tables; SVG filters work in linear light, which the layer's
+steps don't, so it needs the effects pass), then the rest below.
 
 - SVG filters: more than one shadow or glow under one picture (Figma's
   stacked shadows), inner shadows (`arithmetic`), `feTurbulence` (grain),
