@@ -4,7 +4,7 @@
 
 这里详细列出 ngm 能画什么，以及哪些情况会让渲染停下。怎么使用 ngm 见[指南](guide.zh-CN.md)。
 
-每一类都有对应的测试：[`bench/`](../bench) 里的一个合成，把各种情况都画一遍，分别用 ngm 和 Remotion 渲染，再逐像素比较（`python3 bench/compare.py <Composition>`）。每个测试当前的差异见 [DEVELOPING.md 里的表](DEVELOPING.md#checking-against-remotion)（这张数字表只在英文版里维护）。34 个测试的平均差都在 1/255 以内，用 `--exact` 时在 0.8 以内。
+每一类都有对应的测试：[`bench/`](../bench) 里的一个合成，把各种情况都画一遍，分别用 ngm 和 Remotion 渲染，再逐像素比较（`python3 bench/compare.py <Composition>`），用来查错位、缺东西、颜色不对；ngm 不追求和 Chromium 逐像素一致。每个测试当前的差异见 [DEVELOPING.md 里的表](DEVELOPING.md#checking-against-remotion)（这张数字表只在英文版里维护）。
 
 - [样式和层叠](#样式和层叠)
 - [布局](#布局)

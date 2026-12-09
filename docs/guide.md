@@ -84,7 +84,7 @@ Options take `--name value` or `--name=value`.
 | `--props JSON\|FILE` | all | input props, over the composition's `defaultProps` |
 | `-o PATH` | render, still | where the video or picture goes |
 | `--frame N`, `--time SECONDS` | still | which frame (default 0) |
-| `--exact` | all | draw as Chromium does wherever ngm knows how, at a cost in speed (below) |
+| `--exact` | all | draw color filters and gradients as Chromium does, slower (below) |
 | `--encoder hybrid\|hardware\|x264` | render | who encodes: both at once (default), VideoToolbox, or x264 |
 | `--crf N` | render | x264 quality (default 18; lower is better) |
 | `--preset NAME` | render | x264 speed (default `veryfast`) |
@@ -112,8 +112,9 @@ like) is drawn into an 8-bit layer of its own and filtered there, and
 gradients are dithered. By default ngm multiplies a color filter into the
 colors the element draws, and leaves gradients smooth: a level or so of 255
 off where those are, nothing moved or missing, and much faster where a
-filter covers the whole frame ([Benchmark](benchmark.md#speed)). Use it
-when a frame must match Remotion's to the last level.
+filter covers the whole frame ([Benchmark](benchmark.md#speed)). ngm
+doesn't aim to match Remotion pixel for pixel, with or without it; it is
+there for the rare frame where that level matters.
 
 ### Preview
 

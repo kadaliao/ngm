@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>Render your Remotion project on the GPU. No browser.</b><br>
-  The same React code and the same picture, about twice as fast as Remotion at its fastest, from one 25 MB file.
+  Your project as it is, looking as it does in Remotion, about twice as fast as Remotion at its fastest, from one 25 MB file.
 </p>
 
 <p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
@@ -11,7 +11,7 @@
   <img src="docs/images/hero.png" alt="The same frame rendered by Remotion in headless Chromium (left) and by ngm (right): a dark title slide with three feature cards" width="100%">
 </p>
 <p align="center"><sub>One frame of a Tailwind 4 project set up from Remotion's template (<a href="bench/tailwind">bench/tailwind</a>).
-Left: Remotion, in headless Chromium. Right: ngm. On average the pixels differ by 0.4 of 255.</sub></p>
+Left: Remotion, in headless Chromium. Right: ngm.</sub></p>
 
 ```sh
 cd my-remotion-project
@@ -24,11 +24,11 @@ ngm render MyComp            # instead of: npx remotion render MyComp
   fastest settings, and 3 to 6× as fast as its defaults; scenes written with
   ngm's own drawing API, 2.6 to 2.8×. A frame to PNG takes 0.2 s, where
   Remotion needs 2.2 s to start its browser.
-- **The same picture.** Checked against Remotion's own Chromium on 34 test
-  compositions: every one within 1/255 on average, most within 0.3. Text,
-  fonts, gradients, filters and video colors are measured from Chromium and
-  matched; `--exact` matches color filters and gradients to the last level
-  too, at some cost in speed.
+- **Looks as it does in Remotion.** Layout, text, fonts, colors, video and
+  motion come out as the project's authors meant, checked against
+  Remotion's own render on 34 test compositions for anything out of place,
+  missing or the wrong color. Not pixel for pixel: where a level of 255
+  costs speed, ngm takes the speed.
 - **Your project as it is.** React 19, Tailwind 3 and 4, CSS files and
   modules, npm packages, web fonts and Google Fonts, video and audio, SVG,
   `<canvas>`. `import { … } from "remotion"` keeps working.
@@ -132,7 +132,7 @@ shows errors with the lines of code they came from.
 | `--workers N` | drawing threads (default 2) |
 | `--chunk N` | frames per chunk, each starting on a keyframe (default 60) |
 | `--props JSON\|FILE` | input props, over the composition's `defaultProps` |
-| `--exact` | draw color filters and gradients exactly as Chromium does, at a cost in speed (see below) |
+| `--exact` | draw color filters and gradients as Chromium does, a little closer to Remotion's picture and slower ([guide](docs/guide.md#commands)) |
 | `-o PATH` | where the video or picture goes |
 
 </details>

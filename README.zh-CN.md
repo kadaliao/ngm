@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>用 GPU 渲染你的 Remotion 项目，不开浏览器。</b><br>
-  React 代码不用改，画面和 Remotion 一样，速度约是调到最快的 Remotion 的两倍，只需一个 25 MB 的可执行文件。
+  项目不用改，看起来和在 Remotion 里一样，速度约是调到最快的 Remotion 的两倍，只需一个 25 MB 的可执行文件。
 </p>
 
 <p align="center"><a href="README.md">English</a> · <b>简体中文</b></p>
@@ -10,7 +10,7 @@
 <p align="center">
   <img src="docs/images/hero.png" alt="同一帧画面，左边由 Remotion 在 headless Chromium 中渲染，右边由 ngm 渲染：深色标题页和三张功能卡片" width="100%">
 </p>
-<p align="center"><sub>一个照 Remotion 模板搭的 Tailwind 4 项目（<a href="bench/tailwind">bench/tailwind</a>）中的一帧。左半边是 Remotion 在 headless Chromium 里渲染的，右半边是 ngm 渲染的。两边像素平均相差 0.4/255。</sub></p>
+<p align="center"><sub>一个照 Remotion 模板搭的 Tailwind 4 项目（<a href="bench/tailwind">bench/tailwind</a>）中的一帧。左半边是 Remotion 在 headless Chromium 里渲染的，右半边是 ngm 渲染的。</sub></p>
 
 ```sh
 cd my-remotion-project
@@ -20,7 +20,7 @@ ngm render MyComp            # 原来是：npx remotion render MyComp
 ## 为什么用 ngm
 
 - **快。** 整段视频的渲染速度约是调到最快的 Remotion 的两倍，是 Remotion 默认设置的 3 到 6 倍；用 ngm 自己的绘图 API 写的场景是 2.6 到 2.8 倍。一帧存成 PNG 只要 0.2 秒，而 Remotion 光启动浏览器就要 2.2 秒。
-- **画面一样。** 用 34 个测试合成和 Remotion 自带的 Chromium 逐像素对比：每个的平均差都在 1/255 以内，多数在 0.3 以内。文字、字体、渐变、滤镜、视频颜色都照着 Chromium 实测过、对齐过；加上 `--exact`，颜色滤镜和渐变也能对齐到最后一个色阶，只是会慢一些。
+- **看起来和在 Remotion 里一样。** 排版、文字、字体、颜色、视频、动画都是项目作者想要的样子；用 34 个测试合成和 Remotion 自己的渲染对照，专门查错位、缺东西、颜色不对。但不追求逐像素一致：差一个色阶（满分 255）就能快不少的地方，ngm 选快。
 - **项目原样能用。** React 19，Tailwind 3 和 4，CSS 文件和 CSS Modules，npm 包，Web 字体和 Google Fonts，视频和音频，SVG，`<canvas>`。`import { … } from "remotion"` 照常写。
 - **省机器。** 绘制、特效和颜色转换都在 GPU 上做，帧不经拷贝直接交给硬件编码器。用硬件编码器渲染 20 秒 1080p 只花 3 到 10 秒 CPU 时间，同样设置下调优后的 Remotion 要 23 到 30 秒；内存只要它的三分之一到五分之一。渲染时可以照常干活，也可以同时渲染好几个视频。
 - **一个文件。** 一个 25 MB 的可执行文件，Remotion 则要 700 多 MB 的 `node_modules`，里面带着一个浏览器。
@@ -107,7 +107,7 @@ ngm 找入口文件的方式和 Remotion 一样（`package.json` 的 scripts、`
 | `--workers N` | 画帧线程数（默认 2） |
 | `--chunk N` | 每段多少帧，每段从关键帧开始（默认 60） |
 | `--props JSON\|FILE` | 输入的 props，覆盖合成的 `defaultProps` |
-| `--exact` | 颜色滤镜和渐变完全照 Chromium 的画法画，速度会慢一些（见下文） |
+| `--exact` | 颜色滤镜和渐变照 Chromium 的画法画，和 Remotion 的画面更接近一点，但更慢（见[使用指南](docs/guide.zh-CN.md#命令)） |
 | `-o PATH` | 视频或图片输出到哪里 |
 
 </details>

@@ -139,8 +139,10 @@ an error at anything else.
 
 ngm is checked against Remotion's own Chromium frame by frame: 34 test
 compositions, each drawing one area (text, borders, blend modes, 3D, canvas,
-video…) case by case, rendered by both and compared pixel by pixel.
-All 34 are within 1/255 on average (0.8 with `--exact`), most within 0.3. The current number for each is in
+video…) case by case, rendered by both and compared pixel by pixel, to
+catch anything out of place, missing or the wrong color. Matching Chromium
+pixel for pixel isn't the aim: where a level of 255 costs speed, ngm takes
+the speed. All 34 are within 1/255 on average (0.8 with `--exact`), most within 0.3. The current number for each is in
 [the table in DEVELOPING.md](DEVELOPING.md#checking-against-remotion), which
 is updated with every change that moves one; [What's supported](support.md#tests)
 says which test covers what.

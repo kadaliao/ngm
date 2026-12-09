@@ -78,7 +78,7 @@ ngm preview                                  # 在浏览器里打开预览页
 | `--props JSON\|FILE` | 全部 | 输入的 props，覆盖合成的 `defaultProps` |
 | `-o PATH` | render、still | 视频或图片的输出位置 |
 | `--frame N`、`--time SECONDS` | still | 取哪一帧（默认 0） |
-| `--exact` | 全部 | 凡是 ngm 知道 Chromium 怎么画的，都照着画，速度会慢一些（见下文） |
+| `--exact` | 全部 | 颜色滤镜和渐变照 Chromium 的画法画，更慢（见下文） |
 | `--encoder hybrid\|hardware\|x264` | render | 由谁编码：两者同时（默认）、VideoToolbox，或 x264 |
 | `--crf N` | render | x264 的画质（默认 18，越小越好） |
 | `--preset NAME` | render | x264 的速度档（默认 `veryfast`） |
@@ -95,7 +95,7 @@ MP4 封装的 H.264，标记为 BT.709；合成里有声音时再带一条 AAC �
 `--encoder hybrid` 把视频切成若干段，每段从关键帧开始；硬件编码器和 x264 谁空下来谁就接下一整段，最后由
 MP4 写入器按顺序拼回去。通常这样最快。`hardware` 几乎不占 CPU；`x264` 在同等画质下文件最小。
 
-`--exact` 会把两样东西照 Chromium 较慢的办法画：带颜色滤镜（`filter: contrast(1.1)`、`saturate()`、`brightness()` 之类）的元素先单独画进一个 8 位图层，再在图层上做滤镜；渐变加上抖动。默认情况下，ngm 把颜色滤镜直接乘进元素画出的颜色里，渐变不加抖动：这些地方会差一个色阶左右（满分 255），不会有东西错位或缺失；滤镜盖住整帧时要快得多（见[性能对比](benchmark.zh-CN.md#速度)）。需要和 Remotion 的画面一个色阶都不差时再用它。
+`--exact` 会把两样东西照 Chromium 较慢的办法画：带颜色滤镜（`filter: contrast(1.1)`、`saturate()`、`brightness()` 之类）的元素先单独画进一个 8 位图层，再在图层上做滤镜；渐变加上抖动。默认情况下，ngm 把颜色滤镜直接乘进元素画出的颜色里，渐变不加抖动：这些地方会差一个色阶左右（满分 255），不会有东西错位或缺失；滤镜盖住整帧时要快得多（见[性能对比](benchmark.zh-CN.md#速度)）。ngm 不追求和 Remotion 逐像素一致，开不开它都一样；它只留给少数在意这一个色阶的场合。
 
 ### 预览
 
