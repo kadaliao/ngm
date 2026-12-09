@@ -14,6 +14,13 @@ is for people changing it.
   against it (`bench/compare.py`), not guessed.
 - **Being good to use comes first.** Matching every `@remotion/*` package
   is not a goal; clear errors, a fast preview and fast renders are.
+- **Fast by default, exact on request.** Where matching Chromium to the
+  last level costs real time and the difference is a level or so of 255
+  (nothing moved, nothing missing), the default is the fast way and
+  `--exact` (`Meta::exact`) the measured one: today color filters (folded
+  into the colors drawn, not an 8-bit layer; `render/fold.rs`) and
+  gradients (not dithered). Both columns of the table below are kept;
+  a change to either way is measured with `bench/all.py`.
 - **No Remotion-licensed code runs.** `remotion`, `remotion/*` and
   `@remotion/*` resolve only to ngm's own implementations, written from
   Remotion's public documentation. One that isn't written is an error, even
@@ -162,48 +169,50 @@ numbers that moved (`bench/all.py Canvas` only those starting so); the
 table is its list, so a new bench composition gets a row here. Run it
 after changing anything that draws: about ten minutes.
 
-Current numbers (December 2026); a change that raises one is a regression
-until explained:
+Current numbers (December 2026), ngm as it renders by default and with
+`--exact`; a change that raises one is a regression until explained:
 
-| Composition | Project | Frame | Mean diff |
-|---|---|---|---|
-| Features | bench/remotion | 60 | 0.17 |
-| Cards | bench/remotion | 30 | 0.38 |
-| Dense | bench/remotion | 30 | 0.58 |
-| Showcase | bench/tailwind (v4) | 60 | 0.41 |
-| Showcase | bench/tailwind3 | 60 | 0.40 |
-| Type | bench/fonts | 60 | 0.27 |
-| Media | bench/media | 60 | 0.49 |
-| Chart | bench/data | 80 | 0.05 |
-| Families | bench/data | 0 | 0.23 |
-| Compositing | bench/remotion | 30 | 0.18 |
-| Positioning | bench/remotion | 30 | 0.04 |
-| Clipping | bench/remotion | 30 | 0.06 |
-| Typography | bench/remotion | 60 | 0.43 |
-| Transforms | bench/remotion | 60 | 0.10 |
-| Borders | bench/remotion | 0 | 0.49 |
-| Decorations | bench/remotion | 0 | 0.71 |
-| Breaks | bench/remotion | 0 | 0.51 |
-| Grids | bench/remotion | 0 | 0.07 |
-| Perspective | bench/remotion | 0 | 0.60 |
-| Generated | bench/remotion | 0 | 0.09 |
-| Leading | bench/remotion | 0 | 0.49 |
-| Stage | bench/remotion | 0 | 0.10 |
-| Canvas | bench/remotion | 0 | 0.23 |
-| CanvasText | bench/remotion | 0 | 0.12 |
-| Pictures | bench/remotion | 0 | 0.14 |
-| Vectors | bench/remotion | 30 | 0.16 |
-| Lists | bench/remotion | 0 | 0.15 |
-| Patterns | bench/remotion | 0 | 0.16 |
-| Vertical | bench/remotion | 0 | 0.20 |
-| Punctuation | bench/remotion | 0 | 0.43 |
-| Fallback | bench/remotion | 0 | 0.79 |
-| CanvasImages | bench/remotion | 0 | 0.09 |
-| Frames | bench/media | 30 | 0.00 |
-| CanvasFilters | bench/remotion | 0 | 0.14 |
+| Composition | Project | Frame | Mean diff | `--exact` |
+|---|---|---|---|---|
+| Features | bench/remotion | 60 | 0.26 | 0.17 |
+| Cards | bench/remotion | 30 | 0.79 | 0.38 |
+| Dense | bench/remotion | 30 | 1.00 | 0.58 |
+| Showcase | bench/tailwind (v4) | 60 | 0.41 | 0.41 |
+| Showcase | bench/tailwind3 | 60 | 0.41 | 0.40 |
+| Type | bench/fonts | 60 | 0.27 | 0.27 |
+| Media | bench/media | 60 | 0.49 | 0.49 |
+| Chart | bench/data | 80 | 0.05 | 0.05 |
+| Families | bench/data | 0 | 0.23 | 0.23 |
+| Compositing | bench/remotion | 30 | 0.32 | 0.18 |
+| Positioning | bench/remotion | 30 | 0.15 | 0.04 |
+| Clipping | bench/remotion | 30 | 0.19 | 0.06 |
+| Typography | bench/remotion | 60 | 0.54 | 0.43 |
+| Transforms | bench/remotion | 60 | 0.21 | 0.10 |
+| Borders | bench/remotion | 0 | 0.49 | 0.49 |
+| Decorations | bench/remotion | 0 | 0.71 | 0.71 |
+| Breaks | bench/remotion | 0 | 0.51 | 0.51 |
+| Grids | bench/remotion | 0 | 0.07 | 0.07 |
+| Perspective | bench/remotion | 0 | 0.59 | 0.60 |
+| Generated | bench/remotion | 0 | 0.09 | 0.09 |
+| Leading | bench/remotion | 0 | 0.49 | 0.49 |
+| Stage | bench/remotion | 0 | 0.10 | 0.10 |
+| Canvas | bench/remotion | 0 | 0.24 | 0.23 |
+| CanvasText | bench/remotion | 0 | 0.12 | 0.12 |
+| Pictures | bench/remotion | 0 | 0.16 | 0.14 |
+| Vectors | bench/remotion | 30 | 0.17 | 0.16 |
+| Lists | bench/remotion | 0 | 0.15 | 0.15 |
+| Patterns | bench/remotion | 0 | 0.19 | 0.16 |
+| Vertical | bench/remotion | 0 | 0.20 | 0.20 |
+| Punctuation | bench/remotion | 0 | 0.43 | 0.43 |
+| Fallback | bench/remotion | 0 | 0.79 | 0.79 |
+| CanvasImages | bench/remotion | 0 | 0.09 | 0.09 |
+| Frames | bench/media | 30 | 0.00 | 0.00 |
+| CanvasFilters | bench/remotion | 0 | 0.32 | 0.14 |
 
-The largest left are Fallback (Chalkduster's chalk texture made bold,
-emoji), Decorations and Perspective.
+By default the largest are Dense and Cards: a filter over the whole
+frame folded into the colors, and gradients undithered, each about a
+level off. With `--exact`, Fallback (Chalkduster's chalk texture made
+bold, emoji), Decorations and Perspective.
 
 ### Measuring something new
 
@@ -796,8 +805,8 @@ are noise: look at `uptime` first.
 - **Gradients, measured from Chromium** (`vendor/vello_shaders`,
   `render::raster_rows`). A pixel's color is mixed from the two stops
   around it at its center, unrounded, the stops held in 8 bits first
-  (`rgba(255,255,255,0.39)` has alpha 99/255); then it is dithered as
-  Skia dithers: an 8×8 ordered matrix, (2m − 63) / 128 of a level on
+  (`rgba(255,255,255,0.39)` has alpha 99/255); then, with `--exact`
+  (it costs 7 to 9% of a render's time), it is dithered as Skia dithers: an 8×8 ordered matrix, (2m − 63) / 128 of a level on
   each channel, kept within the alpha. The matrix starts where what it
   is drawn into starts. On the page that is Chromium's raster tile: a
   band as wide as the page, max(256, ⌈H/4⌉ + 2 up to a multiple of 32)
@@ -807,8 +816,11 @@ are noise: look at `uptime` first.
   of the tile, whichever is further in; a pixel further out for a filter's
   layer. Chromium's layers are 8-bit: an element with color filters is
   drawn into one, which is held in 8 bits, filtered, and held again
-  (`fold.rs` puts the filters in `Group::colors`, drawn by Vello's raster
-  layers, vendor/README.md). The filters are applied one after another,
+  (with `--exact`, `fold.rs` puts the filters in `Group::colors`, drawn by
+  Vello's raster layers, vendor/README.md; by default, where nothing in
+  the element is a picture or blends, it multiplies them into the colors
+  drawn, as a filter over the whole frame took more GPU time than
+  everything under it). The filters are applied one after another,
   in floating point, clamped after each, as Skia composes them; `fold.rs`
   multiplies a matrix into the one before only where that one keeps every
   color in range. Multiplied out, `saturate(3) hue-rotate(45deg)` was

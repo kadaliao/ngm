@@ -3,6 +3,9 @@
 
     python3 bench/run.py [--scene cards|dense] [--runs 5] [--only ngm|project|remotion]
 
+With --only, the other configurations' rows of the last results.json are
+kept (the chart reads all of them).
+
 Scenes: `cards` is light: three shadowed cards and a glowing title.
 `dense` is heavy on effects: a strong full-frame blur, 24 shadowed cards,
 150 particles. Each is written twice: with ngm's drawing API
@@ -61,6 +64,7 @@ CONFIGS = {
         ("ngm, the Remotion project, x264 veryfast CRF 18", ["--encoder", "x264"]),
         (f"ngm, the Remotion project, hybrid (x264 + VideoToolbox {HW_MBPS} Mbit/s)", ["--encoder", "hybrid", "--bitrate", str(HW_MBPS)]),
         (f"ngm, the Remotion project, VideoToolbox {HW_MBPS} Mbit/s", ["--encoder", "hardware", "--bitrate", str(HW_MBPS)]),
+        (f"ngm, the Remotion project, --exact, VideoToolbox {HW_MBPS} Mbit/s", ["--encoder", "hardware", "--bitrate", str(HW_MBPS), "--exact"]),
     ],
     "remotion": [
         ("Remotion, defaults (x264 medium CRF 18, 4 tabs, JPEG frames)", []),
@@ -150,7 +154,16 @@ def main():
         size = os.path.getsize(out) / 1e6
         results.append({"label": label, "seconds": t, "runs": times[(kind, i)], "mb": size, "psnr": q})
         print(f"| {label} | {t:.1f} s | {600 / t:.0f} | {size:.1f} MB | {q:.1f} dB |")
-    with open(os.path.join(OUT, "results.json"), "w") as f:
+    path = os.path.join(OUT, "results.json")
+    if a.only and os.path.exists(path):
+        with open(path) as f:
+            last = json.load(f)
+        mine = {r["label"]: r for r in results}
+        kept = {r["label"]: r for r in last["results"]}
+        order = [label for kind in CONFIGS for label, _ in CONFIGS[kind]]
+        results = [mine.get(label) or kept[label] for label in order if label in mine or label in kept]
+        startup = startup if startup is not None else last.get("remotion_startup")
+    with open(path, "w") as f:
         json.dump({"scene": SCENE, "chip": chip, "load": load, "remotion_startup": startup, "results": results}, f, indent=2)
 
 

@@ -260,6 +260,8 @@ pub struct Painter {
     /// from it (Vello's layers all draw on their own). Each is a shape,
     /// its fill rule and where it is.
     held: Vec<(BezPath, Fill, Affine)>,
+    /// `Meta::exact`.
+    exact: bool,
 }
 
 fn texture(gpu: &Gpu, label: &str, w: u32, h: u32, usage: wgpu::TextureUsages) -> wgpu::Texture {
@@ -450,6 +452,7 @@ impl Painter {
             images: HashMap::new(),
             videos: HashMap::new(),
             held: Vec::new(),
+            exact: meta.exact,
         })
     }
 
@@ -1085,7 +1088,7 @@ impl Painter {
     /// level: the innermost layers are drawn and worked on first, and
     /// their results are drawn into the layers around them.
     pub fn draw_unchecked(&mut self, nodes: &[Node]) -> Result<(), String> {
-        let folded = fold::fold(nodes);
+        let folded = fold::fold(nodes, self.exact);
         let nodes = folded.as_deref().unwrap_or(nodes);
         let mut layers = Vec::new();
         let frame = Rect::new(0.0, 0.0, self.width as f64, self.height as f64);
@@ -1138,7 +1141,7 @@ impl Painter {
             // Gradients dithered from the atlas's corner: a canvas's cell
             // starts on a multiple of 8, so its dither is from the corner
             // of its bitmap, as Chromium's.
-            let params = RenderParams { base_color: Color::TRANSPARENT, width: extent.0, height: extent.1, antialiasing_method: AaConfig::Area, dither: Some(0) };
+            let params = RenderParams { base_color: Color::TRANSPARENT, width: extent.0, height: extent.1, antialiasing_method: AaConfig::Area, dither: self.exact.then_some(0) };
             let t = self.tiers[tier].as_ref().expect("allocated in draw");
             self.vello.render_to_texture(&gpu.device, &gpu.queue, &scenes[depth + 1], &t.source_view, &params).map_err(|e| format!("Vello: {e}"))?;
             for (_, l) in groups.iter().zip(layers).filter(|(_, l)| l.depth == depth) {
@@ -1153,7 +1156,7 @@ impl Painter {
             gpu.queue.submit([encoder.finish()]);
             self.vello.mark_override_image_dirty(&self.tiers[tier].as_ref().expect("allocated in draw").image);
         }
-        let params = RenderParams { base_color: self.background, width: self.width, height: self.height, antialiasing_method: AaConfig::Area, dither: Some(raster_rows(self.height)) };
+        let params = RenderParams { base_color: self.background, width: self.width, height: self.height, antialiasing_method: AaConfig::Area, dither: self.exact.then(|| raster_rows(self.height)) };
         self.vello.render_to_texture(&gpu.device, &gpu.queue, &scenes[0], &self.frame_view, &params).map_err(|e| format!("Vello: {e}"))
     }
 }

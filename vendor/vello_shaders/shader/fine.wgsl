@@ -902,28 +902,77 @@ fn premul(c: vec4<f32>) -> vec4<f32> {
 // colors premultiplied, or (a canvas's) premultiplied after mixing. At a
 // stop's offset, the color after it.
 fn ramp(row: u32, t: f32) -> vec4<f32> {
+    if row != seg_row || !(t >= seg_o0 && t < seg_o1) {
+        find_segment(row, t);
+    }
+    if seg_kind == 2u {
+        return premul(seg_c0);
+    }
+    let f = (t - seg_o0) / (seg_o1 - seg_o0);
+    if seg_kind == 1u {
+        return premul(mix(seg_c0, seg_c1, f));
+    }
+    return mix(premul(seg_c0), premul(seg_c1), f);
+}
+
+// ngm: the stops around the last `t` a thread read, and the row: the
+// pixels a thread draws are side by side, mostly between the same two
+// stops, so they are found once. Read again for each pixel (a chain of
+// texture reads: the head, the offsets, the colors), a gradient over the
+// whole frame cost more GPU time than all else in it. `seg_kind`: 0 mixed
+// premultiplied, 1 mixed straight (a canvas's), 2 one color (`seg_c0`),
+// before the first stop or from the last.
+var<private> seg_row: u32 = 0xffffffffu;
+var<private> seg_o0: f32;
+var<private> seg_o1: f32;
+var<private> seg_c0: vec4<f32>;
+var<private> seg_c1: vec4<f32>;
+var<private> seg_kind: u32;
+
+const FAR = 3.0e38;
+
+fn find_segment(row: u32, t: f32) {
     let head = ramp_word(row, 0u);
     let n = head & 0xffffu;
-    let straight = (head & 0x10000u) != 0u;
-    var o0 = bitcast<f32>(ramp_word(row, 1u));
-    var c0 = ramp_color(row, 0u);
-    if t < o0 {
-        return premul(c0);
+    seg_row = row;
+    let first = ramp_offset(row, 0u);
+    if t < first {
+        seg_kind = 2u;
+        seg_c0 = ramp_color(row, 0u);
+        seg_o0 = -FAR;
+        seg_o1 = first;
+        return;
     }
-    for (var j = 1u; j < n; j += 1u) {
-        let o1 = bitcast<f32>(ramp_word(row, 1u + 3u * j));
-        let c1 = ramp_color(row, j);
-        if t < o1 {
-            let f = (t - o0) / (o1 - o0);
-            if straight {
-                return premul(mix(c0, c1, f));
-            }
-            return mix(premul(c0), premul(c1), f);
+    let last = ramp_offset(row, n - 1u);
+    // (A NaN is past the last stop too, as it was read stop by stop.)
+    if !(t < last) {
+        seg_kind = 2u;
+        seg_c0 = ramp_color(row, n - 1u);
+        seg_o0 = last;
+        seg_o1 = FAR;
+        return;
+    }
+    // The first stop past t (offsets never fall).
+    var lo = 1u;
+    var hi = n - 1u;
+    while lo < hi {
+        let mid = (lo + hi) / 2u;
+        if t < ramp_offset(row, mid) {
+            hi = mid;
+        } else {
+            lo = mid + 1u;
         }
-        o0 = o1;
-        c0 = c1;
     }
-    return premul(c0);
+    seg_kind = select(0u, 1u, (head & 0x10000u) != 0u);
+    seg_o0 = ramp_offset(row, lo - 1u);
+    seg_o1 = ramp_offset(row, lo);
+    seg_c0 = ramp_color(row, lo - 1u);
+    seg_c1 = ramp_color(row, lo);
+}
+
+// ngm: stop `j`'s offset.
+fn ramp_offset(row: u32, j: u32) -> f32 {
+    return bitcast<f32>(ramp_word(row, 1u + 3u * j));
 }
 
 // ngm: stop `j`'s color, not premultiplied: 8-bit RGB, an f32 alpha.

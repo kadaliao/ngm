@@ -65,7 +65,12 @@ under the Unlicense), as published on crates.io, with these changes:
   `dither_rows`: Chromium's tiles are bands as wide as the page, of a
   height that grows with it, overlapping a pixel), or at a layer's (below).
   With the samples, Steep's colors were up to 4 levels off; undithered,
-  every gradient was a level off on half its pixels.
+  every gradient was a level off on half its pixels. A thread finds the
+  two stops around its first pixel's `t` once and keeps them (`seg_*`)
+  for the pixels after it that fall between the same two, which is
+  nearly all: read again for each pixel, a gradient over the whole frame
+  took more GPU time than everything else in it. The stops are found by
+  a binary search.
 - A layer can be one of Chromium's (`CMD_BEGIN_CLIP` carries its blend
   word; `coarse` writes it). Its parameters are in a row of the ramp
   texture, named in the blend word's top bits: where its dither starts

@@ -14,8 +14,20 @@
 //! work in linear light (an SVG filter's) isn't folded: the effects pass
 //! does those. Nor is a canvas or a group in perspective, drawn flat into
 //! a cell: those can't have effects of their own yet.
+//!
+//! Unless the render is exact (`--exact`), color matrices go further:
+//! into the colors drawn (`recolor`), with no layer. A matrix is affine,
+//! and drawing one thing over another mixes their colors with weights
+//! that add up to one, so a matrix on the finished group is the matrix on
+//! every color drawn in it: fills, strokes, gradient stops, text, shadow
+//! tints. Not pictures, whose pixels aren't in the list, nor what blends
+//! (a multiply of two filtered colors isn't the filtered multiply). The
+//! differences: values are clamped per color, not once at the end, and a
+//! filtered gradient's dither is rounded once where Chromium rounds twice;
+//! a level or so, on what the filter pushes past white or black. A layer
+//! over the whole frame cost more GPU time than everything else in it.
 
-use crate::display::{self, ColorStep, Effect, Node};
+use crate::display::{self, ColorStep, Effect, Node, Paint, Style};
 
 /// `b` after `a`, as 3x4 matrices (rows r, g, b of [r, g, b, offset]).
 pub fn compose(a: [f64; 12], b: [f64; 12]) -> [f64; 12] {
@@ -54,15 +66,15 @@ fn any_foldable(nodes: &[Node]) -> bool {
 }
 
 /// The frame with its groups' color filters folded, or None if it has
-/// none.
-pub fn fold(nodes: &[Node]) -> Option<Vec<Node>> {
-    any_foldable(nodes).then(|| nodes.iter().map(fold_node).collect())
+/// none. Unless `exact`, into the colors drawn where they can be.
+pub fn fold(nodes: &[Node], exact: bool) -> Option<Vec<Node>> {
+    any_foldable(nodes).then(|| nodes.iter().map(|n| fold_node(n, exact)).collect())
 }
 
-fn fold_node(n: &Node) -> Node {
+fn fold_node(n: &Node, exact: bool) -> Node {
     let Node::Group(g) = n else { return n.clone() };
     let mut g = g.clone();
-    g.children = g.children.iter().map(fold_node).collect();
+    g.children = g.children.iter().map(|n| fold_node(n, exact)).collect();
     if foldable(&g) {
         // Chromium (Skia) clamps after each color filter: a step each,
         // but for matrices after one that keeps colors in range, and
@@ -102,9 +114,104 @@ fn fold_node(n: &Node) -> Node {
                 _ => unreachable!("foldable"),
             }
         }
-        g.colors = steps;
+        let matrices: Option<Vec<[f64; 13]>> = steps.iter().map(|s| if let ColorStep::Matrix(m) = s { Some(*m) } else { None }).collect();
+        match matrices {
+            Some(ms) if !exact && recolorable(&g.children) => {
+                for m in &ms {
+                    g.opacity *= m[12].clamp(0.0, 1.0);
+                }
+                recolor(&mut g.children, &ms);
+            }
+            _ => g.colors = steps,
+        }
     }
     Node::Group(g)
+}
+
+/// Whether a matrix on these nodes, drawn, is the matrix on their colors:
+/// no pictures (a canvas is read as one), nothing that blends, nothing
+/// in linear light, no color steps of their own left.
+fn recolorable(nodes: &[Node]) -> bool {
+    nodes.iter().all(|n| match n {
+        Node::Image { .. } => false,
+        Node::Group(g) => {
+            g.bitmap.is_none()
+                && !g.linear
+                && g.blend.is_none()
+                && g.colors.is_empty()
+                && !g.effects.iter().any(|e| matches!(e, Effect::Color { .. } | Effect::Table { .. }))
+                && recolorable(&g.children)
+        }
+        _ => true,
+    })
+}
+
+/// Color `c` through the matrices in turn, each clamped, in 8 bits.
+fn map(c: &str, ms: &[[f64; 13]]) -> String {
+    let Ok(color) = display::color(c) else { return c.to_string() };
+    let [r, g, b, a] = color.to_rgba8().to_u8_array().map(|v| v as f64 / 255.0);
+    let mut v = [r, g, b];
+    for m in ms {
+        let row = |i: usize| (m[i * 4] * v[0] + m[i * 4 + 1] * v[1] + m[i * 4 + 2] * v[2] + m[i * 4 + 3]).clamp(0.0, 1.0);
+        v = [row(0), row(1), row(2)];
+    }
+    let byte = |v: f64| (v * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}{:02x}", byte(v[0]), byte(v[1]), byte(v[2]), byte(a))
+}
+
+fn paint(p: &mut Paint, ms: &[[f64; 13]]) {
+    match p {
+        Paint::Color(c) => *c = map(c, ms),
+        Paint::Linear { stops, .. } | Paint::Radial { stops, .. } | Paint::Sweep { stops, .. } | Paint::Conical { stops, .. } => {
+            for (_, c) in stops {
+                *c = map(c, ms);
+            }
+        }
+    }
+}
+
+fn style(s: &mut Style, ms: &[[f64; 13]]) {
+    if let Some(p) = &mut s.fill {
+        paint(p, ms);
+    }
+    if let Some(p) = &mut s.stroke {
+        paint(p, ms);
+    }
+}
+
+fn recolor(nodes: &mut [Node], ms: &[[f64; 13]]) {
+    for n in nodes {
+        match n {
+            Node::Rect { style: s, .. } | Node::Circle { style: s, .. } | Node::Path { style: s, .. } => style(s, ms),
+            Node::Text(t) => {
+                // What the painter would draw it in, changed.
+                let base = t.color.clone().unwrap_or_else(|| "white".into());
+                t.color = Some(map(&base, ms));
+                for span in &mut t.spans {
+                    if let Some(c) = &mut span.color {
+                        *c = map(c, ms);
+                    }
+                    if let Some(st) = &mut span.stroke {
+                        st.color = map(&st.color, ms);
+                    }
+                    for d in &mut span.decorations {
+                        d.color = map(&d.color, ms);
+                    }
+                }
+            }
+            Node::Image { .. } => unreachable!("recolorable"),
+            Node::Group(g) => {
+                for e in &mut g.effects {
+                    match e {
+                        Effect::Shadow { color, .. } => *color = map(color, ms),
+                        Effect::Glow { color: Some(c), .. } => *c = map(c, ms),
+                        _ => {}
+                    }
+                }
+                recolor(&mut g.children, ms);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -117,7 +224,7 @@ mod tests {
                                               {"k":"color","matrix":[1,0,0,0.25, 0,1,0,0, 0,0,1,0]}],
             "children":[{"k":"image","src":"a.png","x":0,"y":0,"width":1,"height":1}]}]"##;
         let nodes: Vec<Node> = serde_json::from_str(json).unwrap();
-        let folded = fold(&nodes).unwrap();
+        let folded = fold(&nodes, true).unwrap();
         let Node::Group(g) = &folded[0] else { panic!() };
         assert!(g.effects.is_empty());
         assert_eq!(g.opacity, 1.0);
@@ -134,7 +241,7 @@ mod tests {
                                               {"k":"color","matrix":[1,0,0,0.25, 0,1,0,0, 0,0,1,0]}],
             "children":[]}]"##;
         let nodes: Vec<Node> = serde_json::from_str(json).unwrap();
-        let Node::Group(g) = &fold(&nodes).unwrap()[0] else { panic!() };
+        let Node::Group(g) = &fold(&nodes, true).unwrap()[0] else { panic!() };
         assert_eq!(g.colors.len(), 2);
         assert_eq!(g.colors[1], ColorStep::Matrix([0.5, 0.0, 0.0, 0.25, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 1.0]));
     }
@@ -146,7 +253,7 @@ mod tests {
                                               {"k":"table","rgb":{"type":"linear","slope":0.7,"intercept":0}}],
             "children":[]}]"##;
         let nodes: Vec<Node> = serde_json::from_str(json).unwrap();
-        let Node::Group(g) = &fold(&nodes).unwrap()[0] else { panic!() };
+        let Node::Group(g) = &fold(&nodes, true).unwrap()[0] else { panic!() };
         let [ColorStep::Table { rgb: Some(t), alpha: None }] = &g.colors[..] else { panic!("{:?}", g.colors) };
         // 0 → 76 (255 × 0.3, truncated) → 53 (0.7 × 76 = 53.2).
         assert_eq!((t[0], t[255]), (53, 124));
@@ -160,6 +267,33 @@ mod tests {
         let json = r##"[{"k":"group","linear":true,"effects":[{"k":"color","matrix":[0.5,0,0,0, 0,0.5,0,0, 0,0,0.5,0]}],
             "children":[]}]"##;
         let nodes: Vec<Node> = serde_json::from_str(json).unwrap();
-        assert!(fold(&nodes).is_none());
+        assert!(fold(&nodes, true).is_none());
+    }
+
+    #[test]
+    fn folds_into_colors_unless_exact() {
+        let json = r##"[{"k":"group","effects":[{"k":"color","matrix":[0.5,0,0,0, 0,0.5,0,0, 0,0,0.5,0],"opacity":0.5}],
+            "children":[{"k":"rect","x":0,"y":0,"width":1,"height":1,"fill":"#ffffff"},
+                        {"k":"group","effects":[{"k":"shadow","blur":4,"color":"#ff0000"}],"children":[]}]}]"##;
+        let nodes: Vec<Node> = serde_json::from_str(json).unwrap();
+        let Node::Group(g) = &fold(&nodes, false).unwrap()[0] else { panic!() };
+        assert!(g.effects.is_empty() && g.colors.is_empty());
+        assert_eq!(g.opacity, 0.5);
+        let Node::Rect { style, .. } = &g.children[0] else { panic!() };
+        assert!(matches!(&style.fill, Some(Paint::Color(c)) if c == "#808080ff"));
+        let Node::Group(inner) = &g.children[1] else { panic!() };
+        assert!(matches!(&inner.effects[0], Effect::Shadow { color, .. } if color == "#800000ff"));
+        let Node::Group(g) = &fold(&nodes, true).unwrap()[0] else { panic!() };
+        assert_eq!(g.colors.len(), 1);
+    }
+
+    #[test]
+    fn pictures_and_blends_keep_their_layer() {
+        for child in [r##"{"k":"image","src":"a.png","x":0,"y":0,"width":1,"height":1}"##, r##"{"k":"group","blend":"multiply","children":[]}"##] {
+            let json = format!(r##"[{{"k":"group","effects":[{{"k":"color","matrix":[0.5,0,0,0, 0,0.5,0,0, 0,0,0.5,0]}}],"children":[{child}]}}]"##);
+            let nodes: Vec<Node> = serde_json::from_str(&json).unwrap();
+            let Node::Group(g) = &fold(&nodes, false).unwrap()[0] else { panic!() };
+            assert_eq!(g.colors.len(), 1, "{child}");
+        }
     }
 }

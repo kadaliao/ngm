@@ -6,6 +6,7 @@ far apart they are.
     python3 bench/compare.py Features --frames 0 60
     python3 bench/compare.py Cards --frames 120
     python3 bench/compare.py Showcase --project bench/tailwind --frames 30 90
+    python3 bench/compare.py Cards --exact     # ngm's --exact too
 
 For each frame: the mean of the largest channel difference per pixel (out
 of 255) and the share of pixels more than 16 apart. Text is anti-aliased
@@ -64,6 +65,7 @@ def main() -> None:
     p.add_argument("composition")
     p.add_argument("--frames", type=int, nargs="+", default=[0])
     p.add_argument("--project", type=Path, default=ROOT / "bench" / "remotion")
+    p.add_argument("--exact", action="store_true", help="also render with ngm's --exact, and report both")
     args = p.parse_args()
     project = args.project.resolve()
     out = ROOT / "out" / "compare" / args.composition
@@ -71,15 +73,19 @@ def main() -> None:
     entry = project / "src" / "index.ts"
     env = dict(os.environ)
     for frame in args.frames:
-        ours = out / f"ngm-{frame}.png"
         theirs = out / f"remotion-{frame}.png"
-        subprocess.run([str(NGM), "still", str(entry), args.composition, "--frame", str(frame), "-o", str(ours)], check=True, capture_output=True)
         subprocess.run(
             ["npx", "remotion", "still", "src/index.ts", args.composition, str(theirs), f"--frame={frame}", "--gl=angle"],
             check=True, capture_output=True, cwd=project, env=env,
         )
-        mean, over = compare(ours, theirs, out / f"pair-{frame}.png")
-        print(f"{args.composition} frame {frame}: mean difference {mean:.2f}/255, {over:.2f}% of pixels over 16")
+        for mode in ["", "exact"] if args.exact else [""]:
+            tag = f"-{mode}" if mode else ""
+            ours = out / f"ngm{tag}-{frame}.png"
+            flags = [f"--{mode}"] if mode else []
+            subprocess.run([str(NGM), "still", str(entry), args.composition, "--frame", str(frame), "-o", str(ours), *flags], check=True, capture_output=True)
+            mean, over = compare(ours, theirs, out / f"pair{tag}-{frame}.png")
+            said = " --exact" if mode else ""
+            print(f"{args.composition} frame {frame}{said}: mean difference {mean:.2f}/255, {over:.2f}% of pixels over 16")
 
 
 if __name__ == "__main__":

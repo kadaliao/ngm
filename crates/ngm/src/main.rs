@@ -20,6 +20,9 @@ unless given (or -o PATH).
 
 options (--name value or --name=value):
   --props JSON|FILE  input props, over the composition's defaultProps
+  --exact            draw as Chromium does wherever ngm knows how, at a cost
+                     in speed: color filters as layers, gradients dithered
+                     (otherwise a level or so off there; render, still, preview)
 
 render options:
   --encoder hybrid|hardware|x264   who encodes (default hybrid: both at once)
@@ -45,6 +48,9 @@ struct Options {
     flags: Vec<(String, String)>,
 }
 
+/// Options that take no value (`--exact`; `--exact=no` turns one off).
+const SWITCHES: &[&str] = &["exact"];
+
 /// Where a Remotion project's entry usually is, first found first.
 const ENTRIES: &[&str] = &["src/index", "src/remotion/index", "remotion/index", "app/remotion/index"];
 const SCRIPT_EXTENSIONS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "mts"];
@@ -62,6 +68,7 @@ fn parse(args: &[String], outputs: usize) -> Result<Options, String> {
         } else if let Some(name) = a.strip_prefix("--") {
             let (name, value) = match name.split_once('=') {
                 Some((n, v)) => (n.to_string(), v.to_string()),
+                None if SWITCHES.contains(&name) => (name.to_string(), "yes".to_string()),
                 None => (name.to_string(), it.next().ok_or(format!("--{name} needs a value"))?.clone()),
             };
             if matches!(name.as_str(), "out" | "output") {
@@ -147,6 +154,15 @@ impl Options {
         }
     }
 
+    /// A switch (`SWITCHES`): given, or `=yes`, `=no`.
+    fn switch(&self, name: &str) -> Result<bool, String> {
+        match self.get(name) {
+            None | Some("no" | "false" | "0") => Ok(false),
+            Some("yes" | "true" | "1") => Ok(true),
+            Some(v) => Err(format!("--{name}={v}: give yes or no")),
+        }
+    }
+
     /// The composition the options pick, with its props.
     fn meta(&self, script: &Script) -> Result<ngm::display::Meta, String> {
         let props = match self.get("props") {
@@ -155,7 +171,8 @@ impl Options {
             Some(path) => Some(std::fs::read_to_string(path).map_err(|e| format!("--props {path}: {e}"))?),
         };
         let id = self.composition.as_deref().or(self.get("composition"));
-        Instance::new(script)?.meta(id, props.as_deref())
+        let meta = Instance::new(script)?.meta(id, props.as_deref())?;
+        Ok(ngm::display::Meta { exact: self.switch("exact")?, ..meta })
     }
 
     fn check(&self, known: &[&str]) -> Result<(), String> {
@@ -243,7 +260,7 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 fn render(o: &Options) -> Result<(), String> {
-    o.check(&["encoder", "workers", "preset", "crf", "bitrate", "chunk", "props", "composition", "codec"])?;
+    o.check(&["encoder", "workers", "preset", "crf", "bitrate", "chunk", "props", "composition", "codec", "exact"])?;
     if let Some(c) = o.get("codec").filter(|c| *c != "h264") {
         return Err(format!("--codec {c}: ngm makes H.264 videos only (--codec h264)"));
     }
@@ -298,7 +315,7 @@ fn render(o: &Options) -> Result<(), String> {
 /// A page in the browser that draws the frames asked for, and follows the
 /// code as it changes.
 fn preview(o: &Options) -> Result<(), String> {
-    o.check(&["port", "open", "props", "composition"])?;
+    o.check(&["port", "open", "props", "composition", "exact"])?;
     let props = match o.get("props") {
         None => None,
         Some(v) if v.trim_start().starts_with('{') => Some(v.to_string()),
@@ -310,11 +327,12 @@ fn preview(o: &Options) -> Result<(), String> {
         props,
         port: o.number("port", 3100)?,
         open: !matches!(o.get("open"), Some("no" | "false" | "0")),
+        exact: o.switch("exact")?,
     })
 }
 
 fn still(o: &Options) -> Result<(), String> {
-    o.check(&["frame", "time", "props", "composition"])?;
+    o.check(&["frame", "time", "props", "composition", "exact"])?;
     let script = Script::load(&o.input)?;
     let meta = o.meta(&script)?;
     let frame = match o.get("time") {

@@ -22,6 +22,8 @@ pub struct Options {
     pub props: Option<String>,
     pub port: u16,
     pub open: bool,
+    /// `Meta::exact`, for what it draws and renders.
+    pub exact: bool,
 }
 
 /// A render started from the page.
@@ -53,6 +55,7 @@ struct State {
     job: Arc<Mutex<Job>>,
     first: Option<String>,
     props: Option<String>,
+    exact: bool,
 }
 
 pub fn serve(o: Options) -> Result<(), String> {
@@ -68,6 +71,7 @@ pub fn serve(o: Options) -> Result<(), String> {
         job: Arc::default(),
         first: o.composition,
         props: o.props,
+        exact: o.exact,
     };
     state.seen = state.files();
     let listener = (o.port..o.port.saturating_add(20))
@@ -150,7 +154,8 @@ impl State {
             return m.clone();
         }
         let script = self.script.clone()?;
-        let m = Instance::new(&script).and_then(|i| i.meta(key.0.as_deref(), key.1.as_deref()));
+        let exact = self.exact;
+        let m = Instance::new(&script).and_then(|i| i.meta(key.0.as_deref(), key.1.as_deref())).map(|m| Meta { exact, ..m });
         // Files loaded for the first time are watched from now on.
         self.seen = self.files();
         self.metas.insert(key, m.clone());

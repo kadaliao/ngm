@@ -21,6 +21,12 @@ pub struct Meta {
     /// Input props, as JSON, given on the command line.
     #[serde(skip)]
     pub props: Option<String>,
+    /// Drawn as Chromium draws it wherever that is known, whatever it
+    /// costs (`--exact`): color filters as 8-bit layers, gradients
+    /// dithered. Otherwise those are drawn the faster way, a level or so
+    /// off where they are.
+    #[serde(skip)]
+    pub exact: bool,
     pub width: u32,
     pub height: u32,
     /// Frames a second, as the composition gives it (29.97 too).

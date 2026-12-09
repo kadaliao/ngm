@@ -1331,7 +1331,8 @@ mod tests {
         instance.meta(Some("C"), None).unwrap();
         let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
         let text = serde_json::to_string(&dom).unwrap();
-        let file = dir.join("public/dot.png").to_string_lossy().into_owned();
+        // As the page has it: through symlinks (macOS's /var is /private/var).
+        let file = dir.join("public/dot.png").canonicalize().unwrap().to_string_lossy().into_owned();
         // The <img>'s load fired, with its natural size.
         assert!(text.contains(r#""t":"p","c":["load 4x2"]"#), "{text}");
         // Whole, at its size: its own edges.

@@ -729,7 +729,7 @@ mod tests {
         )
         .unwrap();
         let script = Script::load(&path).unwrap();
-        let meta = Instance::new(&script).unwrap().meta(None, None).unwrap();
+        let meta = crate::display::Meta { exact: true, ..Instance::new(&script).unwrap().meta(None, None).unwrap() };
         let rgba = still(&script, &meta, 0).unwrap();
         let at = |x: u32, y: u32| rgba[((y * 96 + x) * 4) as usize];
         let level = |v: f64| (v + 0.5).floor() as u8;
@@ -773,7 +773,7 @@ mod tests {
         )
         .unwrap();
         let script = Script::load(&path).unwrap();
-        let meta = Instance::new(&script).unwrap().meta(None, None).unwrap();
+        let meta = crate::display::Meta { exact: true, ..Instance::new(&script).unwrap().meta(None, None).unwrap() };
         let rgba = still(&script, &meta, 0).unwrap();
         let at = |x: u32, y: u32| rgba[((y * 96 + x) * 4) as usize];
         let level = |v: f64| (v + 0.5).floor();
