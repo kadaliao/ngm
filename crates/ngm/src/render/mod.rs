@@ -63,6 +63,9 @@ struct Layer {
     effects: Vec<Effect>,
     /// They work on linear values (`Group::linear`).
     linear: bool,
+    /// Its content reaches out of its area (some of it is out of sight),
+    /// so it is clipped to its cell: the cells beside it are other groups'.
+    spills: bool,
 }
 
 /// A group in perspective is drawn flat into its cell, `size` big, then
@@ -530,7 +533,7 @@ impl Painter {
                     None => Rect::ZERO,
                 };
                 let (Some(f), true) = (flat, area.width() >= 1.0 && area.height() >= 1.0) else {
-                    out.push(Layer { area: None, scale: 1, cell: (0, 0), depth, warp: None, effects: Vec::new(), linear: false });
+                    out.push(Layer { area: None, scale: 1, cell: (0, 0), depth, warp: None, effects: Vec::new(), linear: false, spills: false });
                     self.measure(&g.children, Affine::IDENTITY, Rect::ZERO, depth + 1, out)?;
                     continue;
                 };
@@ -548,15 +551,24 @@ impl Painter {
                 // A pixel of the area to the frame, to the group's units, to the cell.
                 let back = inverse3(&m).ok_or(BEHIND)?;
                 let matrix = mul3(&mul3(&m3(flat_at), &back), &m3(Affine::translate((area.x0, area.y0))));
-                out.push(Layer { area: Some(area), scale: 1, cell: (0, 0), depth, warp: Some(Warp { size, canvas: g.bitmap.is_some(), nearest: g.pixelated, flat: flat_at, matrix }), effects: Vec::new(), linear: false });
+                out.push(Layer { area: Some(area), scale: 1, cell: (0, 0), depth, warp: Some(Warp { size, canvas: g.bitmap.is_some(), nearest: g.pixelated, flat: flat_at, matrix }), effects: Vec::new(), linear: false, spills: false });
                 let inside = Rect::new(0.0, 0.0, size.0 as f64, size.1 as f64);
                 self.measure(&g.children, flat_at, inside, depth + 1, out)?;
             } else if !g.effects.is_empty() {
                 let effects = in_frame(&g.effects, t)?;
                 let reach: f64 = effects.iter().map(Effect::reach).sum::<f64>().ceil();
                 let visible = view.inflate(reach, reach);
-                let area = self.bounds(&g.children, t)?.map(|b| b.inflate(reach, reach).intersect(visible).expand()).filter(|r| r.width() >= 1.0 && r.height() >= 1.0);
-                out.push(Layer { area, scale: effects::prescale(&effects), cell: (0, 0), depth, warp: None, effects, linear: g.linear });
+                let bounds = self.bounds(&g.children, t)?;
+                let area = bounds.map(|b| b.inflate(reach, reach).intersect(visible).expand()).filter(|r| r.width() >= 1.0 && r.height() >= 1.0);
+                let spills = matches!((bounds, area), (Some(b), Some(a)) if b.union(a) != a);
+                let layer = Layer { area, scale: effects::prescale(&effects), cell: (0, 0), depth, warp: None, effects, linear: g.linear, spills };
+                let (most_w, most_h) = self.effects.max_size();
+                if let Some((w, h)) = layer.size().filter(|(w, h)| *w > most_w || *h > most_h) {
+                    return Err(format!(
+                        "ngm can't draw a filter or shadow that reaches {reach}px around something this large yet (a layer of {w}x{h}; up to {most_w}x{most_h} is drawn): blur less, or put it on something smaller"
+                    ));
+                }
+                out.push(layer);
                 self.measure(&g.children, t, view, depth + 1, out)?;
             } else {
                 self.measure(&g.children, t, view, depth, out)?;
@@ -1035,7 +1047,18 @@ impl Painter {
                     // The cell is drawn on its own: clips held for the frame
                     // don't reach into it.
                     let outside = std::mem::take(&mut self.held);
+                    let spills = layer.spills;
+                    if spills {
+                        let (w, h) = layer.size().expect("a layer with an area has a size");
+                        scenes[at + 1].push_clip_layer(Fill::NonZero, Affine::IDENTITY, &Rect::new(cx, cy, cx + w as f64, cy + h as f64));
+                    }
+                    // Glyphs are made as for the frame, whatever the cell's scale.
+                    let coarse = std::mem::replace(&mut self.text.coarse, s);
                     let drawn = self.emit(scenes, at + 1, &g.children, t, into_cell, layers, next, tier);
+                    self.text.coarse = coarse;
+                    if spills {
+                        scenes[at + 1].pop_layer();
+                    }
                     self.held = outside;
                     drawn?;
                     let scene = &mut scenes[at];

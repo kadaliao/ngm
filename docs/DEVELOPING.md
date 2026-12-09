@@ -180,7 +180,7 @@ way are fine; update the table.
 | Composition | Project | Frame | Mean diff | `--exact` |
 |---|---|---|---|---|
 | Features | bench/remotion | 60 | 0.27 | 0.18 |
-| Cards | bench/remotion | 30 | 0.99 | 0.39 |
+| Cards | bench/remotion | 30 | 1.01 | 0.41 |
 | Dense | bench/remotion | 30 | 1.34 | 0.92 |
 | Showcase | bench/tailwind (v4) | 60 | 0.59 | 0.45 |
 | Showcase | bench/tailwind3 | 60 | 0.58 | 0.44 |
@@ -826,6 +826,19 @@ machine are noise: look at `uptime` first.
   of the page's. The approximation is a level or two lighter or darker
   in the shadow (Dense 1.00 to 1.27/255); corners of different radii
   still go through the effects pass.
+- **A layer that is only a blur, or only a shadow, is drawn smaller**
+  (`effects::prescale`: at half size from a σ of 12px, a quarter from
+  24): an inset shadow, a text shadow, a box shadow whose corners
+  differ. A strong blur has no detail to lose, and a full-frame
+  `inset 0 0 220px` no longer needs a layer bigger than the effects
+  pass takes (the frame and 512px). Two things go with that: the
+  atlas's cells lie side by side, so a layer whose content reaches out
+  of its area (an inset shadow's caster goes on past what can be seen)
+  is clipped to its cell (`Layer::spills`); unclipped, it was drawn over
+  the cells beside it, as gray bars across other boxes' shadows. And
+  glyphs in a smaller cell are grown as for the frame (`Text::coarse`):
+  by the cell's pixels, a 140px word at a quarter size came out 0.87px
+  bolder each way, its shadow 3/255 denser.
 - **Gradients, measured from Chromium** (`vendor/vello_shaders`,
   `render::raster_rows`). A pixel's color is mixed from the two stops
   around it at its center, unrounded, the stops held in 8 bits first

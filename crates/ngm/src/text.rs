@@ -771,6 +771,10 @@ pub struct Text {
     failed: Option<String>,
     /// The ascent and underline thickness of boxes' fonts, by font.
     box_fonts: HashMap<(String, u32, u32, bool), (f64, f64)>,
+    /// How many of the frame's pixels a pixel of the scene drawn into is
+    /// across: 1, or more in a layer drawn smaller to be blurred. Glyphs
+    /// there are made as for the frame (how far CoreGraphics grows them).
+    pub coarse: f64,
 }
 
 /// One line of text as a canvas's `measureText()` sees it, in pixels:
@@ -870,6 +874,7 @@ impl Default for Text {
             public: std::path::PathBuf::new(),
             checked: HashSet::new(),
             failed: None,
+            coarse: 1.0,
             box_fonts: HashMap::new(),
         }
     }
@@ -1383,6 +1388,7 @@ impl Text {
     /// Draws the text in `color`, or each span in its own, and the lines
     /// its boxes draw over, under and through it.
     pub fn draw(&mut self, scene: &mut Scene, node: &TextNode, transform: Affine, color: Color, opacity: f32) -> Result<(), String> {
+        let coarse = self.coarse;
         let spans = node.runs();
         let colors: Vec<Color> = spans
             .iter()
@@ -1520,7 +1526,7 @@ impl Text {
                 // in Arial text at 41px (37, 46) is centered half a pixel
                 // over the line's center.
                 let shifted = primary.get(&i).map_or(0.0, |p| p - r.shift() as f64);
-                let raster = Raster::of(r.font_size() as f64, &k, slant.is_some(), synthesis.embolden());
+                let raster = Raster::of(r.font_size() as f64, &k, slant.is_some(), synthesis.embolden(), coarse);
                 let quarter = |v: f64| (v * 4.0 + 0.5).floor() / 4.0;
                 let whole = |v: f64| (v + 0.5).floor();
                 let inverse = transform.inverse();
@@ -1623,9 +1629,10 @@ fn synthetic(size: f64) -> f64 {
 }
 
 impl Raster {
-    fn of(size: f64, k: &[f64; 6], slant: bool, bold: bool) -> Raster {
+    /// `coarse`: how many of the frame's pixels one of `k`'s is (`Text::coarse`).
+    fn of(size: f64, k: &[f64; 6], slant: bool, bold: bool, coarse: f64) -> Raster {
         let (sx, sy) = ((k[0] * k[0] + k[1] * k[1]).sqrt(), (k[2] * k[2] + k[3] * k[3]).sqrt());
-        let masked = size * sx <= 256.0 && size * sy <= 256.0;
+        let masked = size * sx * coarse <= 256.0 && size * sy * coarse <= 256.0;
         // Emboldened, a glyph is its outline stroked and filled, in its
         // own space at the size; Skia makes its mask from that path
         // (no CoreGraphics), through the table.
@@ -1640,8 +1647,8 @@ impl Raster {
         // The size CoreGraphics dilates by: measured, under rotate(θ) it
         // is the size times √|cos 2θ| (none at 45°), which is
         // √|ad + bc| of the transform.
-        let device = size * (k[0] * k[3] + k[1] * k[2]).abs().sqrt();
-        let d = (0.0062 * device).min(0.312);
+        let device = size * (k[0] * k[3] + k[1] * k[2]).abs().sqrt() * coarse;
+        let d = (0.0062 * device).min(0.312) / coarse;
         // A box in the page's pixels (each side of a turned stem moves
         // by d·(|cos θ| + |sin θ|)), all of its height above: the glyph
         // grows by 2d at the top and not at all at the bottom (measured:
@@ -2164,11 +2171,11 @@ mod tests {
             assert_eq!(luminance(hex(c)), level, "#{c}");
         }
         let moved = [1.0, 0.0, 0.0, 1.0, 10.0, 20.0];
-        let r = Raster::of(24.0, &moved, false, false);
+        let r = Raster::of(24.0, &moved, false, false, 1.0);
         assert!(r.masked);
         assert!((r.embolden.amount.xx - 0.0062 * 24.0).abs() < 1e-9);
         assert_eq!(r.embolden.shift, [0.0, -0.0062 * 24.0]);
-        assert_eq!(Raster::of(100.0, &moved, false, false).embolden.amount.xx, 0.312);
+        assert_eq!(Raster::of(100.0, &moved, false, false, 1.0).embolden.amount.xx, 0.312);
         // Black is CoreGraphics' curve through black's table; white
         // through white's; a blurred shadow's has no table; a stroke is
         // drawn from the outline.
@@ -2177,13 +2184,18 @@ mod tests {
         assert_eq!(r.coverage(hex("ffffff"), true, true), 4);
         assert_eq!(r.coverage(hex("808080"), false, false), 10);
         // Over 256px: a path, as it is.
-        let big = Raster::of(257.0, &moved, false, false);
+        let big = Raster::of(257.0, &moved, false, false, 1.0);
         assert!(!big.masked && big.coverage(hex("000000"), true, false) == 0);
-        assert!(!Raster::of(130.0, &[2.0, 0.0, 0.0, 2.0, 0.0, 0.0], false, false).masked);
-        assert!(Raster::of(256.0, &moved, false, false).masked);
+        assert!(!Raster::of(130.0, &[2.0, 0.0, 0.0, 2.0, 0.0, 0.0], false, false, 1.0).masked);
+        assert!(Raster::of(256.0, &moved, false, false, 1.0).masked);
         // Turned 45°, CoreGraphics doesn't dilate at all.
         let (s, c) = (45f64.to_radians().sin(), 45f64.to_radians().cos());
-        assert!(Raster::of(100.0, &[c, s, -s, c, 0.0, 0.0], false, false).embolden.amount.xx < 1e-6);
+        assert!(Raster::of(100.0, &[c, s, -s, c, 0.0, 0.0], false, false, 1.0).embolden.amount.xx < 1e-6);
+        // In a layer drawn at a quarter size, as much of the frame's
+        // pixels as at full size: 0.312, a quarter of that in its own.
+        let quarter = Raster::of(100.0, &[0.25, 0.0, 0.0, 0.25, 0.0, 0.0], false, false, 4.0);
+        assert_eq!(quarter.embolden.amount.xx, 0.312 / 4.0);
+        assert!(!Raster::of(300.0, &[0.25, 0.0, 0.0, 0.25, 0.0, 0.0], false, false, 4.0).masked);
     }
 
     #[test]
@@ -2349,7 +2361,7 @@ mod tests {
     fn synthetic_bold_grows_as_skia_strokes_it() {
         // Half the stroke: size/24 up to 9px, size/32 from 36px.
         assert_eq!((synthetic(6.0), synthetic(9.0), synthetic(36.0), synthetic(40.0)), (0.125, 0.1875, 0.5625, 0.625));
-        let r = Raster::of(40.0, &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0], false, true);
+        let r = Raster::of(40.0, &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0], false, true, 1.0);
         assert_eq!((r.embolden.amount.xx, r.embolden.frame, r.widen), (0.625, None, 1.25));
         // Drawn from the path: through the table, without CoreGraphics.
         assert_eq!(r.coverage(Color::BLACK, true, false) & 4, 0);

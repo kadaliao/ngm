@@ -133,13 +133,18 @@ fn factor_for(sigma: f64) -> u32 {
 }
 
 /// How much smaller a layer with `effects` can be drawn in the first place:
-/// 1, 2 or 4. Only a layer that is just blurred qualifies: its picture is
-/// the blur alone, and a strong blur has no detail a smaller drawing would
+/// 1, 2 or 4. Only a layer that is just blurred qualifies, or one that is
+/// a shadow alone (an inset shadow, a text shadow): its picture is the
+/// blur alone, and a strong blur has no detail a smaller drawing would
 /// lose (Vello's area coverage makes the smaller drawing a box filter of
-/// the full one). Layers with shadows or glows show their content sharp,
-/// so they are drawn at full size.
+/// the full one). Layers with shadows or glows under their content show
+/// it sharp, so they are drawn at full size.
 pub fn prescale(effects: &[Effect]) -> u32 {
-    let [Effect::Blur { radius }] = effects else { return 1 };
+    let radius = match effects {
+        [Effect::Blur { radius }] => radius,
+        [Effect::Shadow { blur, only: true, .. }] => blur,
+        _ => return 1,
+    };
     let sigma = radius / 2.0;
     let mut s = 1;
     while s < 4 && sigma / (2 * s) as f64 >= 2.0 * MIN_LOW_SIGMA {
@@ -200,6 +205,11 @@ impl Effects {
             records: Vec::new(),
             dispatches: Vec::new(),
         }
+    }
+
+    /// The largest layer effects are run on.
+    pub fn max_size(&self) -> (u32, u32) {
+        self.max_size
     }
 
     /// Uses `view` as `tex` (a source or result atlas) from now on.
@@ -301,6 +311,7 @@ impl Effects {
             };
             let s = scale as f64;
             let sigma = radius.max(0.0) / 2.0 / s;
+            let offset = (offset.0 / s, offset.1 / s);
             // Drawing smaller boxes the content, and drawing the result back
             // larger (bilinear) blurs it: both spend some of the blur, in
             // this layer's pixels.
