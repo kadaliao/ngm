@@ -80,7 +80,7 @@
 
 - 形状、路径、分组、嵌套视口、变换；描边的端点、连接、斜接和虚线（包括 `pathLength`，用来做线条逐渐画出的效果）；`paint-order`。
 - 线性和径向渐变（支持焦点）、裁剪路径、蒙版、`<use>`、`<symbol>` 和 `<image>`。
-- 带 `<tspan>` 的文字、`text-anchor` 和 `dominant-baseline`。
+- 带 `<tspan>` 的文字、`text-anchor` 和 `dominant-baseline`，字体特性（`tabular-nums` 等）和可变字体设置同样生效。
 - 滤镜：模糊、发光和阴影（`feDropShadow`、用基本滤镜拼出的同样效果、Figma 导出的写法），颜色矩阵，CSS 的滤镜函数。
 - 样式表规则和 Tailwind 类对 SVG 里的元素同样生效；CSS 变换以 `transform-origin` 为原点。
 

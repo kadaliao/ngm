@@ -29,6 +29,13 @@ export const Motifs: React.FC = () => (
       <circle cx={820} cy={900} r={110} pathLength={-5} strokeDasharray="10 10" />
       <rect x={1000} y={790} width={300} height={220} rx={80} ry={30} strokeDasharray="30 12" />
       <circle cx={1480} cy={900} r={110} pathLength={1} strokeDasharray="0.25 0.75" strokeDashoffset={-0.3} strokeWidth={5} />
+      {/* A chart's numbers: figures of one width, in SVG text too. */}
+      <text x={920} y={370} stroke="none" fill="#123" fontSize={56} fontWeight={600} style={{ fontFamily: "system-ui", fontVariantNumeric: "tabular-nums" }}>
+        1,117,240.11
+      </text>
+      <text x={920} y={440} stroke="none" fill="#123" fontSize={56} fontWeight={600} style={{ fontFamily: "system-ui" }}>
+        1,117,240.11
+      </text>
       {/* Math.sin(Math.PI) * r, as JavaScript writes it. */}
       <g transform={`translate(${Math.sin(Math.PI) * 136} 0) rotate(${Math.sin(Math.PI)} 9.429780353434621e-16 -16.52)`}>
         <path d="M 1640 800 h 240 v 200 h -240" pathLength={1} strokeDasharray="0.7 0.3" />

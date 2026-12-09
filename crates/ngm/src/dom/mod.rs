@@ -802,6 +802,8 @@ impl<'d> Builder<'d, '_> {
                             "letterSpacing": computed.letter_spacing,
                             "wordSpacing": computed.word_spacing,
                             "transform": &*computed.text_transform,
+                            "features": computed.features().map_err(|e| format!("{e}, on {}", describe(child)))?,
+                            "variations": computed.variations(),
                         });
                         styled.s.insert("ngm:font".into(), font);
                     }

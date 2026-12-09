@@ -430,6 +430,11 @@ struct Font {
     letter_spacing: f32,
     word_spacing: f32,
     transform: String,
+    /// OpenType features and variation settings, as a span has them
+    /// (`Computed::features`, `variations`): tabular figures in a chart's
+    /// numbers.
+    features: Option<String>,
+    variations: Option<String>,
 }
 
 impl Font {
@@ -446,6 +451,8 @@ impl Font {
             letter_spacing: num("letterSpacing"),
             word_spacing: num("wordSpacing"),
             transform: text("transform"),
+            features: f.get("features").and_then(Value::as_str).map(str::to_string),
+            variations: f.get("variations").and_then(Value::as_str).map(str::to_string),
         })
     }
 }
@@ -460,11 +467,6 @@ fn text_checks(el: &Element) -> Result<(), String> {
         ("direction", &["ltr"]),
         ("baselineShift", &["0", "0px", "baseline"]),
         ("alignmentBaseline", &["auto", "baseline"]),
-        ("fontFeatureSettings", &["normal"]),
-        ("fontVariationSettings", &["normal"]),
-        ("fontVariantNumeric", &["normal"]),
-        ("fontVariantCaps", &["normal"]),
-        ("fontVariantLigatures", &["normal"]),
         ("textShadow", &["none"]),
         ("whiteSpace", &["normal", "nowrap"]),
         ("whiteSpaceCollapse", &["collapse"]),
@@ -862,6 +864,8 @@ impl Lower<'_, '_> {
             stretch: Some(font.stretch),
             letter_spacing: Some(font.letter_spacing),
             word_spacing: font.word_spacing,
+            features: font.features.clone(),
+            variations: font.variations.clone(),
             stroke,
             ..Default::default()
         })
@@ -2129,6 +2133,26 @@ mod tests {
         let m = Affine::new(g.matrix.unwrap());
         let p = m * Point::new(10.0, 10.0);
         assert!((p.x - 30.0).abs() < 1e-9 && (p.y - 10.0).abs() < 1e-9, "{p:?}");
+    }
+
+    #[test]
+    fn text_keeps_its_font_features() {
+        // As the cascade hands them over (`Computed::features`): a chart's tabular figures.
+        let nodes = draw(
+            r##"{"t":"svg","c":[{"t":"text","a":{"x":10,"y":40},"s":{"fontVariantNumeric":"tabular-nums","ngm:font":{"family":"Arial","size":20,"weight":400,"features":"\"tnum\" 1","variations":"\"wght\" 550"}},"c":["1,117"]}]}"##,
+        )
+        .unwrap();
+        fn text(nodes: &[Node]) -> Option<&TextNode> {
+            nodes.iter().find_map(|n| match n {
+                Node::Text(t) => Some(t),
+                Node::Group(g) => text(&g.children),
+                _ => None,
+            })
+        }
+        let t = text(&nodes).expect("the text is drawn");
+        let span = &t.runs()[0];
+        assert_eq!(span.features.as_deref(), Some("\"tnum\" 1"));
+        assert_eq!(span.variations.as_deref(), Some("\"wght\" 550"));
     }
 
     #[test]

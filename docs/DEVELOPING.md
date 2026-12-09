@@ -213,7 +213,7 @@ way are fine; update the table.
 | CanvasImages | bench/remotion | 0 | 0.09 | 0.09 |
 | Frames | bench/media | 30 | 0.00 | 0.00 |
 | CanvasFilters | bench/remotion | 0 | 0.32 | 0.14 |
-| Motifs | bench/remotion | 0 | 1.05 | 0.99 |
+| Motifs | bench/remotion | 0 | 1.06 | 0.99 |
 
 By default the largest are Dense and Cards: a filter over the whole
 frame folded into the colors, gradients from samples, the whole frame
@@ -792,7 +792,9 @@ machine are noise: look at `uptime` first.
   any text, then moved so its baseline is at x and y (`text-anchor`:
   the line's start, middle or end there). Font presentation attributes
   (`fontSize={12}`, as d3's axes set on a `<g>`) are declarations of the
-  lowest rank, px when a number. `dominant-baseline`, measured from
+  lowest rank, px when a number. A span has its font's features and
+  variation settings as text in the page does (`tabular-nums` on a
+  chart's numbers; `ngm:font` carries them). `dominant-baseline`, measured from
   Chromium with the text's own font, its ascent A and descent D rounded:
   `central` (A − D) / 2 down, `middle` half the x-height, `hanging`
   0.8 A, `mathematical` A / 2, `text-before-edge` A, `text-after-edge`
