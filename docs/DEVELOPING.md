@@ -178,6 +178,7 @@ until explained:
 | Leading | bench/remotion | 0 | 0.49 |
 | Stage | bench/remotion | 0 | 0.10 |
 | Canvas | bench/remotion | 0 | 0.35 |
+| CanvasText | bench/remotion | 0 | 0.12 |
 | Pictures | bench/remotion | 0 | 0.16 |
 | Vectors | bench/remotion | 30 | 0.18 |
 | Lists | bench/remotion | 0 | 0.15 |
@@ -503,6 +504,25 @@ are noise: look at `uptime` first.
   Canvas gradients mix colors unpremultiplied (Chromium does; CSS's are
   premultiplied): `Paint`'s `straight`. A canvas cleared whole, or
   filled whole with an opaque color, drops what was drawn before.
+- **Canvas text, measured from Chromium** (`canvas.js` `measureText`,
+  `fillText`; `Text::line_metrics`). `ctx.font` is CSS's shorthand as
+  the canvas takes it: style, variant, weight, stretch (taken, never
+  written back), size (pt, in… made px), a line height dropped,
+  families re-quoted; 700 is written `bold`, oblique `italic`; anything
+  else it can't read (`inherit`, a duplicate, no family) leaves the font
+  as it was. A line is laid out by the renderer's text engine, so it is
+  the text that will be drawn. fontBoundingBox is the font's rounded
+  ascent and descent (Blink's extra ascent too); actualBoundingBox the
+  glyphs' outlines bounded tightly in font units (CoreText's, for Skia:
+  the glyf table's boxes take in off-curve points, 4 units wider on
+  Times' italic y; bounded at the size, skrifa's 26.6 points put them
+  on 1/64 px); the hanging baseline 0.8 of the ascent (a float);
+  ideographic, the descent. textBaseline moves the alphabetic baseline
+  by: top, the em ascent; hanging, 0.8 ascent; middle, half of em
+  ascent less em descent; ideographic, −descent; bottom, −em descent
+  (the em ascent and descent are the OS/2 table's typographic ones made
+  to add up to the size, the ascent in 1/64 px). Text wider than
+  `maxWidth` is squeezed across, from where it starts.
 - **A canvas is drawn as Chromium composites it**: a group with `bitmap`
   goes the way of a group in perspective, into a cell a pixel to a pixel
   and clipped to the bitmap, then `warp` reads it into place bilinearly,
@@ -765,8 +785,10 @@ are noise: look at `uptime` first.
   other than normal, subregions; an SVG filter on an element outside an
   `<svg>` (`filter: url(#…)`). All stop the render.
 
-- On a `<canvas>`: text (`fillText`, and `measureText`, which some
-  layout code uses), pictures (`drawImage`), patterns, shadows, filters,
+- On a `<canvas>`: `strokeText`, text in a font sized or weighted from
+  the canvas element's (`em`, `%`, `larger`, `bolder`) or with
+  small-caps, stretch, right to left; pictures (`drawImage`), patterns,
+  shadows, filters,
   `isPointInPath`, and `source-in`, `source-out` or `destination-atop`
   inside a `clip()`; all stop the render. Reading its pixels back can't
   be done.

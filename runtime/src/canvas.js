@@ -4,8 +4,11 @@
 // renderer. It draws them into a picture as big as the canvas's bitmap and
 // puts that on the page as Chromium does, scaled bilinearly to the box.
 //
-// What isn't done throws, saying what: text, pictures, patterns, shadows,
-// filters, reading pixels back.
+// Text is laid out by the renderer's text engine, as the page's text is
+// (`__ngm_measure_text` measures it the same way).
+//
+// What isn't done throws, saying what: stroked text, pictures, patterns,
+// shadows, filters, reading pixels back.
 
 import { Element } from "./element.js";
 
@@ -65,6 +68,166 @@ function serializeColor(hex) {
 }
 
 const alphaOf = (hex) => parseInt(hex.slice(7, 9), 16) / 255;
+
+// ---------------------------------------------------------------- fonts
+
+// ctx.font is CSS's font shorthand, as Chromium's canvas takes it
+// (measured): [style] [variant] [weight] [stretch] size[/line-height]
+// family, each at most once; what it doesn't take leaves the font as it
+// was. Sizes relative to the canvas element's font (em, %, larger…) and
+// bolder/lighter are kept, and stop the render when text is drawn: what
+// the element's font is can't be known from here.
+const SIZES = { "xx-small": 9, "x-small": 10, small: 13, medium: 16, large: 18, "x-large": 24, "xx-large": 32, "xxx-large": 48 };
+const UNITS = { px: 1, pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6 };
+const STRETCHES = new Set(["ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "semi-expanded", "expanded", "extra-expanded", "ultra-expanded"]);
+const GENERICS = new Set(["serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded", "math", "emoji", "fangsong"]);
+const WIDE = new Set(["inherit", "initial", "unset", "revert", "revert-layer", "default"]);
+const SYSTEM_FONTS = new Set(["caption", "icon", "menu", "message-box", "small-caption", "status-bar"]);
+const IDENT = /^-?[_a-zA-Z\u0080-\uffff][-_a-zA-Z0-9\u0080-\uffff]*$/;
+
+function parseFont(text) {
+  const s = String(text).trim();
+  if (/!\s*important|var\(|env\(|attr\(/i.test(s)) return null;
+  if (SYSTEM_FONTS.has(s.toLowerCase())) return { system: s.toLowerCase() };
+  let i = 0;
+  const space = () => {
+    while (i < s.length && /\s/.test(s[i])) i++;
+  };
+  const token = () => {
+    space();
+    const start = i;
+    if (/^calc\(/i.test(s.slice(i))) {
+      let depth = 0;
+      for (; i < s.length; i++) {
+        if (s[i] === "(") depth++;
+        else if (s[i] === ")" && --depth === 0) {
+          i++;
+          break;
+        }
+      }
+    } else while (i < s.length && !/[\s/,]/.test(s[i])) i++;
+    return s.slice(start, i);
+  };
+  const font = { style: "normal", variant: "normal", weight: 400, stretch: "normal", size: 0, relative: null, family: [] };
+  const seen = new Set();
+  let normals = 0;
+  let size = null;
+  for (;;) {
+    const t = token();
+    if (!t) return null;
+    const l = t.toLowerCase();
+    const once = (k) => {
+      if (seen.has(k)) throw null;
+      seen.add(k);
+    };
+    try {
+      if (l === "normal") normals++;
+      else if (l === "italic" || l === "oblique") {
+        once("style");
+        font.style = "italic";
+        if (l === "oblique") {
+          const at = i;
+          const angle = token();
+          if (/^[-+]?[\d.]+(deg|grad|rad|turn)$/i.test(angle)) font.oblique = angle;
+          else i = at;
+        }
+      } else if (l === "small-caps") {
+        once("variant");
+        font.variant = "small-caps";
+      } else if (l === "bold" || l === "bolder" || l === "lighter" || /^\d+(\.\d+)?$/.test(l)) {
+        once("weight");
+        if (l === "bold") font.weight = 700;
+        else if (l === "bolder" || l === "lighter") font.weight = l;
+        else {
+          const w = Number(l);
+          if (!(w >= 1 && w <= 1000)) return null;
+          font.weight = w;
+        }
+      } else if (STRETCHES.has(l)) {
+        once("stretch");
+        font.stretch = l;
+      } else {
+        size = t;
+        break;
+      }
+    } catch {
+      return null;
+    }
+    if (normals + seen.size > 4) return null;
+  }
+  const l = size.toLowerCase();
+  const m = /^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)([a-z%]*)$/.exec(l);
+  if (SIZES[l] !== undefined) font.size = SIZES[l];
+  else if (l === "larger" || l === "smaller" || l.startsWith("calc(")) font.relative = size;
+  else if (m) {
+    const v = Number(m[1]);
+    if (v < 0) return null;
+    if (UNITS[m[2]] !== undefined) font.size = v * UNITS[m[2]];
+    else if (["em", "rem", "%", "ex", "ch", "cap", "ic", "lh", "rlh", "vw", "vh", "vmin", "vmax"].includes(m[2])) font.relative = size;
+    else return null;
+  } else return null;
+  // A line height after a slash is taken and dropped.
+  space();
+  if (s[i] === "/") {
+    i++;
+    if (!token()) return null;
+  }
+  // The families: quoted, or words, separated by commas.
+  space();
+  const rest = s.slice(i);
+  if (!rest) return null;
+  for (const part of splitFamilies(rest)) {
+    const f = part.trim();
+    if (!f) return null;
+    const quoted = /^(["'])(.*)\1$/s.exec(f);
+    if (quoted) font.family.push({ name: quoted[2], quoted: true });
+    else {
+      const words = f.split(/\s+/);
+      if (!words.every((w) => IDENT.test(w))) return null;
+      const name = words.join(" ");
+      if (words.length === 1 && WIDE.has(name.toLowerCase())) return null;
+      font.family.push({ name, quoted: false });
+    }
+  }
+  return font;
+}
+
+function splitFamilies(text) {
+  const out = [];
+  let quote = null, start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === quote) quote = null;
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === ",") {
+      out.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  out.push(text.slice(start));
+  return out;
+}
+
+const familyName = ({ name, quoted }) => {
+  // Generic families stay words; other names one word unless they need quotes.
+  if (!quoted && GENERICS.has(name.toLowerCase())) return name.toLowerCase();
+  return IDENT.test(name) && !GENERICS.has(name.toLowerCase()) && !WIDE.has(name.toLowerCase()) ? name : JSON.stringify(name);
+};
+
+/** ctx.font as Chromium writes it back: style, weight, variant, size, families. */
+function serializeFont(font) {
+  if (font.system) return font.system;
+  const parts = [];
+  if (font.style !== "normal") parts.push(font.style);
+  const w = font.weight;
+  if (w === 700 || w === "bolder") parts.push("bold");
+  else if (w === "lighter") parts.push("100");
+  else if (w !== 400) parts.push(String(w));
+  if (font.variant !== "normal") parts.push(font.variant);
+  parts.push(font.relative ?? `${Number(font.size.toPrecision(6))}px`);
+  return `${parts.join(" ")} ${font.family.map(familyName).join(", ")}`;
+}
 
 // ---------------------------------------------------------------- gradients
 
@@ -527,7 +690,7 @@ const defaults = () => ({
   shadowOffsetX: 0,
   shadowOffsetY: 0,
   filter: "none",
-  font: "10px sans-serif",
+  font: parseFont("10px sans-serif"),
   textAlign: "start",
   textBaseline: "alphabetic",
   direction: "inherit",
@@ -726,17 +889,114 @@ export class CanvasRenderingContext2D extends PathMethods(Object) {
     return this.__s.dash.slice();
   }
 
-  // ------------------------------------------------ not done
+  // ------------------------------------------------ text
 
-  fillText() {
-    throw notDone("draw text (fillText)");
+  measureText(text) {
+    const m = this.__measure(this.__textNode(text));
+    const { dx, dy } = this.__anchor(m, m.width);
+    return new TextMetrics({
+      width: m.width,
+      actualBoundingBoxLeft: -m.ink[0] + dx,
+      actualBoundingBoxRight: m.ink[1] - dx,
+      actualBoundingBoxAscent: m.ink[2] - dy,
+      actualBoundingBoxDescent: m.ink[3] + dy,
+      fontBoundingBoxAscent: m.ascent - dy,
+      fontBoundingBoxDescent: m.descent + dy,
+      hangingBaseline: Math.fround(0.8 * m.ascent) - dy,
+      alphabeticBaseline: -dy,
+      ideographicBaseline: -m.descent - dy,
+    });
+  }
+  fillText(text, x, y, maxWidth) {
+    if (!finite(x, y)) return;
+    const limited = maxWidth !== undefined;
+    // A maxWidth that is no number or not above 0 draws nothing.
+    if (limited && !(Number(maxWidth) > 0)) return;
+    const s = this.__s;
+    if (typeof s.fill !== "string") throw notDone("fill text with a gradient");
+    const node = this.__textNode(text);
+    if (!node.text) return;
+    const m = this.__measure(node);
+    // Wider than maxWidth: squeezed across to fit, from where it starts.
+    const squeezed = limited && Number(maxWidth) < m.width;
+    const width = squeezed ? Number(maxWidth) : m.width;
+    const { dx, dy } = this.__anchor(m, width);
+    const at = [+x - dx, +y + dy];
+    const drawn = { k: "text", ...node, font: m.font, color: s.fill, opacity: s.alpha };
+    if (!squeezed) return this.__draw({ ...drawn, x: at[0], y: at[1] - m.baseline }, s.m);
+    const placedAt = mul(mul(s.m, [1, 0, 0, 1, at[0], at[1]]), [m.width > 0 ? width / m.width : 0, 0, 0, 1, 0, 0]);
+    this.__draw({ ...drawn, x: 0, y: -m.baseline }, placedAt);
   }
   strokeText() {
-    throw notDone("draw text (strokeText)");
+    throw notDone("draw stroked text (strokeText)");
   }
-  measureText() {
-    throw notDone("measure text (measureText)");
+  /** A line of text in the state's font, as the renderer takes it. */
+  __textNode(text) {
+    const s = this.__s;
+    const f = s.font;
+    if (f.system) throw notDone(`draw text in a system font (ctx.font = "${f.system}")`);
+    if (f.relative) throw notDone(`draw text sized from the canvas element's font (ctx.font's ${f.relative}); give the size in px`);
+    if (typeof f.weight === "string") throw notDone(`draw text ${f.weight} than the canvas element's font (ctx.font); give the weight`);
+    if (f.oblique) throw notDone(`draw text oblique at an angle (ctx.font's oblique ${f.oblique})`);
+    if (f.variant !== "normal" || s.fontVariantCaps !== "normal") throw notDone(`draw ${f.variant !== "normal" ? f.variant : s.fontVariantCaps} text`);
+    if (f.stretch !== "normal" || s.fontStretch !== "normal") throw notDone(`draw ${f.stretch !== "normal" ? f.stretch : s.fontStretch} text (font-stretch)`);
+    if (s.direction === "rtl") throw notDone('draw right-to-left text (direction = "rtl")');
+    if (s.fontKerning === "none") throw notDone('draw text without kerning (fontKerning = "none")');
+    if (s.textRendering !== "auto") throw notDone(`draw text with textRendering = "${s.textRendering}"`);
+    const spacing = (key) => {
+      const v = s[key];
+      const m = /^(-?[\d.]+)px$/.exec(v);
+      if (m) return Number(m[1]);
+      if (/^-?0*\.?0*$/.test(v)) return 0;
+      throw notDone(`draw text with ${key} = "${v}"; give it in px`);
+    };
+    // Canvas text is one line: its white space breaks nothing.
+    const line = String(text).replace(/[\t\n\f\r]/g, " ");
+    const node = { text: line, size: f.size, weight: f.weight, italic: f.style === "italic", font: f.family.map(familyName).join(", "), letterSpacing: spacing("letterSpacing") };
+    const word = spacing("wordSpacing");
+    if (word) Object.assign(node, { text: "", spans: [{ text: line, wordSpacing: word }] });
+    return node;
   }
+  /** The line measured by the renderer's text engine (`Text::line_metrics`). */
+  __measure(node) {
+    const key = JSON.stringify(node);
+    const fonts = globalThis.__ngm_fonts?.length ?? 0;
+    if (measured.fonts !== fonts) {
+      measured.clear();
+      measured.fonts = fonts;
+    }
+    let m = measured.get(key);
+    if (!m) {
+      m = JSON.parse(globalThis.__ngm_measure_text(key));
+      if (measured.size > 2000) measured.clear();
+      measured.set(key, m);
+    }
+    return m;
+  }
+  /**
+   * Where the text goes from x and y: dx back to where it starts
+   * (textAlign), dy down to its alphabetic baseline (textBaseline), as
+   * Chromium places it (measured; em ascent and descent from the font's
+   * OS/2 table, made to add up to the size).
+   */
+  __anchor(m, width) {
+    const s = this.__s;
+    const rtl = s.direction === "rtl";
+    const align = s.textAlign;
+    const k = align === "center" ? 0.5 : align === "right" || (align === "end" && !rtl) || (align === "start" && rtl) ? 1 : 0;
+    const dy = {
+      alphabetic: 0,
+      top: m.emAscent,
+      hanging: Math.fround(0.8 * m.ascent),
+      middle: (m.emAscent - m.emDescent) / 2,
+      ideographic: -m.descent,
+      bottom: -m.emDescent,
+    }[s.textBaseline];
+    return { dx: k * width, dy };
+  }
+
+  // ------------------------------------------------ not done
+
   drawImage() {
     throw notDone("draw a picture (drawImage)");
   }
@@ -926,10 +1186,11 @@ Object.defineProperties(CanvasRenderingContext2D.prototype, {
   },
   font: {
     get() {
-      return this.__s.font;
+      return serializeFont(this.__s.font);
     },
     set(v) {
-      this.__s.font = String(v);
+      const font = parseFont(v);
+      if (font) this.__s.font = font;
     },
   },
   letterSpacing: {
@@ -949,6 +1210,16 @@ Object.defineProperties(CanvasRenderingContext2D.prototype, {
     },
   },
 });
+
+/** What measureText() gives. */
+class TextMetrics {
+  constructor(values) {
+    Object.assign(this, values);
+  }
+}
+
+// Lines measured, by what was asked; forgotten when fonts are added.
+const measured = new Map();
 
 // ---------------------------------------------------------------- the element
 

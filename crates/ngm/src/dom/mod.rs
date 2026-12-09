@@ -15,7 +15,7 @@ mod list;
 mod paint;
 pub mod select;
 pub mod sheet;
-mod style;
+pub(crate) mod style;
 mod support;
 pub mod svg;
 

@@ -681,6 +681,8 @@ pub struct Instance {
     pub stylesheets: Vec<PathBuf>,
     /// Fonts the code handed over as bytes, by number.
     font_bytes: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
+    /// The faces handed to the renderer so far, for measuring text.
+    handed: Arc<Mutex<Vec<crate::fonts::Face>>>,
     /// For errors: where the compiled code came from.
     script: Script,
 }
@@ -710,6 +712,7 @@ impl Instance {
         let source = script.source(&script.entry)?;
         let font_bytes: Arc<Mutex<Vec<Arc<Vec<u8>>>>> = Arc::default();
         let bytes = font_bytes.clone();
+        let handed: Arc<Mutex<Vec<crate::fonts::Face>>> = Arc::default();
         let stylesheets = context.with(|ctx| -> Result<Vec<PathBuf>, String> {
             let globals = ctx.globals();
             let resolve = Function::new(ctx.clone(), |ctx: Ctx<'_>, spec: String, from: String| -> rquickjs::Result<String> {
@@ -782,6 +785,8 @@ impl Instance {
             globals.set("__ngm_color", color).map_err(|e| e.to_string())?;
             let path = Function::new(ctx.clone(), svg_path).map_err(|e| e.to_string())?;
             globals.set("__ngm_svg_path", path).map_err(|e| e.to_string())?;
+            let measure = measure_text(&ctx, handed.clone(), bytes.clone(), script.public.clone()).map_err(|e| e.to_string())?;
+            globals.set("__ngm_measure_text", measure).map_err(|e| e.to_string())?;
             ctx.eval::<(), _>(PRELUDE).map_err(|e| js_error(&ctx, e))?;
             ctx.eval::<(), _>(WEB).map_err(|e| js_error(&ctx, e))?;
             ctx.eval::<(), _>(INTL).map_err(|e| js_error(&ctx, e))?;
@@ -796,7 +801,7 @@ impl Instance {
             let files: Vec<String> = ctx.eval("__ngm_css_files").map_err(|e| js_error(&ctx, e))?;
             Ok(files.into_iter().map(PathBuf::from).collect())
         })?;
-        Ok(Instance { _runtime: runtime, context, stylesheets, font_bytes, script: script.clone() })
+        Ok(Instance { _runtime: runtime, context, stylesheets, font_bytes, handed, script: script.clone() })
     }
 
     /// Picks the composition (by id, or the first), gives it `props` (a
@@ -943,6 +948,7 @@ impl Instance {
             return Ok(Vec::new());
         }
         let faces = read_faces(&json, &self.font_bytes)?;
+        self.handed.lock().unwrap().extend(faces.iter().cloned());
         Ok(faces)
     }
 }
@@ -957,6 +963,51 @@ fn read_faces(json: &str, bytes: &Mutex<Vec<Arc<Vec<u8>>>>) -> Result<Vec<crate:
         }
     }
     Ok(faces)
+}
+
+/// `__ngm_measure_text(json)`: one line of a canvas's text, laid out as
+/// the renderer will lay it out (`Text::line_metrics`), with the fonts
+/// the code has added so far. The families come back as the fonts know
+/// them (`font`).
+fn measure_text<'js>(
+    ctx: &Ctx<'js>,
+    handed: Arc<Mutex<Vec<crate::fonts::Face>>>,
+    bytes: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
+    public: PathBuf,
+) -> rquickjs::Result<Function<'js>> {
+    struct Measurer {
+        text: crate::text::Text,
+        seen: std::collections::HashSet<String>,
+    }
+    let measurer: std::rc::Rc<std::cell::RefCell<Option<Measurer>>> = Default::default();
+    Function::new(ctx.clone(), move |ctx: Ctx<'_>, spec: String| -> rquickjs::Result<String> {
+        let run = || -> Result<String, String> {
+            let waiting: String = ctx
+                .eval("JSON.stringify(globalThis.__ngm_fonts || [])")
+                .map_err(|e| js_error(&ctx, e))?;
+            let mut faces = handed.lock().unwrap().clone();
+            faces.extend(read_faces(&waiting, &bytes)?);
+            let mut slot = measurer.borrow_mut();
+            let m = slot.get_or_insert_with(|| Measurer { text: crate::text::Text::default(), seen: Default::default() });
+            let new: Vec<crate::fonts::Face> = faces
+                .into_iter()
+                .filter(|f| m.seen.insert(format!("{}|{}|{}|{}|{}", f.family, f.src, f.weight, f.style, f.unicode_range)))
+                .collect();
+            if !new.is_empty() {
+                m.text.add_faces(new, &public)?;
+            }
+            let mut node: crate::display::TextNode = serde_json::from_str(&spec).map_err(|e| format!("measureText: {e}"))?;
+            node.font = node.font.map(|f| crate::dom::style::font_family(&f));
+            let metrics = m.text.line_metrics(&node)?;
+            if let Some(e) = m.text.take_error() {
+                return Err(e);
+            }
+            let mut out = serde_json::to_value(&metrics).map_err(|e| e.to_string())?;
+            out["font"] = serde_json::Value::String(node.font.unwrap_or_default());
+            Ok(out.to_string())
+        };
+        run().map_err(|e| rquickjs::Exception::throw_message(&ctx, &e))
+    })
 }
 
 #[cfg(test)]
@@ -1324,5 +1375,58 @@ mod tests {
         // React takes away the width it set; what the page set stays, changed.
         let next = json(3);
         assert!(next.contains(r#""s":{"color":"blue","filter":"blur(3px)","backgroundColor":"red"}"#), "{next}");
+    }
+
+    #[test]
+    fn canvas_text_is_measured_as_chromium_measures_it() {
+        let dir = temp("measure-text");
+        let path = write(
+            &dir,
+            "index.tsx",
+            r##"import { useEffect, useRef, useState } from "react";
+            import { Composition, registerRoot } from "remotion";
+            const FONTS = ["16px Arial", "bold 30px Helvetica", "italic 20px 'Times New Roman'", "24px Menlo", "20px sans-serif", "10px serif", "bold 18px Georgia"];
+            const Video = () => {
+              const ref = useRef(null);
+              const [rows, setRows] = useState([]);
+              useEffect(() => {
+                const c = ref.current.getContext("2d");
+                setRows(FONTS.map((f) => {
+                  c.font = f;
+                  const m = c.measureText("Hello gy");
+                  return [c.font, m.width, m.actualBoundingBoxLeft, m.actualBoundingBoxRight, m.actualBoundingBoxAscent, m.actualBoundingBoxDescent,
+                    m.fontBoundingBoxAscent, m.fontBoundingBoxDescent, m.hangingBaseline, m.alphabeticBaseline, m.ideographicBaseline];
+                }));
+              }, []);
+              return <div><canvas ref={ref} /><pre>{JSON.stringify(rows)}</pre></div>;
+            };
+            registerRoot(() => <Composition id="V" component={Video} width={320} height={180} fps={30} durationInFrames={1} />);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(None, None).unwrap();
+        let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
+        let json = serde_json::to_string(&dom).unwrap();
+        let at = json.find(r#""t":"pre","c":[""#).expect("no rows") + r#""t":"pre","c":[""#.len();
+        let text: String = serde_json::from_str(&format!("\"{}\"", &json[at..at + json[at..].find("\"]").unwrap()])).unwrap();
+        let rows: Vec<Vec<serde_json::Value>> = serde_json::from_str(&text).unwrap();
+        // Measured in Remotion's Chromium (macOS).
+        let chromium: &[(&str, [f64; 10])] = &[
+            ("16px Arial", [57.8046875, -1.28125, 57.6640625, 11.453125, 3.3671875, 14.0, 3.0, 11.199999809265137, 0.0, -3.0]),
+            ("bold 30px Helvetica", [116.689453125, -2.255859375, 116.1767578125, 21.591796875, 6.533203125, 28.0, 7.0, 22.399999618530273, 0.0, -7.0]),
+            ("italic 20px \"Times New Roman\"", [68.310546875, 0.52734375, 68.203125, 13.88671875, 4.31640625, 18.0, 4.0, 14.399999618530273, 0.0, -4.0]),
+            ("24px Menlo", [115.59375, -1.60546875, 114.65625, 18.3046875, 5.15625, 22.0, 6.0, 17.600000381469727, 0.0, -6.0]),
+            ("20px sans-serif", [72.255859375, -1.6015625, 72.080078125, 14.31640625, 4.208984375, 18.0, 4.0, 14.399999618530273, 0.0, -4.0]),
+            ("10px serif", [34.716796875, -0.1708984375, 34.658203125, 6.943359375, 2.158203125, 9.0, 2.0, 7.199999809265137, 0.0, -2.0]),
+            ("bold 18px Georgia", [75.6298828125, -0.6064453125, 75.955078125, 13.60546875, 3.90234375, 17.0, 4.0, 13.600000381469727, 0.0, -4.0]),
+        ];
+        for (row, (font, want)) in rows.iter().zip(chromium) {
+            assert_eq!(row[0].as_str(), Some(*font));
+            let got: Vec<f64> = row[1..].iter().map(|v| v.as_f64().unwrap()).collect();
+            for (g, w) in got.iter().zip(want) {
+                assert!((g - w).abs() < 1e-3, "{font}: {got:?}, Chromium {want:?}");
+            }
+        }
+        assert_eq!(rows.len(), chromium.len());
     }
 }

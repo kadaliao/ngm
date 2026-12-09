@@ -704,6 +704,27 @@ pub struct Text {
     box_fonts: HashMap<(String, u32, u32, bool), (f64, f64)>,
 }
 
+/// One line of text as a canvas's `measureText()` sees it, in pixels:
+/// along the line from where it starts, up and down from its baseline.
+#[derive(serde::Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LineMetrics {
+    /// The advance of all of it, spaces at the end too.
+    pub width: f64,
+    /// The glyphs' outlines: their leftmost and rightmost x, and how far
+    /// they reach above the baseline and below it.
+    pub ink: [f64; 4],
+    /// The primary font's ascent and descent, rounded.
+    pub ascent: f64,
+    pub descent: f64,
+    /// Its typographic ascent and descent made to add up to the size
+    /// (`textBaseline` top, middle and bottom).
+    pub em_ascent: f64,
+    pub em_descent: f64,
+    /// The baseline's distance below the top of the text laid out.
+    pub baseline: f64,
+}
+
 /// Chromium on macOS gives Times, Helvetica and Courier 15% more ascent
 /// than the fonts say, "to closely match the vertical metrics of their
 /// Microsoft counterparts" (Blink's font_metrics.cc): their lines are taller
@@ -1042,6 +1063,83 @@ impl Text {
         let first = layout.lines().next()?.metrics().baseline as f64;
         let last = layout.lines().last()?.metrics().baseline as f64;
         Some((y + first, y + last))
+    }
+
+    /// One line of text as a canvas measures and places it (Chromium on
+    /// macOS, measured): the text laid out as it is, its primary font
+    /// that of a space in its families.
+    pub fn line_metrics(&mut self, node: &TextNode) -> Result<LineMetrics, String> {
+        use skrifa::raw::TableProvider;
+        use skrifa::MetadataProvider;
+        let primary = TextNode { text: " ".into(), spans: Vec::new(), ..node.clone() };
+        let (ascent, descent, em) = {
+            let layout = self.layout(&primary);
+            let run = layout
+                .lines()
+                .flat_map(|l| l.items().collect::<Vec<_>>())
+                .find_map(|i| match i {
+                    PositionedLayoutItem::GlyphRun(r) => Some(r),
+                    _ => None,
+                })
+                .ok_or_else(|| format!("no font for the canvas's font {:?}", node.font.as_deref().unwrap_or(DEFAULT_FONT)))?;
+            let r = run.run();
+            let m = r.font_metrics();
+            let (ascent, descent) = ((m.ascent as f64).round(), (m.descent.abs() as f64).round());
+            let data = r.font();
+            let size = r.font_size() as f64;
+            // The OS/2 table's typographic ascent and descent, else the
+            // ones above, made to add up to the size (Blink's
+            // NormalizedTypoAscentAndDescent), the ascent in 1/64 px.
+            let typo = skrifa::FontRef::from_index(data.data.as_ref(), data.index)
+                .ok()
+                .and_then(|f| {
+                    let upem = f.head().ok()?.units_per_em() as f64;
+                    let os2 = f.os2().ok()?;
+                    let (a, d) = (os2.s_typo_ascender() as f64, -(os2.s_typo_descender() as f64));
+                    (a + d > 0.0).then_some((a * size / upem, d * size / upem))
+                })
+                .unwrap_or((ascent, descent));
+            let em_ascent = if typo.0 + typo.1 > 0.0 { (typo.0 * size / (typo.0 + typo.1) * 64.0).round() / 64.0 } else { 0.0 };
+            (ascent, descent, (em_ascent, size - em_ascent))
+        };
+        let layout = self.layout(node);
+        let Some(line) = layout.lines().next() else {
+            return Ok(LineMetrics { width: 0.0, ink: [0.0; 4], ascent, descent, em_ascent: em.0, em_descent: em.1, baseline: ascent });
+        };
+        let lm = line.metrics();
+        let baseline = lm.baseline as f64;
+        // The glyphs' outlines, bounded tightly in font units (as
+        // CoreText bounds them for Skia; the glyf table's boxes take in
+        // off-curve points, and outlines scaled to the size are on 1/64 px).
+        let mut ink = [f64::MAX, f64::MIN, f64::MIN, f64::MIN];
+        for item in line.items() {
+            let PositionedLayoutItem::GlyphRun(run) = item else { continue };
+            let r = run.run();
+            let data = r.font();
+            let Ok(font) = skrifa::FontRef::from_index(data.data.as_ref(), data.index) else { continue };
+            let Ok(head) = font.head() else { continue };
+            let k = r.font_size() as f64 / head.units_per_em() as f64;
+            let coords: Vec<skrifa::instance::NormalizedCoord> = r.normalized_coords().iter().map(|c| skrifa::instance::NormalizedCoord::from_bits(c.to_bits())).collect();
+            let glyphs = font.outline_glyphs();
+            for g in run.positioned_glyphs() {
+                let Some(outline) = glyphs.get(skrifa::GlyphId::new(g.id)) else { continue };
+                let mut pen = Pen(BezPath::new());
+                let settings = skrifa::outline::DrawSettings::unhinted(skrifa::instance::Size::unscaled(), skrifa::instance::LocationRef::new(&coords));
+                if outline.draw(settings, &mut pen).is_err() || pen.0.elements().is_empty() {
+                    continue;
+                }
+                let b = pen.0.bounding_box();
+                let (x, up) = (g.x as f64, baseline - g.y as f64);
+                ink[0] = ink[0].min(x + b.x0 * k);
+                ink[1] = ink[1].max(x + b.x1 * k);
+                ink[2] = ink[2].max(up + b.y1 * k);
+                ink[3] = ink[3].max(-(up + b.y0 * k));
+            }
+        }
+        if ink[0] > ink[1] {
+            ink = [0.0; 4];
+        }
+        Ok(LineMetrics { width: lm.advance as f64, ink, ascent, descent, em_ascent: em.0, em_descent: em.1, baseline })
     }
 
     /// The ascent, descent and x-height of the font of the text's first

@@ -1759,7 +1759,7 @@ fn font_size(v: &str, parent: f32, root: f32, viewport: (f32, f32)) -> Option<f3
 
 /// A font-family list as the fonts know it: quotes off, CSS's generic
 /// names mapped to the system's.
-fn font_family(v: &str) -> String {
+pub(crate) fn font_family(v: &str) -> String {
     css::split(v, ',')
         .into_iter()
         // Chromium doesn't know the ui- families (only Safari does), so
