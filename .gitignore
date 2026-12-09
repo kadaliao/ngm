@@ -4,3 +4,4 @@ target/
 *.png
 node_modules/
 out/
+!bench/remotion/public/*.png

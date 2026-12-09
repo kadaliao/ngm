@@ -128,6 +128,12 @@ pub struct Shown {
 }
 
 impl Shown {
+    /// The same samples, their colors taken as sRGB's (what Chromium
+    /// draws on a canvas): the matrix only.
+    pub fn unmanaged(self) -> Shown {
+        Shown { primaries: Primaries::Bt709, transfer: Transfer::Srgb, ..self }
+    }
+
     /// From what CoreVideo attaches to a decoded frame (its names), as
     /// Chromium reads it: what is left out of primaries is SMPTE C for
     /// BT.601 and BT.709 otherwise, of the transfer sRGB's (measured with

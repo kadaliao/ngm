@@ -64,6 +64,10 @@ pub enum Decode {
     Offthread,
     /// Chromium's `<video>` (Remotion's `<Html5Video>`).
     Browser,
+    /// Chromium's `<video>` drawn on a canvas (`onVideoFrame`): made RGB
+    /// as for the page, but its colors not managed (measured: the matrix
+    /// only, as if it were sRGB).
+    Canvas,
 }
 
 /// How a reader makes its frames RGB.
@@ -74,8 +78,8 @@ enum Making {
     Decoder,
     /// swscale's tables, as Remotion's process.
     Swscale(yuv::Colors),
-    /// As Chromium does.
-    Browser(yuv::Shown),
+    /// As Chromium does; with its colors managed, or not (on a canvas).
+    Browser(yuv::Shown, bool),
 }
 
 impl Info {
@@ -88,8 +92,8 @@ impl Info {
             (Decode::Offthread, true, _) => Making::Swscale(yuv::Colors::remotion(self.samples.matrix, self.samples.full, rows)),
             // Chromium shows a VP9 with alpha another way, unmeasured
             // (mid-tones darker than `yuv::Browser`'s): ffmpeg's for now.
-            (Decode::Browser, true, Some(shown)) if !self.samples.alpha => Making::Browser(shown),
-            (Decode::Browser, true, _) => Making::Decoder,
+            (Decode::Browser | Decode::Canvas, true, Some(shown)) if !self.samples.alpha => Making::Browser(shown, decode == Decode::Browser),
+            (Decode::Browser | Decode::Canvas, true, _) => Making::Decoder,
         }
     }
 }
@@ -683,7 +687,7 @@ mod av {
             // filtered down the frame).
             let format = match making {
                 Making::Swscale(yuv::Colors { full: true, .. }) => *b"420f",
-                Making::Swscale(_) | Making::Browser(_) => *b"420v",
+                Making::Swscale(_) | Making::Browser(..) => *b"420v",
                 Making::Decoder => *b"BGRA",
             };
             let settings = dictionary(&[(unsafe { kCVPixelBufferPixelFormatTypeKey }, number_u32(u32::from_be_bytes(format)))]);
@@ -775,7 +779,8 @@ mod av {
                         let planes = yuv::Planes { luma, luma_stride, chroma: yuv::Chroma::Interleaved { cbcr, stride } };
                         Ok(yuv_to_rgba(&planes, self.tables.as_ref().expect("swscale's tables"), w, h, self.turns))
                     }
-                    (Making::Browser(_), b"420v" | b"420f") => Reader::shown(img, &format == b"420f").map(|shown| {
+                    (Making::Browser(_, managed), b"420v" | b"420f") => Reader::shown(img, &format == b"420f").map(|shown| {
+                        let shown = if managed { shown } else { shown.unmanaged() };
                         if self.browser.as_ref().is_none_or(|(s, _)| *s != shown) {
                             self.browser = Some((shown, yuv::Browser::new(shown)));
                         }
@@ -1048,7 +1053,7 @@ mod ff {
             if let Some(d) = info.ffmpeg.as_ref().and_then(|f| f.decoder) {
                 cmd.args(["-c:v", d]);
             }
-            if let Making::Browser(_) = making {
+            if let Making::Browser(..) = making {
                 cmd.arg("-noautorotate");
             }
             cmd.args(["-ss", &format!("{from:.6}")]).arg("-i").arg(path);
@@ -1063,11 +1068,11 @@ mod ff {
                 }
                 // The decoder's own samples (yuv420p or yuvj420p), as
                 // stored: the stream's size before it is turned.
-                Making::Browser(shown) => {
+                Making::Browser(shown, managed) => {
                     if info.turns % 2 == 1 {
                         size = (size.1, size.0);
                     }
-                    browser = Some(yuv::Browser::new(shown));
+                    browser = Some(yuv::Browser::new(if managed { shown } else { shown.unmanaged() }));
                 }
                 Making::Decoder => {
                     cmd.args(["-pix_fmt", "rgba"]);

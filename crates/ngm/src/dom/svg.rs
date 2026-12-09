@@ -1254,7 +1254,7 @@ impl Lower<'_, '_> {
             .iter()
             .filter_map(|n| match n {
                 Node::Path { d, .. } => BezPath::from_svg(d).ok().map(|p| p.bounding_box()),
-                Node::Image { x, y, width, height, .. } => Some(Rect::new(*x, *y, x + width, y + height)),
+                Node::Image { area: Some([x, y, width, height]), .. } | Node::Image { x, y, width, height, .. } => Some(Rect::new(*x, *y, x + width, y + height)),
                 Node::Text(t) => Some(self.text.borrow_mut().bounds(t)),
                 Node::Group(g) => self.bounds(&g.children).map(|b| g.transform().transform_rect_bbox(b)),
                 _ => None,
@@ -1525,7 +1525,7 @@ impl Lower<'_, '_> {
             Rect::new(ix, iy, ix + iw, iy + ih)
         };
         let pixelated = prop(el, "imageRendering").is_some_and(|v| matches!(v.trim(), "pixelated" | "crisp-edges"));
-        let image = Node::Image { src: src.to_string(), x: placed.x0, y: placed.y0, width: placed.width(), height: placed.height(), opacity: 1.0, repeat: None, pixelated };
+        let image = Node::Image { src: src.to_string(), x: placed.x0, y: placed.y0, width: placed.width(), height: placed.height(), opacity: 1.0, repeat: None, pixelated, area: None, smoothing: None, upload: None, snap: None };
         let frame = Rect::new(x, y, x + w, y + h);
         if placed.x0 < frame.x0 - 1e-9 || placed.y0 < frame.y0 - 1e-9 || placed.x1 > frame.x1 + 1e-9 || placed.y1 > frame.y1 + 1e-9 {
             // slice: what falls outside the box isn't drawn.

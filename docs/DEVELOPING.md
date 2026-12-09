@@ -188,6 +188,8 @@ until explained:
 | Vertical | bench/remotion | 0 | 0.20 |
 | Punctuation | bench/remotion | 0 | 0.43 |
 | Fallback | bench/remotion | 0 | 0.79 |
+| CanvasImages | bench/remotion | 0 | 0.09 |
+| Frames | bench/media | 30 | 0.00 |
 
 The largest left are Fallback (Chalkduster's chalk texture made bold,
 emoji), Decorations and Perspective. `bench/media` needs its files
@@ -526,6 +528,38 @@ are noise: look at `uptime` first.
   (the em ascent and descent are the OS/2 table's typographic ones made
   to add up to the size, the ascent in 1/64 px). Text wider than
   `maxWidth` is squeezed across, from where it starts.
+- **Pictures on a canvas, measured from Chromium** (`canvas.js`
+  `drawImage`, `uploadFor`; `render::Painter::upload`, `scaled`). A
+  picture is a file the renderer reads (`__ngm_image` finds it as an
+  `<img>`'s and gives its size; `new Image()` reads it when `src` is set,
+  and `load` fires on the next turn, as does a React `<img>`'s `onLoad`).
+  A part of it is drawn by placing the whole so the part fills the
+  destination, cut to that (Chromium reads past the part's edges); a part
+  reaching out of the picture is cut to it first, the destination in
+  proportion. Drawn without anti-aliasing unless turned or under a pixel:
+  the pixels whose centers are inside, and on the picture's own edges
+  (not a part's cut ones) each such pixel by how much is covered (0.7
+  stays 0.7, 0.3 isn't drawn; `snap`). It is drawn from what cc's decode
+  cache uploads: the picture halved as often as the draw's scale allows
+  (each side rounded up), the whole picture for a part; made bilinearly
+  and rounded at `low` (1px stripes halve to 128), as Skia's mipmaps at
+  `medium` and `high` (127), by nearest pixels without smoothing (the even
+  ones). One upload per picture: a later draw uses it if it is the whole
+  picture, or as small and smoothed enough (never nearest from a smoothed
+  one), else replaces it, so a part drawn first leaves later shrunk draws
+  unhalved. Sampled bilinearly, nearest, or bicubically at `high`
+  (Vello's); a GPU sampler takes coordinates in 1/256 texel, so nearest
+  sampling rounds there first (`fine.wgsl`). Another canvas is its nodes
+  as a bitmap group, read bilinearly as the page reads a canvas.
+- **A video's frame on a canvas** (`onVideoFrame`, or a `<Video>`'s ref
+  given to `drawImage`): `video.js` calls `onVideoFrame` on the next
+  turn after the frame renders, with a picture of the frame shown
+  (`ngm-video:` source, as the page's). An `<OffthreadVideo>`'s is a
+  picture like any other (swscale's colors, uploads halved). A
+  `<Video>`'s Chromium makes RGB as for the page, but leaves its colors
+  unmanaged (`Decode::Canvas`, `Shown::unmanaged`: the matrix only, as
+  if it were sRGB; measured with H.264, HEVC and VP9, tagged or not,
+  either range: every pixel the same), and draws it unhalved.
 - **A canvas is drawn as Chromium composites it**: a group with `bitmap`
   goes the way of a group in perspective, into a cell a pixel to a pixel
   and clipped to the bitmap, then `warp` reads it into place bilinearly,
@@ -965,11 +999,14 @@ are noise: look at `uptime` first.
 
 - On a `<canvas>`: `strokeText`, text in a font sized or weighted from
   the canvas element's (`em`, `%`, `larger`, `bolder`) or with
-  small-caps, stretch, right to left; pictures (`drawImage`), patterns,
-  shadows, filters,
+  small-caps, stretch, right to left; an SVG picture or an ImageBitmap
+  drawn on it (`drawImage`), patterns, shadows, filters,
   `isPointInPath`, and `source-in`, `source-out` or `destination-atop`
   inside a `clip()`; all stop the render. Reading its pixels back can't
-  be done.
+  be done. Chromium's decode cache keeps a picture's upload from frame to
+  frame (`canvas.js` `uploadFor`); ngm forgets it at each frame, so a
+  draw that in Chromium reuses an upload from an earlier frame comes out
+  as the frame's first draw of it.
 - Counters (`counter()` in `content`, and `counter-reset`,
   `-increment` or `-set` of `list-item`, which would renumber list
   items), pictures in `content`, `::first-line`, `::first-letter`,

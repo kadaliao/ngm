@@ -5,7 +5,7 @@
 
 import { createContext } from "react";
 import Reconciler from "react-reconciler";
-import { CanvasElement } from "./canvas.js";
+import { CanvasElement, ImageElement } from "./canvas.js";
 import { Element } from "./element.js";
 import { DefaultEventPriority, LegacyRoot } from "react-reconciler/constants";
 
@@ -31,7 +31,7 @@ const config = {
   NotPendingTransition: null,
   HostTransitionContext: createContext(null),
 
-  createInstance: (type, props) => (type === "canvas" ? new CanvasElement(props) : new Element(type, props)),
+  createInstance: (type, props) => (type === "canvas" ? new CanvasElement(props) : type === "img" ? new ImageElement(props) : new Element(type, props)),
   createTextInstance: (text) => ({ text }),
   appendInitialChild: (parent, child) => parent.children.push(child),
   appendChild: (parent, child) => {

@@ -74,6 +74,11 @@ under the Unlicense), as published on crates.io, with these changes:
   (unpremultiplied, then premultiplied and held in 8 bits again), put
   down, and the result held in 8 bits. `src/cpu/coarse.rs` writes the
   blend word too (the CPU fine stage doesn't do layers).
+- Nearest-neighbor image sampling (`IMAGE_QUALITY_LOW` in
+  `shader/fine.wgsl`) rounds the coordinate to 1/256 of a texel first, as
+  a GPU's sampler takes it: a pixel center that is a rounding error short
+  of a texel's edge (a picture at 0.3 from 500.4: 16.99999) is in the
+  next texel, as in Chromium, not every third column off.
 
 ## vello 0.12.1 and vello_encoding 0.12.1
 

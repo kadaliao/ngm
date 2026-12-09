@@ -10,6 +10,7 @@ import { Patterns } from "./Patterns";
 import { Vertical } from "./Vertical";
 import { Punctuation } from "./Punctuation";
 import { Fallback } from "./Fallback";
+import { CanvasImages } from "./CanvasImages";
 import { Grids } from "./Grids";
 import { Leading } from "./Leading";
 import { Perspective } from "./Perspective";
@@ -44,6 +45,7 @@ export const Root = () => (
     <Composition id="Vertical" component={Vertical} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Punctuation" component={Punctuation} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Fallback" component={Fallback} durationInFrames={30} fps={30} width={1600} height={720} />
+    <Composition id="CanvasImages" component={CanvasImages} durationInFrames={30} fps={30} width={1280} height={720} />
     <Composition id="Leading" component={Leading} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Stage" component={Stage} durationInFrames={30} fps={30} width={640} height={360} />
     <Composition id="Canvas" component={Canvas} durationInFrames={60} fps={30} width={1920} height={1080} />

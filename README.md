@@ -319,16 +319,25 @@ is the test (`./make-assets.sh` makes its files).
 dashes), transforms, linear, radial and conic gradients, clips,
 `globalAlpha` and the composite operations, and text: `fillText` (with
 `textAlign`, `textBaseline`, `maxWidth`, `letterSpacing`) and
-`measureText`, whose numbers are Chromium's to the font unit. What is
-drawn is kept as shapes, and drawn into a picture as big as the canvas's
-bitmap, which goes in the canvas's box as Chromium puts it there (scaled
-bilinearly, `object-fit` applies). `strokeText`, a font sized from the
-canvas element's (`2em`, `larger`), pictures (`drawImage`), patterns,
-shadows and filters on a canvas aren't done yet and stop the render; so
-does reading
-its pixels back (`getImageData`, `toDataURL`), which ngm can't do: it draws
-on the GPU after the frame is made. WebGL is an error.
-[`Canvas.tsx`](bench/remotion/src/Canvas.tsx) is the test (about 0.5/255).
+`measureText`, whose numbers are Chromium's to the font unit; pictures
+(`drawImage` of a `new Image()`, an `<img>`, another canvas or an
+`OffscreenCanvas`; whole or in part, with `imageSmoothingEnabled` and
+`imageSmoothingQuality`), sampled, shrunk and edged as Chromium draws
+them, and video frames (`onVideoFrame` of `<OffthreadVideo>` and
+`<Video>`, in Chromium's colors for each). A picture set as `src` is read
+at once (one that can't be had stops the render) and its `load` fires on
+the next turn, an `<img>`'s `onLoad` too. What is drawn is kept as shapes, and drawn into a picture as big as
+the canvas's bitmap, which goes in the canvas's box as Chromium puts it
+there (scaled bilinearly, `object-fit` applies). `strokeText`, a font
+sized from the canvas element's (`2em`, `larger`), an SVG picture drawn
+on a canvas, patterns, shadows and filters on a canvas
+aren't done yet and stop the render; so does reading its pixels back
+(`getImageData`, `toDataURL`), which ngm can't do: it draws on the GPU
+after the frame is made. WebGL is an error.
+[`Canvas.tsx`](bench/remotion/src/Canvas.tsx),
+[`CanvasImages.tsx`](bench/remotion/src/CanvasImages.tsx) and
+[`Frames.tsx`](bench/media/src/Frames.tsx) are the tests (about 0.2/255,
+0.1/255 and 0).
 
 A ref to an element is an element, as on a page: what an effect sets on
 it (`ref.current.style.filter = …`, `style.setProperty()`, `textContent`,
@@ -540,7 +549,7 @@ ffmpeg), on the dense scene:
   to three people; larger for-profit companies need a paid company license.
 
 What Remotion has that ngm doesn't: the whole web platform (all of CSS,
-packages that need the DOM, pictures on a `<canvas>`, Lottie,
+packages that need the DOM, filters and patterns on a `<canvas>`, Lottie,
 WebGL), its other
 `@remotion/*` packages, a preview studio, cloud rendering, and years of use
 in production. ngm draws the part of CSS listed under "Using it", and nothing

@@ -203,8 +203,42 @@ pub enum Node {
         /// (`image-rendering: pixelated`).
         #[serde(default)]
         pixelated: bool,
+        /// Drawn only in this rectangle (a canvas's `drawImage` of a part
+        /// of a picture: it is placed so that the part fills it).
+        #[serde(default)]
+        area: Option<[f64; 4]>,
+        /// How a canvas samples it; None for a page's picture.
+        #[serde(default)]
+        smoothing: Option<Smoothing>,
+        /// What a canvas draws it from: the picture halved this many times,
+        /// made as Chromium's decode cache makes it for that quality (`low`
+        /// scaled bilinearly, `medium` Skia's mipmaps, `none` nearest
+        /// pixels; `canvas.js` `uploadFor`). None: chosen by its scale, as
+        /// for a page's picture.
+        #[serde(default)]
+        upload: Option<(u32, Smoothing)>,
+        /// Drawn without anti-aliasing, as a canvas's `drawImage` is
+        /// unless the picture is turned or less than a pixel across: on
+        /// the pixels whose centers are in its area; and on the sides
+        /// marked (left, top, right, bottom: the picture's own edges, not
+        /// where a part of it is cut out), each pixel of the edge by how
+        /// much of it the area covers (measured in Chromium's canvas: a
+        /// pixel covered 0.7 is 0.7, one covered 0.3 not drawn).
+        #[serde(default)]
+        snap: Option<[bool; 4]>,
     },
     Group(Group),
+}
+
+/// A canvas's `imageSmoothingQuality`, or `None` when
+/// `imageSmoothingEnabled` is false.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Smoothing {
+    None,
+    Low,
+    Medium,
+    High,
 }
 
 #[derive(Deserialize, Debug, Clone)]

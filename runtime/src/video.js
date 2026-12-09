@@ -2,7 +2,8 @@
 // behavior follow the conventions Remotion made common, so components move
 // between the two with their imports changed.
 
-import { createContext, createElement as h, Fragment, useContext } from "react";
+import { createContext, createElement as h, Fragment, useContext, useEffect } from "react";
+import { VideoFrameImage } from "./canvas.js";
 
 // ---------------------------------------------------------------- context
 
@@ -179,6 +180,7 @@ export function Audio(props) {
 /** A video file's frames, drawn like an <img> (object-fit applies), and its sound. */
 export function Video(props) {
   const m = useMedia("Video", props);
+  useVideoFrame(props, m, "browser");
   return m && h("video", { ...own(props), ...m });
 }
 
@@ -186,7 +188,23 @@ export function Video(props) {
  * (Chromium's <video> does it differently). */
 export function OffthreadVideo(props) {
   const m = useMedia("OffthreadVideo", props);
+  useVideoFrame(props, m, "offthread");
   return m && h("video", { ...own(props), ...m, "data-ngm-decode": "offthread" });
+}
+
+/**
+ * `onVideoFrame`: called once the frame shown is ready, with it as a
+ * picture a canvas's `drawImage` takes (Remotion's is an <img> for
+ * <OffthreadVideo>, the <video> for <Video>).
+ */
+function useVideoFrame(props, m, decode) {
+  const call = props.onVideoFrame;
+  const time = m?.["data-ngm-time"];
+  useEffect(() => {
+    if (typeof call !== "function" || time === undefined) return;
+    const t = setTimeout(() => call(new VideoFrameImage(props.src, time, decode)), 0);
+    return () => clearTimeout(t);
+  }, [call, props.src, time, decode]);
 }
 
 export const Html5Video = Video;

@@ -11,6 +11,7 @@ import * as React from "react";
 import { createElement as h, Fragment } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 import { createRoot, serialize } from "./host.js";
+import { newFrame } from "./canvas.js";
 import { flat } from "./draw.js";
 import { TimelineContext, setInputProps, pendingRenders } from "./video.js";
 import * as video from "./video.js";
@@ -173,6 +174,7 @@ globalThis.__ngm_frame = (i) => {
     return JSON.stringify({ nodes: flat([c.render(i / c.fps, info)]) });
   }
   root ??= createRoot();
+  newFrame();
   const config = { id: c.id, width: c.width, height: c.height, fps: c.fps, durationInFrames: frames, defaultProps: c.defaultProps ?? {}, props: c.props };
   const timeline = { frame: i, config };
   // As Remotion's own: the composition's children are flex items in a

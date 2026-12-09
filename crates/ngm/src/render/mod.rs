@@ -181,6 +181,46 @@ fn halved(image: &ImageData) -> ImageData {
     ImageData { data: Blob::new(Arc::new(out)), format: ImageFormat::Rgba8, alpha_type: ImageAlphaType::AlphaPremultiplied, width: w2 as u32, height: h2 as u32 }
 }
 
+/// `image` scaled to its size halved `level` times (each side rounded up,
+/// as cc's MipMapUtil has it), as Skia's `scalePixels` scales it: each
+/// pixel read at its center, bilinearly from premultiplied values and
+/// rounded to the nearest; or, `nearest`, the pixel under its center (one
+/// whose center is on a pixel's edge takes the pixel before: 1px stripes
+/// halved are their even columns, measured).
+fn scaled(image: &ImageData, level: u32, nearest: bool) -> ImageData {
+    let (w, h) = (image.width as usize, image.height as usize);
+    let at_level = |size: usize| ((size + (1 << level) - 1) >> level).max(1);
+    let (w2, h2) = (at_level(w), at_level(h));
+    let (kx, ky) = (w as f64 / w2 as f64, h as f64 / h2 as f64);
+    let src = image.data.data();
+    let straight = image.alpha_type == ImageAlphaType::Alpha;
+    let at = |x: usize, y: usize| -> [f64; 4] {
+        let i = (y.min(h - 1) * w + x.min(w - 1)) * 4;
+        let p = [src[i] as f64, src[i + 1] as f64, src[i + 2] as f64, src[i + 3] as f64];
+        if straight { [p[0] * p[3] / 255.0, p[1] * p[3] / 255.0, p[2] * p[3] / 255.0, p[3]] } else { p }
+    };
+    let mut out = vec![0u8; w2 * h2 * 4];
+    for y in 0..h2 {
+        for x in 0..w2 {
+            let (u, v) = ((x as f64 + 0.5) * kx, (y as f64 + 0.5) * ky);
+            let p = if nearest {
+                at((u.ceil() as usize).saturating_sub(1), (v.ceil() as usize).saturating_sub(1))
+            } else {
+                let (u, v) = ((u - 0.5).max(0.0), (v - 0.5).max(0.0));
+                let (x0, y0) = (u.floor() as usize, v.floor() as usize);
+                let (fx, fy) = (u - u.floor(), v - v.floor());
+                let (a, b, c, d) = (at(x0, y0), at(x0 + 1, y0), at(x0, y0 + 1), at(x0 + 1, y0 + 1));
+                std::array::from_fn(|k| (a[k] * (1.0 - fx) + b[k] * fx) * (1.0 - fy) + (c[k] * (1.0 - fx) + d[k] * fx) * fy)
+            };
+            let o = (y * w2 + x) * 4;
+            for k in 0..4 {
+                out[o + k] = p[k].round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    ImageData { data: Blob::new(Arc::new(out)), format: ImageFormat::Rgba8, alpha_type: ImageAlphaType::AlphaPremultiplied, width: w2 as u32, height: h2 as u32 }
+}
+
 /// Where `t` puts group `g` in the frame; a canvas that isn't turned,
 /// skewed or seen in perspective is put on whole pixels, as Chromium puts
 /// a picture's box (each edge rounded).
@@ -427,7 +467,7 @@ impl Painter {
                     add(transform.transform_rect_bbox(path.bounding_box().inflate(pad(style), pad(style))));
                 }
                 Node::Text(t) => add(transform.transform_rect_bbox(self.text.ink(t))),
-                Node::Image { repeat: Some([x, y, width, height]), .. } | Node::Image { x, y, width, height, .. } => {
+                Node::Image { repeat: Some([x, y, width, height]), .. } | Node::Image { area: Some([x, y, width, height]), .. } | Node::Image { x, y, width, height, .. } => {
                     add(transform.transform_rect_bbox(Rect::new(*x, *y, x + width, y + height)))
                 }
                 Node::Group(g) if g.flat() => {
@@ -528,7 +568,11 @@ impl Painter {
             let (time, rest) = rest.split_once('|').ok_or("a video source without a time")?;
             let (decode, path) = rest.split_once('|').ok_or("a video source without its decoding")?;
             let time: f64 = time.parse().map_err(|_| format!("video time {time:?}"))?;
-            let decode = if decode == "offthread" { crate::media::Decode::Offthread } else { crate::media::Decode::Browser };
+            let decode = match decode {
+                "offthread" => crate::media::Decode::Offthread,
+                "canvas" => crate::media::Decode::Canvas,
+                _ => crate::media::Decode::Browser,
+            };
             let readers = self.videos.entry(rest.to_string()).or_default();
             // The reader that gets there by reading on; or a new one; past a
             // few, the one used longest ago seeks.
@@ -597,6 +641,31 @@ impl Painter {
         Ok(brush)
     }
 
+    /// A canvas's upload of a picture, halved `level` times, as cc's decode
+    /// cache makes it: Skia's mipmaps for `medium` and `high`; scaled from
+    /// the picture to the size (each side rounded up), bilinearly and
+    /// rounded for `low`, by nearest pixels for `none`.
+    fn upload(&mut self, src: &str, level: u32, made: display::Smoothing) -> Result<ImageBrush, String> {
+        use display::Smoothing;
+        let nearest = match made {
+            Smoothing::Medium | Smoothing::High => return self.image_level(src, level),
+            Smoothing::Low => false,
+            Smoothing::None => true,
+        };
+        let key = (src.to_string(), level | if nearest { 2 << 16 } else { 1 << 16 });
+        if let Some(b) = self.images.get(&key) {
+            return Ok(b.clone());
+        }
+        let base = self.image(src)?;
+        let brush = ImageBrush::new(scaled(&base.image, level, nearest)).with_quality(ImageQuality::Medium);
+        // A video's frames (an <OffthreadVideo>'s, given by onVideoFrame)
+        // aren't kept: each is drawn once.
+        if !src.starts_with("ngm-video:") {
+            self.images.insert(key, brush.clone());
+        }
+        Ok(brush)
+    }
+
     fn shape(&mut self, scene: &mut Scene, node: &Node, transform: Affine) -> Result<(), String> {
         let draw = |scene: &mut Scene, shape: &dyn Fn(&mut Scene, Option<&Brush>, Option<(&Brush, &Stroke)>), style: &Style| -> Result<(), String> {
             let fill = style.fill.as_ref().map(|p| brush(p, style.opacity)).transpose()?;
@@ -642,31 +711,75 @@ impl Painter {
                 let color = display::color(t.color.as_deref().unwrap_or("white"))?;
                 self.text.draw(scene, t, transform, color, t.opacity.clamp(0.0, 1.0) as f32)
             }
-            Node::Image { src, x, y, width, height, opacity, repeat, pixelated } => {
+            Node::Image { src, x, y, width, height, opacity, repeat, pixelated, area, smoothing, upload, snap } => {
                 let mut brush = self.image(src)?;
                 let (w, h) = (brush.image.width as f64, brush.image.height as f64);
                 if w == 0.0 || h == 0.0 || *width <= 0.0 || *height <= 0.0 {
                     return Ok(());
                 }
+                let nearest = *pixelated || *smoothing == Some(display::Smoothing::None);
                 // Drawn at half its size or less (on the axis shrunk
                 // least), a picture is drawn from a copy halved as often as
                 // fits, as in Chromium; not a video's frame (a <video> in
-                // Chromium has no such copies).
+                // Chromium has no such copies), nor a part of a picture on
+                // a canvas (cc's decode cache uploads those whole).
                 let c = (transform * Affine::scale_non_uniform(width / w, height / h)).as_coeffs();
                 let shrink = 1.0 / c[0].hypot(c[1]).max(c[2].hypot(c[3]));
-                if shrink >= 2.0 && !*pixelated && !src.starts_with("ngm-video:") {
+                if let Some((level, made)) = upload.filter(|(level, _)| *level > 0) {
+                    brush = self.upload(src, level, made)?;
+                } else if upload.is_none() && shrink >= 2.0 && !nearest && !src.starts_with("ngm-video:") {
                     let level = (shrink.log2().floor() as u32).min((w.min(h) as u32).max(1).ilog2());
                     brush = self.image_level(src, level)?;
                 }
-                let brush = if *pixelated { brush.with_quality(ImageQuality::Low) } else { brush };
+                let brush = match smoothing {
+                    _ if nearest => brush.with_quality(ImageQuality::Low),
+                    Some(display::Smoothing::High) => brush.with_quality(ImageQuality::High),
+                    _ => brush,
+                };
                 let (w, h) = (brush.image.width as f64, brush.image.height as f64);
                 let place = Affine::translate((*x, *y)) * Affine::scale_non_uniform(width / w, height / h);
                 let brush = if *opacity < 1.0 { brush.multiply_alpha(opacity.max(0.0) as f32) } else { brush };
-                let (brush, area) = match repeat {
-                    Some([ax, ay, aw, ah]) => (brush.with_extend(Extend::Repeat), Rect::new(*ax, *ay, ax + aw, ay + ah)),
-                    None => (brush, Rect::new(*x, *y, x + width, y + height)),
+                let (brush, shape) = match (repeat, area) {
+                    (Some([ax, ay, aw, ah]), _) => (brush.with_extend(Extend::Repeat), Rect::new(*ax, *ay, ax + aw, ay + ah)),
+                    (None, Some([ax, ay, aw, ah])) => (brush, Rect::new(*ax, *ay, ax + aw, ay + ah)),
+                    (None, None) => (brush, Rect::new(*x, *y, x + width, y + height)),
                 };
-                scene.fill(Fill::NonZero, transform, &brush, Some(place), &area);
+                if let Some(own) = snap {
+                    // The pixels whose centers are in it (each edge
+                    // rounded, halves up); on the picture's own edges, a
+                    // pixel kept is drawn by how much of it is covered.
+                    let r = transform.transform_rect_bbox(shape);
+                    let round = |v: f64| (v + 0.5).floor();
+                    let mut keep = Rect::new(round(r.x0), round(r.y0), round(r.x1), round(r.y1));
+                    // Which side of the frame each of its sides is on.
+                    let mid = [
+                        Point::new(shape.x0, shape.center().y),
+                        Point::new(shape.center().x, shape.y0),
+                        Point::new(shape.x1, shape.center().y),
+                        Point::new(shape.center().x, shape.y1),
+                    ];
+                    for (side, at) in own.iter().zip(mid) {
+                        if !side {
+                            continue;
+                        }
+                        let p = transform * at;
+                        let near = |a: f64, b: f64| (a - b).abs() < 1e-6 * (1.0 + a.abs());
+                        if near(p.x, r.x0) {
+                            keep.x0 = keep.x0.max(r.x0);
+                        } else if near(p.x, r.x1) {
+                            keep.x1 = keep.x1.min(r.x1);
+                        } else if near(p.y, r.y0) {
+                            keep.y0 = keep.y0.max(r.y0);
+                        } else if near(p.y, r.y1) {
+                            keep.y1 = keep.y1.min(r.y1);
+                        }
+                    }
+                    if keep.x1 > keep.x0 && keep.y1 > keep.y0 {
+                        scene.fill(Fill::NonZero, Affine::IDENTITY, &brush, Some(transform * place), &keep);
+                    }
+                } else {
+                    scene.fill(Fill::NonZero, transform, &brush, Some(place), &shape);
+                }
                 Ok(())
             }
             Node::Group(_) => unreachable!("groups are walked, not drawn"),
@@ -1232,7 +1345,23 @@ fn effect_groups(nodes: &[Node]) -> Vec<&Group> {
 
 #[cfg(test)]
 mod tests {
-    use super::{in_frame, needed, pack, raster_rows, Affine, Clip, Effect, Needed, Rect};
+    use super::{halved, in_frame, needed, pack, raster_rows, scaled, Affine, Arc, Blob, Clip, Effect, ImageAlphaType, ImageData, ImageFormat, Needed, Rect};
+
+    #[test]
+    fn canvas_uploads_are_made_as_cc_makes_them() {
+        // 1px stripes, black first, 4 by 2.
+        let px: Vec<u8> = (0..8).flat_map(|i| if i % 2 == 0 { [0, 0, 0, 255] } else { [255, 255, 255, 255] }).collect();
+        let image = ImageData { data: Blob::new(Arc::new(px)), format: ImageFormat::Rgba8, alpha_type: ImageAlphaType::Alpha, width: 4, height: 2 };
+        let row = |d: &ImageData| d.data.data().chunks(4).map(|p| p[0]).collect::<Vec<_>>();
+        // Bilinearly: gray, rounded up (Chromium's 128); Skia's mipmaps round down.
+        assert_eq!(row(&scaled(&image, 1, false)), [128, 128]);
+        assert_eq!(row(&halved(&image)), [127, 127]);
+        // Nearest: the even columns.
+        assert_eq!(row(&scaled(&image, 1, true)), [0, 0]);
+        // Sides rounded up: 4 by 2 halved twice is 1 by 1.
+        let twice = scaled(&image, 2, false);
+        assert_eq!((twice.width, twice.height), (1, 1));
+    }
 
     #[test]
     fn clips_only_where_they_cut() {

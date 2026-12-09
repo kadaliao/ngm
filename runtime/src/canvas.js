@@ -7,10 +7,14 @@
 // Text is laid out by the renderer's text engine, as the page's text is
 // (`__ngm_measure_text` measures it the same way).
 //
-// What isn't done throws, saying what: stroked text, pictures, patterns,
-// shadows, filters, reading pixels back.
+// Pictures (`drawImage`) are files the renderer reads, placed as Chromium
+// places them; a canvas drawn on another is its nodes, read as a picture.
+//
+// What isn't done throws, saying what: stroked text, patterns, shadows,
+// filters, videos, reading pixels back.
 
 import { Element } from "./element.js";
+import { getMediaInfo } from "./video.js";
 
 const TAU = Math.PI * 2;
 const IDENTITY = [1, 0, 0, 1, 0, 0];
@@ -996,11 +1000,62 @@ export class CanvasRenderingContext2D extends PathMethods(Object) {
     return { dx: k * width, dy };
   }
 
+  // ------------------------------------------------ pictures
+
+  drawImage(source, ...args) {
+    if (args.length !== 2 && args.length !== 4 && args.length !== 8) throw new TypeError(`drawImage: ${args.length + 1} arguments; it takes 3, 5 or 9`);
+    const from = sourceOf(source);
+    if (!from) return;
+    const { w, h } = from;
+    let [sx, sy, sw, sh, dx, dy, dw, dh] = (args.length === 2 ? [0, 0, w, h, args[0], args[1], w, h] : args.length === 4 ? [0, 0, w, h, ...args] : args).map(Number);
+    if (!finite(sx, sy, sw, sh, dx, dy, dw, dh)) return;
+    // Rectangles of negative size are the same rectangles the right way
+    // round (the picture isn't flipped).
+    if (sw < 0) [sx, sw] = [sx + sw, -sw];
+    if (sh < 0) [sy, sh] = [sy + sh, -sh];
+    if (dw < 0) [dx, dw] = [dx + dw, -dw];
+    if (dh < 0) [dy, dh] = [dy + dh, -dh];
+    if (!dw || !dh || !sw || !sh) return;
+    // Where the picture goes: the part asked for fills the destination.
+    const kx = dw / sw;
+    const ky = dh / sh;
+    const ox = dx - sx * kx;
+    const oy = dy - sy * ky;
+    // A part reaching out of the picture is cut to it, the destination in
+    // proportion.
+    if (sx < 0 || sy < 0 || sx + sw > w || sy + sh > h) {
+      const x0 = Math.max(sx, 0), y0 = Math.max(sy, 0), x1 = Math.min(sx + sw, w), y1 = Math.min(sy + sh, h);
+      if (x1 <= x0 || y1 <= y0) return;
+      [sx, sy, sw, sh] = [x0, y0, x1 - x0, y1 - y0];
+      [dx, dy, dw, dh] = [ox + sx * kx, oy + sy * ky, sw * kx, sh * ky];
+    }
+    const s = this.__s;
+    const smoothing = s.smoothing ? s.smoothingQuality : "none";
+    // Which sides are the picture's own (not cut by the part).
+    const same = (a, b) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(b));
+    const own = [same(sx, 0), same(sy, 0), same(sx + sw, w), same(sy + sh, h)];
+    const whole = own.every(Boolean);
+    if (from.path) {
+      // Chromium reads around the part too (it doesn't clamp to it), and
+      // draws without anti-aliasing unless the picture is turned or under
+      // a pixel across, but for the picture's own edges.
+      const node = { k: "image", src: from.path, x: ox, y: oy, width: w * kx, height: h * ky, smoothing, opacity: s.alpha };
+      node.upload = from.unscaled ? [0, smoothing === "high" ? "medium" : smoothing] : uploadFor(from.path, w, h, whole, s.m, kx, ky, smoothing);
+      if (!antialiased(s.m, dw, dh)) node.snap = own;
+      if (!whole) node.area = [dx, dy, dw, dh];
+      return this.__draw(node, s.m);
+    }
+    // A canvas: what is on it now, as a picture of its bitmap.
+    const nodes = from.canvas.__context?.__nodes ?? [];
+    if (!nodes.length) return;
+    let node = { k: "group", bitmap: [w, h], pixelated: smoothing === "none", matrix: [kx, 0, 0, ky, ox, oy], children: JSON.parse(JSON.stringify(nodes)) };
+    if (!whole) node = { k: "group", clip: { x: dx, y: dy, width: dw, height: dh }, children: [node] };
+    if (s.alpha < 1) node = { k: "group", opacity: s.alpha, children: [node] };
+    this.__draw(node, s.m);
+  }
+
   // ------------------------------------------------ not done
 
-  drawImage() {
-    throw notDone("draw a picture (drawImage)");
-  }
   createImageData() {
     throw notDone("make pixels (createImageData)");
   }
@@ -1112,6 +1167,264 @@ export class CanvasRenderingContext2D extends PathMethods(Object) {
 }
 
 const box = (x, y, w, h) => ({ x: Math.min(x, x + w), y: Math.min(y, y + h), width: Math.abs(w), height: Math.abs(h) });
+
+/**
+ * Whether Chromium draws a picture `dw` by `dh` with anti-aliasing under
+ * the transform `m`: when it is turned or skewed, or less than a pixel
+ * across (`ShouldDrawImageAntialiased`).
+ */
+function antialiased(m, dw, dh) {
+  const [a, b, c, d] = m;
+  const level = b === 0 && c === 0;
+  const quarter = a === 0 && d === 0;
+  if (!level && !quarter) return true;
+  const [ex, ey] = level ? [a, d] : [b, c];
+  return dw * Math.abs(ex) < 1 || dh * Math.abs(ey) < 1;
+}
+
+/**
+ * What `drawImage` draws from: a picture's file and size, or a canvas and
+ * its size; null when there is nothing to draw (no src yet, a canvas with
+ * no size). What it can't draw throws.
+ */
+function sourceOf(source) {
+  if (source instanceof VideoFrameImage) return frameOf(source.__video.src, source.__video.time, source.__video.decode);
+  if (source instanceof ImageElement) {
+    const src = source.getAttribute("src");
+    if (src === null || src === "") return null;
+    const p = pictureOf(src);
+    if (p.svg) throw notDone(`draw an SVG picture (${src.length > 60 ? src.slice(0, 60) + "…" : src}); draw it as an <img> or <svg>`);
+    return { path: p.path, w: p.width, h: p.height };
+  }
+  if (source instanceof CanvasElement || source instanceof OffscreenCanvas) {
+    const { w, h } = source.__size();
+    if (!w || !h) {
+      const e = new Error("drawImage: the canvas drawn from has a width or height of 0");
+      e.name = "InvalidStateError";
+      throw e;
+    }
+    return { canvas: source, w, h };
+  }
+  if (source instanceof Element && source.type === "video") {
+    // Remotion's <Video> and <OffthreadVideo> (a ref): the frame they show.
+    const time = source.props["data-ngm-time"];
+    if (time === undefined) throw notDone("draw a <video> of the page's own (drawImage); use Remotion's <OffthreadVideo> or <Video>");
+    return frameOf(source.props.src, time, source.props["data-ngm-decode"] === "offthread" ? "offthread" : "browser");
+  }
+  const name = source?.constructor?.name;
+  if (name === "ImageBitmap" || name === "VideoFrame" || name === "SVGImageElement" || name === "ImageData") throw notDone(`draw from ${name === "ImageData" ? "ImageData" : `an ${name}`}`);
+  throw new TypeError("drawImage: the first argument is not a picture, canvas or video");
+}
+
+/** A video's frame at `time` (s) as `sourceOf` gives it: the renderer decodes it. */
+function frameOf(src, time, decode) {
+  const info = getMediaInfo(src);
+  if (!info.width || !info.height) throw new Error(`drawImage: ${src} has no video`);
+  // Chromium draws a <video>'s frame itself, its colors not managed; an
+  // <OffthreadVideo>'s is a picture.
+  const browser = decode === "browser";
+  return { path: `ngm-video:${time}|${browser ? "canvas" : decode}|${info.path}`, w: info.width, h: info.height, unscaled: browser };
+}
+
+// ---------------------------------------------------------------- uploads
+
+// Chromium's canvas draws a picture from an upload of it that cc's decode
+// cache keeps, one per picture: shrunk by halves as far as the draw allows
+// (`CalculateUploadScaleMipLevel`), whole for a part of it. A later draw
+// uses the upload there is if it can (an upload of the whole picture
+// always; a smaller one if the draw is as small and asks for no more
+// smoothing, and no nearest pixels of a smoothed one), else replaces it
+// (`IsCompatible`). So what a draw looks like depends on the draws of the
+// picture before it; here, those of the same frame (Chromium's cache
+// outlives frames, which Remotion renders in no set order).
+const uploads = new Map();
+const QUALITY = { none: 0, low: 1, medium: 2, high: 2 };
+
+/** Starts a frame: no picture has been uploaded. */
+export const newFrame = () => uploads.clear();
+
+/** Halvings of a picture w by h for a draw at the scale sx by sy (cc's MipMapUtil::GetLevelForSize, sizes rounded up). */
+function levelFor(w, h, sx, sy) {
+  const tw = Math.ceil(Math.fround(w * Math.abs(sx)));
+  const th = Math.ceil(Math.fround(h * Math.abs(sy)));
+  if (!(tw > 0 && th > 0)) return 0;
+  const at = (size, level) => Math.max(1, (size + (1 << level) - 1) >> level);
+  for (let level = 0; level < 31; level++) {
+    if (at(w, level + 1) < tw || at(h, level + 1) < th) return level;
+    if (at(w, level) === 1 && at(h, level) === 1) return level;
+  }
+  return 0;
+}
+
+/** The upload a draw is made from: [halvings, how it was made]. */
+function uploadFor(path, w, h, whole, m, kx, ky, smoothing) {
+  // The draw's scale: the transform's (its columns' lengths if it turns),
+  // times the destination's over the source's.
+  const [a, b, c, d] = m;
+  const [mx, my] = b === 0 && c === 0 ? [a, d] : [Math.hypot(a, b), Math.hypot(c, d)];
+  const level = whole ? levelFor(w, h, mx * kx, my * ky) : 0;
+  const quality = smoothing === "high" ? "medium" : smoothing;
+  const had = uploads.get(path);
+  if (had) {
+    const [hl, hq] = had;
+    const fits = level >= hl && QUALITY[quality] <= QUALITY[hq] && !(quality === "none" && hq !== "none");
+    if (hl === 0 || fits) return had;
+  }
+  const made = [level, quality];
+  uploads.set(path, made);
+  return made;
+}
+
+// ---------------------------------------------------------------- pictures
+
+// Pictures found, by src: { path, width, height } (`__ngm_image`).
+const pictures = new Map();
+const pictureOf = (src) => {
+  let p = pictures.get(src);
+  if (!p) {
+    p = JSON.parse(globalThis.__ngm_image(String(src)));
+    pictures.set(src, p);
+  }
+  return p;
+};
+
+const eventOf = (type, target) => ({
+  type,
+  target,
+  currentTarget: target,
+  bubbles: false,
+  cancelable: false,
+  defaultPrevented: false,
+  timeStamp: 0,
+  nativeEvent: { type, target },
+  preventDefault() {},
+  stopPropagation() {},
+  persist() {},
+  isDefaultPrevented: () => false,
+  isPropagationStopped: () => false,
+});
+
+/**
+ * An <img> (a React element's, or `new Image()`): its picture is read when
+ * its src is set, and `load` fires on the next turn, as Chromium fires it
+ * once the picture is decoded; one that can't be had stops the render.
+ */
+export class ImageElement extends Element {
+  constructor(props = {}) {
+    super("img", props);
+  }
+  /** React set new props: a new src loads, and `onLoad` is called (the page reads the picture). */
+  __update(old, props) {
+    super.__update(old, props);
+    if (props.src !== old.src && props.src) this.__load(false);
+  }
+  /** Fires `load` on the next turn; set by code, the picture is read now (and stops the render if it can't be had). */
+  __load(read = true) {
+    const src = this.getAttribute("src");
+    if (!src) return;
+    if (read) pictureOf(src);
+    setTimeout(() => {
+      if (this.getAttribute("src") !== src) return;
+      const e = eventOf("load", this);
+      this.props.onLoad?.(e);
+      this.onload?.call(this, e);
+      for (const [type, f] of this.__listeners ?? []) if (type === "load") (typeof f === "function" ? f : f.handleEvent).call(this, e);
+    }, 0);
+  }
+  get src() {
+    return this.getAttribute("src") ?? "";
+  }
+  set src(v) {
+    this.setAttribute("src", v);
+  }
+  setAttribute(name, value) {
+    super.setAttribute(name, value);
+    if (String(name).toLowerCase() === "src") this.__load();
+  }
+  get currentSrc() {
+    return this.src;
+  }
+  get complete() {
+    return true;
+  }
+  get naturalWidth() {
+    const src = this.getAttribute("src");
+    return src ? pictureOf(src).width : 0;
+  }
+  get naturalHeight() {
+    const src = this.getAttribute("src");
+    return src ? pictureOf(src).height : 0;
+  }
+  get width() {
+    const w = this.getAttribute("width");
+    return w !== null ? dimension(w, 0) : this.naturalWidth;
+  }
+  set width(v) {
+    this.setAttribute("width", Math.max(0, Math.trunc(Number(v)) || 0));
+  }
+  get height() {
+    const h = this.getAttribute("height");
+    return h !== null ? dimension(h, 0) : this.naturalHeight;
+  }
+  set height(v) {
+    this.setAttribute("height", Math.max(0, Math.trunc(Number(v)) || 0));
+  }
+  get crossOrigin() {
+    return this.getAttribute("crossorigin");
+  }
+  set crossOrigin(v) {
+    if (v === null) this.removeAttribute("crossorigin");
+    else this.setAttribute("crossorigin", v);
+  }
+  decode() {
+    try {
+      const src = this.getAttribute("src");
+      if (src) pictureOf(src);
+      return Promise.resolve();
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  }
+  addEventListener(type, f) {
+    if (typeof f === "function" || typeof f?.handleEvent === "function") (this.__listeners ??= []).push([String(type), f]);
+  }
+  removeEventListener(type, f) {
+    if (this.__listeners) this.__listeners = this.__listeners.filter(([t, g]) => t !== String(type) || g !== f);
+  }
+}
+
+/** A video's frame, as `onVideoFrame` is given it. */
+export class VideoFrameImage extends ImageElement {
+  constructor(src, time, decode) {
+    super({});
+    this.__video = { src: String(src), time, decode };
+  }
+  get src() {
+    return this.__video.src;
+  }
+  set src(_) {}
+  get naturalWidth() {
+    return getMediaInfo(this.__video.src).width;
+  }
+  get naturalHeight() {
+    return getMediaInfo(this.__video.src).height;
+  }
+  get videoWidth() {
+    return this.naturalWidth;
+  }
+  get videoHeight() {
+    return this.naturalHeight;
+  }
+}
+
+/** `new Image(width, height)`. */
+export class Image extends ImageElement {
+  constructor(width, height) {
+    super({});
+    if (width !== undefined) this.width = width;
+    if (height !== undefined) this.height = height;
+  }
+}
 const placed = (node, m) => (isIdentity(m) ? node : { k: "group", matrix: m, children: [node] });
 const clipOf = (c) => ({ x: c.box[0], y: c.box[1], width: c.box[2], height: c.box[3], path: c.d || "M 0 0", even_odd: c.rule === "evenodd" });
 
@@ -1231,6 +1544,45 @@ function dimension(v, fallback) {
   return m ? Math.min(Number(m[1]), 2147483647) : fallback;
 }
 
+/** A canvas that is no element (`new OffscreenCanvas(w, h)`): drawn on, and drawn from. */
+export class OffscreenCanvas {
+  constructor(width, height) {
+    this.__w = Math.max(0, Math.trunc(Number(width)) || 0);
+    this.__h = Math.max(0, Math.trunc(Number(height)) || 0);
+    this.__context = null;
+  }
+  __size() {
+    return { w: this.__w, h: this.__h };
+  }
+  get width() {
+    return this.__w;
+  }
+  set width(v) {
+    this.__w = Math.max(0, Math.trunc(Number(v)) || 0);
+    this.__context?.reset();
+  }
+  get height() {
+    return this.__h;
+  }
+  set height(v) {
+    this.__h = Math.max(0, Math.trunc(Number(v)) || 0);
+    this.__context?.reset();
+  }
+  getContext(kind, options) {
+    if (kind === "2d") {
+      if (options?.alpha === false) throw notDone("draw on an opaque 2D context ({ alpha: false })");
+      return (this.__context ??= new CanvasRenderingContext2D(this));
+    }
+    throw new Error(`ngm can't draw an OffscreenCanvas with "${kind}"; it takes only the "2d" context`);
+  }
+  convertToBlob() {
+    throw notDone("read the picture back (convertToBlob)");
+  }
+  transferToImageBitmap() {
+    throw notDone("make an ImageBitmap (transferToImageBitmap)");
+  }
+}
+
 /** A <canvas> host instance: an element the renderer serializes, and what a ref gets. */
 export class CanvasElement extends Element {
   constructor(props) {
@@ -1315,3 +1667,15 @@ globalThis.CanvasPattern ??= CanvasPattern;
 globalThis.CanvasRenderingContext2D ??= CanvasRenderingContext2D;
 globalThis.HTMLCanvasElement ??= CanvasElement;
 globalThis.DOMMatrix ??= DOMMatrix;
+globalThis.Image ??= Image;
+globalThis.HTMLImageElement ??= ImageElement;
+globalThis.OffscreenCanvas ??= OffscreenCanvas;
+globalThis.document ??= {};
+// Elements made by code, outside the page: a canvas or a picture to draw
+// from; others only hold what is set on them.
+globalThis.document.createElement ??= (tag) => {
+  const t = String(tag).toLowerCase();
+  if (t === "canvas") return new CanvasElement({});
+  if (t === "img") return new ImageElement({});
+  return new Element(t, {});
+};

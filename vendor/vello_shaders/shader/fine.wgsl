@@ -1515,6 +1515,11 @@ fn main(
                                 atlas_uv.x = extend_mode(atlas_uv.x, image.x_extend_mode, image.extents.x);
                                 atlas_uv.y = extend_mode(atlas_uv.y, image.y_extend_mode, image.extents.y);
                                 atlas_uv = atlas_uv + image.atlas_offset;
+                                // ngm: on 1/256 of a texel, as a GPU's sampler takes
+                                // coordinates: a point a rounding error short of a
+                                // texel's edge (17 - 1e-6) is in the next texel, as
+                                // in Chromium.
+                                atlas_uv = floor(atlas_uv * 256.0 + 0.5) / 256.0;
                                 // TODO: If the image couldn't be added to the atlas (i.e. was too big), this isn't robust
                                 let atlas_uv_clamped = clamp(atlas_uv, image.atlas_offset, atlas_max);
                                 // Nearest neighbor sampling

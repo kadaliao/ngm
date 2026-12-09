@@ -740,12 +740,36 @@ impl Instance {
                 let run = || -> Result<String, String> {
                     let path = crate::media::resolve(&src, &public)?;
                     let i = crate::media::info(&path)?;
-                    Ok(serde_json::json!({ "duration": i.duration, "width": i.width, "height": i.height, "fps": i.fps }).to_string())
+                    Ok(serde_json::json!({ "duration": i.duration, "width": i.width, "height": i.height, "fps": i.fps, "path": path.to_string_lossy() }).to_string())
                 };
                 run().map_err(|e| rquickjs::Exception::throw_message(&ctx, &e))
             })
             .map_err(|e| e.to_string())?;
             globals.set("__ngm_media_info", media_info).map_err(|e| e.to_string())?;
+            // A picture for a canvas (`new Image()`, an <img>): its file and
+            // size, found as an <img>'s are.
+            let assets = std::sync::Arc::new(crate::dom::Assets::new(script.public.clone()));
+            let image = Function::new(ctx.clone(), move |ctx: Ctx<'_>, src: String| -> rquickjs::Result<String> {
+                let run = || -> Result<String, String> {
+                    let path = assets.path(&src)?;
+                    if let Some(svg) = assets.svg(&path)? {
+                        // Its natural size, as an <img>'s (300 by 150 without one).
+                        let (w, h, ratio) = svg.natural();
+                        let (w, h) = match (w, h, ratio) {
+                            (Some(w), Some(h), _) => (w, h),
+                            (Some(w), None, Some(r)) => (w, w / r),
+                            (None, Some(h), Some(r)) => (h * r, h),
+                            _ => (300.0, 150.0),
+                        };
+                        return Ok(serde_json::json!({ "path": path, "width": w, "height": h, "svg": true }).to_string());
+                    }
+                    let (width, height) = assets.size(&src, &path)?;
+                    Ok(serde_json::json!({ "path": path, "width": width, "height": height }).to_string())
+                };
+                run().map_err(|e| rquickjs::Exception::throw_message(&ctx, &e))
+            })
+            .map_err(|e| e.to_string())?;
+            globals.set("__ngm_image", image).map_err(|e| e.to_string())?;
             let public = script.public.clone();
             let fetch = Function::new(
                 ctx.clone(),
@@ -1180,6 +1204,87 @@ mod tests {
         assert!(!text.contains("#0000ffff"), "{text}");
         assert!(text.contains(r##""d":"M 0 0 L 10 0 L 10 10 Z","fill":"#ff0000ff","opacity":1,"evenOdd":true"##), "{text}");
         for (id, says) in [("Pixels", "read pixels back (getImageData)"), ("Gl", "can't draw WebGL")] {
+            let instance = Instance::new(&script).unwrap();
+            instance.meta(Some(id), None).unwrap();
+            let err = instance.frame(0).err().expect("stops the render");
+            assert!(err.contains(says), "{err}");
+        }
+    }
+
+    #[test]
+    fn canvas_draws_pictures() {
+        let dir = temp("draw-image");
+        std::fs::create_dir_all(dir.join("public")).unwrap();
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(4, 2, image::Rgba([255, 0, 0, 255])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        std::fs::write(dir.join("public/dot.png"), &png).unwrap();
+        std::fs::write(dir.join("public/logo.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>"#).unwrap();
+        let path = write(
+            &dir,
+            "C.tsx",
+            r##"import { Composition, registerRoot, staticFile, delayRender, continueRender } from "remotion";
+            import { useEffect, useRef, useState } from "react";
+            const C = () => {
+              const ref = useRef<HTMLCanvasElement>(null);
+              const tag = useRef<HTMLImageElement>(null);
+              const [loaded, setLoaded] = useState("");
+              const [handle] = useState(() => delayRender());
+              useEffect(() => {
+                const img = new Image();
+                img.onload = () => {
+                  const c = ref.current!.getContext("2d")!;
+                  c.drawImage(img, 1, 2);
+                  c.imageSmoothingEnabled = false;
+                  c.drawImage(img, 0, 0, 2, 2, 10, 10, 4, 4);
+                  c.imageSmoothingEnabled = true;
+                  c.imageSmoothingQuality = "high";
+                  c.rotate(0.5);
+                  c.drawImage(tag.current!, -2, -2, 8, 4);
+                  c.resetTransform();
+                  const o = new OffscreenCanvas(5, 5);
+                  o.getContext("2d")!.fillRect(0, 0, 5, 5);
+                  c.drawImage(o, 20, 0, 10, 10);
+                  continueRender(handle);
+                };
+                img.src = staticFile("dot.png");
+              }, []);
+              return <div>
+                <img ref={tag} src={staticFile("dot.png")} onLoad={(e) => setLoaded(`${e.type} ${tag.current!.naturalWidth}x${tag.current!.naturalHeight}`)} />
+                <p>{loaded}</p>
+                <canvas ref={ref} width={40} height={30} />
+              </div>;
+            };
+            const Missing = () => { useEffect(() => { new Image().src = staticFile("nope.png"); }, []); return null; };
+            const Svg = () => {
+              const ref = useRef<HTMLCanvasElement>(null);
+              useEffect(() => { const i = new Image(); i.src = staticFile("logo.svg"); ref.current!.getContext("2d")!.drawImage(i, 0, 0); }, []);
+              return <canvas ref={ref} />;
+            };
+            registerRoot(() => <>
+              <Composition id="C" component={C} width={40} height={30} fps={30} durationInFrames={1} />
+              <Composition id="Missing" component={Missing} width={40} height={30} fps={30} durationInFrames={1} />
+              <Composition id="Svg" component={Svg} width={40} height={30} fps={30} durationInFrames={1} />
+            </>);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(Some("C"), None).unwrap();
+        let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
+        let text = serde_json::to_string(&dom).unwrap();
+        let file = dir.join("public/dot.png").to_string_lossy().into_owned();
+        // The <img>'s load fired, with its natural size.
+        assert!(text.contains(r#""t":"p","c":["load 4x2"]"#), "{text}");
+        // Whole, at its size: its own edges.
+        assert!(text.contains(&format!(r#"{{"k":"image","src":{file:?},"x":1,"y":2,"width":4,"height":2,"smoothing":"low","opacity":1,"upload":[0,"low"],"snap":[true,true,true,true]}}"#)), "{text}");
+        // A part (the left half), made twice as big: placed so the part
+        // fills the area; all but its right side are the picture's edges.
+        assert!(text.contains(r#""x":10,"y":10,"width":8,"height":4,"smoothing":"none","opacity":1,"upload":[0,"low"],"snap":[true,true,false,true],"area":[10,10,4,4]}"#), "{text}");
+        // Turned: anti-aliased, no snapping. Each draw is from the upload
+        // of the whole picture the first made.
+        assert!(text.contains(r#""x":-2,"y":-2,"width":8,"height":4,"smoothing":"high","opacity":1,"upload":[0,"low"]}"#), "{text}");
+        // Another canvas: its nodes, as a bitmap placed by the destination.
+        assert!(text.contains(r#"{"k":"group","bitmap":[5,5],"pixelated":false,"matrix":[2,0,0,2,20,0],"children":[{"k":"rect""#), "{text}");
+        for (id, says) in [("Missing", "public/nope.png: No such file"), ("Svg", "can't draw an SVG picture")] {
             let instance = Instance::new(&script).unwrap();
             instance.meta(Some(id), None).unwrap();
             let err = instance.frame(0).err().expect("stops the render");

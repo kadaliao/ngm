@@ -938,7 +938,7 @@ fn background_image(
     if let Some(Source::Raster(path, _)) = source {
         // One fill: the renderer repeats the picture itself.
         let copies = (rx || ry).then(|| [cover.x0, cover.y0, cover.width(), cover.height()]);
-        let mut g = group(vec![Node::Image { src: path, x: tile.x0, y: tile.y0, width: dw, height: dh, opacity: 1.0, repeat: copies, pixelated: false }]);
+        let mut g = group(vec![Node::Image { src: path, x: tile.x0, y: tile.y0, width: dw, height: dh, opacity: 1.0, repeat: copies, pixelated: false, area: None, smoothing: None, upload: None, snap: None }]);
         g.clip = Some(clip(paint, r, false));
         out.push(Node::Group(g));
         return Ok(());
@@ -1048,8 +1048,8 @@ fn covered(text: &mut crate::text::Text, nodes: &[Node], t: Affine) -> Option<KR
             Node::Circle { cx, cy, r, style } => add(t.transform_rect_bbox(KRect::new(cx - r, cy - r, cx + r, cy + r).inflate(pad(style), pad(style)))),
             Node::Path { d, style } => add(t.transform_rect_bbox(BezPath::from_svg(d).ok()?.bounding_box().inflate(pad(style), pad(style)))),
             Node::Text(n) => add(t.transform_rect_bbox(text.ink(n))),
-            Node::Image { x, y, width, height, repeat, .. } => {
-                let [x, y, width, height] = repeat.unwrap_or([*x, *y, *width, *height]);
+            Node::Image { x, y, width, height, repeat, area, .. } => {
+                let [x, y, width, height] = repeat.or(*area).unwrap_or([*x, *y, *width, *height]);
                 add(t.transform_rect_bbox(KRect::new(x, y, x + width, y + height)));
             }
             Node::Group(g) => {
@@ -2498,7 +2498,7 @@ impl Lowering<'_, '_> {
     #[allow(clippy::too_many_arguments)]
     fn picture(&self, s: &Computed, u: &Units, path: &str, natural: (f64, f64), cb: KRect, o: (f64, f64), r: &Radii, out: &mut Vec<Node>) {
         let Some(at) = fitted(s, u, natural, cb).map(|at| snapped(o, at)) else { return };
-        let image = Node::Image { src: path.to_string(), x: at.x0, y: at.y0, width: at.width(), height: at.height(), opacity: 1.0, repeat: None, pixelated: s.pixelated };
+        let image = Node::Image { src: path.to_string(), x: at.x0, y: at.y0, width: at.width(), height: at.height(), opacity: 1.0, repeat: None, pixelated: s.pixelated, area: None, smoothing: None, upload: None, snap: None };
         out.push(clipped_to(image, at, cb, r));
     }
 
