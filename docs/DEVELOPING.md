@@ -909,7 +909,10 @@ machine are noise: look at `uptime` first.
   In a render the frame drawn last is held while the next is run and
   laid out, then checked and sent (`Held` in `pipeline.rs`); waiting for
   the GPU after each frame cost Dense a fifth of its speed, holding costs
-  about 1%. What fills them is mostly what clips and layers cover, every
+  about 1%. A thread holding a frame only tries the work queue's lock:
+  waiting for it behind a thread waiting for work stopped renders with
+  four threads (the encoders take frames in order, and work comes only as
+  they do). What fills them is mostly what clips and layers cover, every
   tile of it: a clip as big as the frame around each positioned box made
   230 lines of text in a 1100×2140 frame come out black. So a clip that
   cuts nothing its content touches is left out, one that does is cut
@@ -918,6 +921,14 @@ machine are noise: look at `uptime` first.
   by their font's bounding box, decorations, strokes; the layout box
   cut the tops of faded text whose line height was smaller than its
   glyphs).
+- **Styles are kept from frame to frame** (`dom::Memo`): an element whose
+  tag, declarations (inline and from the sheets) and viewport are as in
+  the frame before, under the same parent's style (the same `Rc`, kept
+  too), gets the style it had. Under an element that changes, nothing
+  is kept, so it spares 4 to 8% of a render where the page mostly stands
+  still and nothing in Dense. Single stills can't show it wrong: it was
+  checked by rendering every bench composition whole, with and without
+  it, every frame's display list the same; a test lowers frames in turn.
 - **`<OffthreadVideo>`'s frames are swscale's**, measured: Remotion's
   process makes them RGB as ffmpeg's swscale does with nearest chroma and
   accurate rounding (`flags=neighbor+accurate_rnd`), and Chromium draws

@@ -30,7 +30,7 @@ struct Rule {
 }
 
 /// What `@property` says about a custom property.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Registered {
     pub inherits: bool,
     pub initial: Option<String>,
