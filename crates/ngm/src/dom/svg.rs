@@ -210,7 +210,16 @@ fn prop(el: &Element, name: &str) -> Option<String> {
 /// cm, mm, Q). None for what isn't one (a percentage, em…).
 fn number(v: &str) -> Option<f64> {
     let v = v.trim();
-    let split = v.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(v.len());
+    // The unit starts at the first letter that isn't an exponent's `e`
+    // (1.2e-16, as JavaScript writes a cosine that should be 0; not 1em).
+    let b = v.as_bytes();
+    let exponent = |i: usize| {
+        matches!(b[i], b'e' | b'E') && i > 0 && {
+            let digits = if matches!(b.get(i + 1), Some(b'+' | b'-')) { i + 2 } else { i + 1 };
+            b.get(digits).is_some_and(u8::is_ascii_digit)
+        }
+    };
+    let split = (0..b.len()).find(|&i| b[i].is_ascii_alphabetic() && !exponent(i)).unwrap_or(v.len());
     let (n, unit) = v.split_at(split);
     let n: f64 = n.trim().parse().ok()?;
     let k = match unit.trim().to_ascii_lowercase().as_str() {
@@ -2099,5 +2108,22 @@ mod tests {
         let m = Affine::new(g.matrix.unwrap());
         let p = m * Point::new(10.0, 10.0);
         assert!((p.x - 30.0).abs() < 1e-9 && (p.y - 10.0).abs() < 1e-9, "{p:?}");
+    }
+
+    #[test]
+    fn numbers_as_javascript_writes_them() {
+        // Math.sin(Math.PI) and the like, put into a string.
+        assert_eq!(number("1.2246467991473532e-16"), Some(1.2246467991473532e-16));
+        assert_eq!(number("-3E+2"), Some(-300.0));
+        assert_eq!(number("2e1px"), Some(20.0));
+        assert_eq!(number("1.5pt"), Some(2.0));
+        // Not exponents: a unit starting with e.
+        assert_eq!(number("2em"), None);
+        assert_eq!(number("2ex"), None);
+        assert_eq!(number("e3"), None);
+        let m = transform("translate(0 -136) rotate(40) scale(1.2246467991473532e-16)").unwrap();
+        assert!(m.as_coeffs()[0].abs() < 1e-15);
+        assert!(transform("rotate(0 9.429780353434621e-16 -16.520000000000003)").is_ok());
+        assert!(transform("scale(1.2246467991473532e-16) rotate(52deg)").is_ok());
     }
 }
