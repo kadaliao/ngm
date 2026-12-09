@@ -9,18 +9,19 @@ is for people changing it.
 
 ## Principles
 
-- **Existing Remotion projects should render unchanged**, and look the same
-  as Remotion's own render (headless Chromium). Differences are measured
-  against it (`bench/compare.py`), not guessed.
+- **Existing Remotion projects render unchanged into video**, looking as
+  their authors meant: layout, text, colors and motion right. That is the
+  bar. Matching Remotion's Chromium pixel for pixel is not a goal (since
+  December 9, 2026); `bench/compare.py` is there to catch what is visibly
+  wrong (a box out of place, text missing, a wrong color), not to chase
+  the last level of 255.
+- **Speed is where the work goes.** Where drawing as Chromium does costs
+  time, draw the fast way. `--exact` (`Meta::exact`) keeps Chromium's way
+  for what it already covers (color filters as 8-bit layers, gradients
+  dithered); nothing new goes into it, and it can go when it is in the
+  way.
 - **Being good to use comes first.** Matching every `@remotion/*` package
   is not a goal; clear errors, a fast preview and fast renders are.
-- **Fast by default, exact on request.** Where matching Chromium to the
-  last level costs real time and the difference is a level or so of 255
-  (nothing moved, nothing missing), the default is the fast way and
-  `--exact` (`Meta::exact`) the measured one: today color filters (folded
-  into the colors drawn, not an 8-bit layer; `render/fold.rs`) and
-  gradients (not dithered). Both columns of the table below are kept;
-  a change to either way is measured with `bench/all.py`.
 - **No Remotion-licensed code runs.** `remotion`, `remotion/*` and
   `@remotion/*` resolve only to ngm's own implementations, written from
   Remotion's public documentation. One that isn't written is an error, even
@@ -29,8 +30,8 @@ is for people changing it.
   failed, file missing), a `delayRender()` never continued, a component
   that throws: each stops the render with an error saying what and where.
   A wrong video is worse than no video.
-- **Where the line is: would Remotion's Chromium draw this frame
-  differently?** Only then does ngm stop. So:
+- **Where the line is: would the frame miss or misdraw something the
+  project draws in Remotion?** Only then does ngm stop. So:
   1. CSS that Chromium drops (a misspelled value, a property it doesn't
      know, a selector it can't read) ngm drops the same way: the
      declaration is void and the cascade falls back past it. Never an
@@ -170,7 +171,11 @@ table is its list, so a new bench composition gets a row here. Run it
 after changing anything that draws: about ten minutes.
 
 Current numbers (December 2026), ngm as it renders by default and with
-`--exact`; a change that raises one is a regression until explained:
+`--exact`. They guard against drawing something wrong, not against a
+level here and there: a number that jumps (a tenth or more, or many
+pixels over 16 in `compare.py`'s other figure) is something drawn wrong
+until the pair images show otherwise. Small moves from drawing a faster
+way are fine; update the table.
 
 | Composition | Project | Frame | Mean diff | `--exact` |
 |---|---|---|---|---|
