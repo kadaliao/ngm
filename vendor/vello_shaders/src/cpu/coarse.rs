@@ -153,15 +153,18 @@ impl TileState {
         self.cmd_offset += 3;
     }
 
+    // ngm: with the layer's blend word, as the GPU's coarse writes it.
     fn write_begin_clip(
         &mut self,
         config: &ConfigUniform,
         bump: &mut BumpAllocators,
         ptcl: &mut [u32],
+        blend: u32,
     ) {
-        self.alloc_cmd(1, config, bump, ptcl);
+        self.alloc_cmd(2, config, bump, ptcl);
         self.write(ptcl, 0, CMD_BEGIN_CLIP);
-        self.cmd_offset += 1;
+        self.write(ptcl, 1, blend);
+        self.cmd_offset += 2;
     }
 
     fn write_end_clip(
@@ -344,7 +347,7 @@ fn coarse_main(
                                 if tile.segment_count_or_ix == 0 && backdrop_clear {
                                     clip_zero_depth = clip_depth + 1;
                                 } else {
-                                    tile_state.write_begin_clip(config, bump, ptcl);
+                                    tile_state.write_begin_clip(config, bump, ptcl, scene[dd as usize]);
                                     // TODO: Do we need to track this separately, seems like it
                                     // is always the same as clip_depth in this code path
                                     render_blend_depth += 1;

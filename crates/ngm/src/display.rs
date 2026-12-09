@@ -566,6 +566,12 @@ pub struct Group {
     pub opacity: f64,
     #[serde(default)]
     pub effects: Vec<Effect>,
+    /// Its color filters, put together (`render::fold`): rows for red,
+    /// green and blue of [r, g, b, offset] on display values, then a scale
+    /// for alpha. Applied to what it holds as one picture, as Chromium
+    /// applies them to a layer.
+    #[serde(default)]
+    pub colors: Option<[f64; 13]>,
     /// Replaces x, y, rotate, scale and the origin: [a, b, c, d, e, f].
     #[serde(default)]
     pub matrix: Option<[f64; 6]>,
@@ -646,6 +652,7 @@ impl Group {
             origin_y: 0.0,
             opacity: 1.0,
             effects: Vec::new(),
+            colors: None,
             matrix: None,
             project: None,
             clip: None,
@@ -669,7 +676,7 @@ impl Group {
     /// Whether blending inside it stops at it: what it holds is drawn on
     /// its own and put down as one picture.
     pub fn isolates(&self) -> bool {
-        self.isolate || self.blend.is_some() || self.mask.is_some() || self.opacity < 1.0 || !self.effects.is_empty()
+        self.isolate || self.blend.is_some() || self.mask.is_some() || self.opacity < 1.0 || !self.effects.is_empty() || self.colors.is_some()
     }
 
     pub fn transform(&self) -> Affine {

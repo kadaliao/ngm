@@ -689,3 +689,126 @@ impl Preview {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::still;
+    use crate::script::{Instance, Script};
+
+    /// Chromium's dither (measured from Remotion's render): (2m - 63) / 128
+    /// of a level, m from the pixel's column and its row in its band.
+    fn dither(x: u32, row: u32) -> f64 {
+        let m = 16 * (x & 1) + 4 * ((x >> 1) & 1) + ((x >> 2) & 1) + 32 * (row & 1) + 8 * ((row >> 1) & 1) + 2 * ((row >> 2) & 1);
+        (2.0 * m as f64 - 63.0) / 128.0
+    }
+
+    #[test]
+    fn gradients_are_dithered_as_chromiums() {
+        let dir = std::env::temp_dir().join(format!("ngm-test-dither-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("index.tsx");
+        std::fs::write(
+            &path,
+            r#"import { useEffect, useRef } from "react";
+            import { Composition, registerRoot } from "remotion";
+            const Video = () => {
+              const ref = useRef(null);
+              useEffect(() => {
+                const ctx = ref.current.getContext("2d");
+                const g = ctx.createLinearGradient(0, 0, 64, 0);
+                g.addColorStop(0, "rgb(100, 100, 100)");
+                g.addColorStop(1, "rgb(101, 101, 101)");
+                ctx.fillStyle = g;
+                ctx.fillRect(0, 0, 64, 64);
+              }, []);
+              return <div style={{ position: "absolute", inset: 0, background: "linear-gradient(rgb(100, 100, 100), rgb(101, 101, 101))" }}>
+                <canvas ref={ref} width={64} height={64} style={{ position: "absolute", left: 13, top: 21 }} />
+              </div>;
+            };
+            registerRoot(() => <Composition id="V" component={Video} width={96} height={600} fps={30} durationInFrames={1} />);"#,
+        )
+        .unwrap();
+        let script = Script::load(&path).unwrap();
+        let meta = Instance::new(&script).unwrap().meta(None, None).unwrap();
+        let rgba = still(&script, &meta, 0).unwrap();
+        let at = |x: u32, y: u32| rgba[((y * 96 + x) * 4) as usize];
+        let level = |v: f64| (v + 0.5).floor() as u8;
+        let mut wrong = Vec::new();
+        for y in 0..600 {
+            // The page: in Chromium's raster tiles, 256 rows tall at this
+            // height, overlapping by a pixel above and below.
+            let row = if y == 0 { 0 } else { y - (y - 1) / 254 * 254 };
+            for x in 0..96 {
+                let canvas = (13..77).contains(&x) && (21..85).contains(&y);
+                let want = if canvas {
+                    // A canvas: from its bitmap's corner, in one band.
+                    level(100.0 + (x - 13) as f64 / 64.0 + 0.5 / 64.0 + dither(x - 13, y - 21))
+                } else {
+                    level(100.0 + (y as f64 + 0.5) / 600.0 + dither(x, row))
+                };
+                if at(x, y) != want {
+                    wrong.push((x, y, at(x, y), want));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} pixels differ, as (x, y, drawn, Chromium's): {:?}", wrong.len(), &wrong[..wrong.len().min(10)]);
+    }
+
+    #[test]
+    fn layers_are_rounded_and_dithered_as_chromiums() {
+        let dir = std::env::temp_dir().join(format!("ngm-test-layers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("index.tsx");
+        std::fs::write(
+            &path,
+            r#"import { Composition, registerRoot } from "remotion";
+            const box = { position: "absolute", top: 37, width: 44, height: 520 };
+            const Video = () => <div style={{ position: "absolute", inset: 0, background: "black" }}>
+              <div style={{ ...box, left: 2, opacity: 0.5, background: "linear-gradient(to right, rgb(200, 200, 200), rgb(202, 202, 202))" }}>
+                <div style={{ width: 10, height: 300, background: "rgb(10, 20, 30)" }} />
+              </div>
+              <div style={{ ...box, left: 50, filter: "contrast(1.5)", background: "linear-gradient(to right, rgb(100, 100, 100), rgb(101, 101, 101))" }} />
+            </div>;
+            registerRoot(() => <Composition id="V" component={Video} width={96} height={600} fps={30} durationInFrames={1} />);"#,
+        )
+        .unwrap();
+        let script = Script::load(&path).unwrap();
+        let meta = Instance::new(&script).unwrap().meta(None, None).unwrap();
+        let rgba = still(&script, &meta, 0).unwrap();
+        let at = |x: u32, y: u32| rgba[((y * 96 + x) * 4) as usize];
+        let level = |v: f64| (v + 0.5).floor();
+        let mut wrong = Vec::new();
+        for y in 37..557 {
+            // The raster tile's first row (256 rows, a pixel of overlap).
+            let top = if y == 0 { 0 } else { (y - 1) / 254 * 254 };
+            for x in 0..96 {
+                let want = if (2..46).contains(&x) {
+                    if x < 12 && y < 337 {
+                        continue;
+                    }
+                    let v = 200.0 + 2.0 * (x as f64 - 2.0 + 0.5) / 44.0;
+                    if top < 337 {
+                        // The tile plays both draws: a layer, dithered from
+                        // its corner (or the tile's), held in 8 bits, faded.
+                        level(0.5 * level(v + dither(x - 2, y - top.max(37))))
+                    } else {
+                        // Only the background: faded as it is drawn.
+                        level(0.5 * v + dither(x, y - top))
+                    }
+                } else if (50..94).contains(&x) {
+                    // A filter's layer: from a pixel out, held in 8 bits,
+                    // filtered and held again.
+                    let v = 100.0 + (x as f64 - 50.0 + 0.5) / 44.0;
+                    let held = level(v + dither(x - 49, y - (top.max(37) - 1)));
+                    level(((held / 255.0 - 0.5) * 1.5 + 0.5) * 255.0)
+                } else {
+                    continue;
+                };
+                if at(x, y) as f64 != want {
+                    wrong.push((x, y, at(x, y), want));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} pixels differ, as (x, y, drawn, Chromium's): {:?}", wrong.len(), &wrong[..wrong.len().min(10)]);
+    }
+}

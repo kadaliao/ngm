@@ -217,7 +217,10 @@ impl Render {
         for image in images.images {
             recording.write_image(image_atlas, image.1, image.2, image.0.clone());
         }
-        let cpu_config = RenderConfig::with_room(&layout, params.width, params.height, &params.base_color, &self.room);
+        let mut cpu_config = RenderConfig::with_room(&layout, params.width, params.height, &params.base_color, &self.room);
+        // ngm: gradients dithered (`RenderParams::dither`).
+        cpu_config.gpu.dither = params.dither.is_some() as u32;
+        cpu_config.gpu.dither_rows = params.dither.unwrap_or(0);
         self.config = Some(cpu_config.gpu);
         // HACK: The coarse workgroup counts is the number of active bins.
         if (cpu_config.workgroup_counts.coarse.0

@@ -151,6 +151,12 @@ pub struct ConfigUniform {
     pub blend_size: u32,
     /// Size of per-tile command list buffer allocation (in `u32`s).
     pub ptcl_size: u32,
+    /// ngm: 1 to dither gradients as Chromium does, 0 not to.
+    pub dither: u32,
+    /// ngm: the height of the bands the dither starts again in, which
+    /// overlap by a pixel above and below (Chromium's raster tiles); 0 for
+    /// one band.
+    pub dither_rows: u32,
 }
 
 /// CPU side setup and configuration.
@@ -194,6 +200,8 @@ impl RenderConfig {
                 segments_size: buffer_sizes.segments.len(),
                 blend_size: buffer_sizes.blend_spill.len(),
                 ptcl_size: buffer_sizes.ptcl.len(),
+                dither: 0,
+                dither_rows: 0,
                 layout: *layout,
             },
             workgroup_counts,

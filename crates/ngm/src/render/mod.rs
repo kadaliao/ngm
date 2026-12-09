@@ -237,7 +237,19 @@ fn texture(gpu: &Gpu, label: &str, w: u32, h: u32, usage: wgpu::TextureUsages) -
 
 fn brush(paint: &Paint, opacity: f64) -> Result<Brush, String> {
     let stops = |stops: &[(f64, String)]| -> Result<Vec<ColorStop>, String> {
-        let mut out = stops.iter().map(|(offset, c)| Ok(ColorStop::from((*offset as f32, display::color(c)?)))).collect::<Result<Vec<_>, String>>()?;
+        // The most a ramp holds (`vello_encoding`'s `MAX_STOPS`), less the
+        // two ends added below.
+        if stops.len() > 168 {
+            return Err(format!("ngm can't draw a gradient of more than 168 color stops yet (this one has {})", stops.len()));
+        }
+        // Chromium keeps a gradient's colors in 8 bits, alpha too
+        // (rgba(255, 255, 255, 0.39) is 99/255 opaque, measured); an
+        // opacity multiplied in afterwards isn't rounded.
+        let eight = |c: Color| {
+            let [r, g, b, a] = c.to_rgba8().to_u8_array();
+            Color::from_rgba8(r, g, b, a)
+        };
+        let mut out = stops.iter().map(|(offset, c)| Ok(ColorStop::from((*offset as f32, eight(display::color(c)?))))).collect::<Result<Vec<_>, String>>()?;
         // Vello's ramp starts its first stop at 0 and ends its last at 1
         // wherever they are; a gradient's ends stay their color.
         if let (Some(first), Some(last)) = (out.first().copied(), out.last().copied()) {
@@ -271,8 +283,85 @@ fn brush(paint: &Paint, opacity: f64) -> Result<Brush, String> {
     Ok(if opacity < 1.0 { brush.multiply_alpha(opacity.max(0.0) as f32) } else { brush })
 }
 
-/// Shelf packing in order; the cells and the extent used, or None when the
-/// sizes don't fit `side` by `side`.
+/// A group that does nothing but fade what it holds (Chromium's
+/// SaveLayerAlpha).
+fn only_fades(g: &display::Group) -> bool {
+    g.opacity < 1.0 && g.blend.is_none() && g.mask.is_none() && g.effects.is_empty() && g.colors.is_none() && !g.isolate && g.clip.is_none() && !g.flat()
+}
+
+/// What a faded group draws, through groups that do nothing (no transform,
+/// as that is ops of its own in Chromium), with how many draws each is in
+/// Chromium; None if something in it is a layer or is moved.
+fn faded_draws(g: &display::Group) -> Option<Vec<(&Node, usize)>> {
+    fn walk<'a>(nodes: &'a [Node], out: &mut Vec<(&'a Node, usize)>) -> Option<()> {
+        for n in nodes {
+            match n {
+                Node::Group(g) => {
+                    let still = g.transform().as_coeffs().iter().zip([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-9);
+                    let nothing = g.opacity >= 1.0 && !g.isolates() && g.clip.is_none() && !g.flat() && g.effects.is_empty();
+                    if !(still && nothing) {
+                        return None;
+                    }
+                    walk(&g.children, out)?;
+                }
+                Node::Rect { style, .. } | Node::Circle { style, .. } | Node::Path { style, .. } => {
+                    out.push((n, style.fill.is_some() as usize + style.stroke.is_some() as usize));
+                }
+                Node::Image { .. } => out.push((n, 1)),
+                // Glyph runs and decorations: never one draw alone.
+                Node::Text(_) => out.push((n, 2)),
+            }
+        }
+        Some(())
+    }
+    let mut out = Vec::new();
+    walk(&g.children, &mut out)?;
+    Some(out)
+}
+
+/// `n`, a single draw, with `opacity` on it.
+fn faded(n: &Node, opacity: f64) -> Node {
+    let mut one = n.clone();
+    match &mut one {
+        Node::Rect { style, .. } | Node::Circle { style, .. } | Node::Path { style, .. } => style.opacity *= opacity.max(0.0),
+        Node::Image { opacity: o, .. } => *o *= opacity.max(0.0),
+        Node::Text(_) | Node::Group(_) => unreachable!("one draw is a shape or a picture"),
+    }
+    one
+}
+
+/// Chromium puts the opacity of a faded group that draws one thing on that
+/// thing, with no layer (measured: a gradient's dither isn't faded with
+/// it): the draw, if `g` is such a group.
+fn lone_draw(g: &display::Group) -> Option<Node> {
+    if !only_fades(g) {
+        return None;
+    }
+    match faded_draws(g)?.as_slice() {
+        [(one, 1)] => Some(faded(one, g.opacity)),
+        _ => None,
+    }
+}
+
+/// Whether a gradient is drawn in `nodes`.
+fn has_gradient(nodes: &[&Node]) -> bool {
+    let graded = |s: &Style| [&s.fill, &s.stroke].iter().any(|p| matches!(p, Some(p) if !matches!(p, Paint::Color(_))));
+    nodes.iter().any(|n| match n {
+        Node::Rect { style, .. } | Node::Circle { style, .. } | Node::Path { style, .. } => graded(style),
+        _ => false,
+    })
+}
+
+/// How tall Chromium's raster tiles are on a page `height` tall, measured
+/// from where its gradients' dither starts again: a quarter of the height
+/// and the two pixels they overlap by, up to a multiple of 32, at least 256.
+fn raster_rows(height: u32) -> u32 {
+    (height.div_ceil(4) + 2).next_multiple_of(32).max(256)
+}
+
+/// Shelf packing in order, each cell on a multiple of 8 (where a dither's
+/// 8 by 8 pattern starts again); the cells and the extent used, or None
+/// when the sizes don't fit `side` by `side`.
 fn pack(sizes: &[(u32, u32)], side: u32) -> Option<(Vec<(u32, u32)>, u32, u32)> {
     let (mut x, mut y, mut shelf, mut used_w) = (0u32, 0u32, 0u32, 0u32);
     let mut cells = Vec::with_capacity(sizes.len());
@@ -281,12 +370,12 @@ fn pack(sizes: &[(u32, u32)], side: u32) -> Option<(Vec<(u32, u32)>, u32, u32)> 
             return None;
         }
         if x + w > side {
-            (x, y, shelf) = (0, y + shelf + GAP, 0);
+            (x, y, shelf) = (0, (y + shelf + GAP).next_multiple_of(8), 0);
         }
         cells.push((x, y));
         used_w = used_w.max(x + w);
         shelf = shelf.max(h);
-        x += w + GAP;
+        x = (x + w + GAP).next_multiple_of(8);
     }
     let used_h = y + shelf;
     (used_h <= side).then_some((cells, used_w, used_h))
@@ -582,6 +671,54 @@ impl Painter {
         }
     }
 
+    /// A faded group in the frame drawn as Chromium's raster draws it, a
+    /// tile at a time: a tile plays only the draws whose bounds reach into
+    /// it, so where one of the group's does, its opacity is on that draw;
+    /// elsewhere the group is a layer. Only gradients come out differently
+    /// (they are dithered after fading, or before), so only a group with
+    /// one is split; false for any other.
+    #[allow(clippy::too_many_arguments)]
+    fn faded_by_tile(&mut self, scenes: &mut Vec<Scene>, g: &display::Group, t: Affine, layers: &[Layer], next: &mut usize, tier: usize) -> Result<bool, String> {
+        let Some(draws) = faded_draws(g) else { return Ok(false) };
+        let nodes: Vec<&Node> = draws.iter().map(|(n, _)| *n).collect();
+        if draws.len() < 2 || !has_gradient(&nodes) {
+            return Ok(false);
+        }
+        let Some(area) = self.bounds(&g.children, t)? else { return Ok(true) };
+        let mut boxes = Vec::new();
+        for (n, ops) in &draws {
+            boxes.push((self.bounds(std::slice::from_ref(*n), t)?, *ops));
+        }
+        let rows = raster_rows(self.height) as f64;
+        let step = rows - 2.0;
+        let corner = (area.x0.floor() as i32, area.y0.floor() as i32);
+        let area = area.inflate(1.0, 1.0);
+        let mut k = ((area.y0 - 1.0) / step).floor().max(0.0);
+        while k * step < area.y1 {
+            // The rows tile k is put down on, and the rows it plays.
+            let band = Rect::new(area.x0, if k == 0.0 { 0.0 } else { k * step + 1.0 }, area.x1, (k + 1.0) * step + 1.0).intersect(area);
+            let plays = |b: &Rect| b.y1 > k * step && b.y0 < k * step + rows;
+            let here: Vec<usize> = (0..draws.len()).filter(|&i| boxes[i].0.as_ref().is_some_and(plays)).collect();
+            k += 1.0;
+            if here.is_empty() || band.is_zero_area() {
+                continue;
+            }
+            scenes[0].push_clip_layer(Fill::NonZero, Affine::IDENTITY, &band);
+            if let [i] = here[..]
+                && boxes[i].1 == 1
+            {
+                let one = faded(draws[i].0, g.opacity);
+                self.emit(scenes, 0, std::slice::from_ref(&one), t, Affine::IDENTITY, layers, next, tier)?;
+            } else {
+                scenes[0].push_raster_layer(Fill::NonZero, Mix::Normal, g.opacity.clamp(0.0, 1.0) as f32, Affine::IDENTITY, &area, corner, 0, None);
+                self.emit(scenes, 0, &g.children, t, Affine::IDENTITY, layers, next, tier)?;
+                scenes[0].pop_layer();
+            }
+            scenes[0].pop_layer();
+        }
+        Ok(true)
+    }
+
     /// Second walk. `scenes[0]` is the frame; `scenes[d + 1]` holds the
     /// content of the groups with effects `d` deep, each in its cell. The
     /// nodes are drawn into `scenes[at]`, which `base` maps the frame into;
@@ -659,6 +796,16 @@ impl Painter {
                 }
                 continue;
             }
+            // Chromium puts the opacity of a group that draws one thing on
+            // that thing, with no layer (measured: a gradient's dither
+            // isn't faded with it).
+            if let Some(one) = lone_draw(g) {
+                self.emit(scenes, at, std::slice::from_ref(&one), t, base, layers, next, tier)?;
+                continue;
+            }
+            if at == 0 && self.held.is_empty() && only_fades(g) && self.faded_by_tile(scenes, g, t, layers, next, tier)? {
+                continue;
+            }
             let layered = g.effects.is_empty() && g.isolates();
             // Layers and clips cost Vello in every tile they cover (and
             // its buffers have room for so many): keep them to what the
@@ -697,8 +844,15 @@ impl Painter {
             let held = if blend.is_some() { std::mem::take(&mut self.held) } else { Vec::new() };
             if g.effects.is_empty() {
                 if let Some(area) = area.filter(|_| layered) {
+                    // As Chromium's layers (measured): 8-bit, gradients
+                    // dithered from the corner of what it holds (or of the
+                    // raster tile), a pixel further out with a filter; the
+                    // color filters applied to the whole.
+                    let corner = base.transform_rect_bbox(area);
+                    let corner = (corner.x0.floor() as i32, corner.y0.floor() as i32);
+                    let colors = g.colors.map(|m| m.map(|v| v as f32));
                     let area = area.inflate(1.0, 1.0);
-                    scenes[at].push_layer(Fill::NonZero, blend.unwrap_or(Mix::Normal.into()), g.opacity.clamp(0.0, 1.0) as f32, base, &area);
+                    scenes[at].push_raster_layer(Fill::NonZero, blend.unwrap_or(Mix::Normal.into()), g.opacity.clamp(0.0, 1.0) as f32, base, &area, corner, colors.is_some() as i32, colors);
                     self.emit(scenes, at, &g.children, t, base, layers, next, tier)?;
                     if let Some(mask) = &g.mask {
                         // What the mask covers keeps what is under it.
@@ -856,7 +1010,10 @@ impl Painter {
         let gpu = self.gpu.clone();
         let groups = effect_groups(nodes);
         for depth in (0..depths).rev() {
-            let params = RenderParams { base_color: Color::TRANSPARENT, width: extent.0, height: extent.1, antialiasing_method: AaConfig::Area };
+            // Gradients dithered from the atlas's corner: a canvas's cell
+            // starts on a multiple of 8, so its dither is from the corner
+            // of its bitmap, as Chromium's.
+            let params = RenderParams { base_color: Color::TRANSPARENT, width: extent.0, height: extent.1, antialiasing_method: AaConfig::Area, dither: Some(0) };
             let t = self.tiers[tier].as_ref().expect("allocated in draw");
             self.vello.render_to_texture(&gpu.device, &gpu.queue, &scenes[depth + 1], &t.source_view, &params).map_err(|e| format!("Vello: {e}"))?;
             for (_, l) in groups.iter().zip(layers).filter(|(_, l)| l.depth == depth) {
@@ -871,7 +1028,7 @@ impl Painter {
             gpu.queue.submit([encoder.finish()]);
             self.vello.mark_override_image_dirty(&self.tiers[tier].as_ref().expect("allocated in draw").image);
         }
-        let params = RenderParams { base_color: self.background, width: self.width, height: self.height, antialiasing_method: AaConfig::Area };
+        let params = RenderParams { base_color: self.background, width: self.width, height: self.height, antialiasing_method: AaConfig::Area, dither: Some(raster_rows(self.height)) };
         self.vello.render_to_texture(&gpu.device, &gpu.queue, &scenes[0], &self.frame_view, &params).map_err(|e| format!("Vello: {e}"))
     }
 }
@@ -1073,7 +1230,7 @@ fn effect_groups(nodes: &[Node]) -> Vec<&Group> {
 
 #[cfg(test)]
 mod tests {
-    use super::{in_frame, needed, pack, Affine, Clip, Effect, Needed, Rect};
+    use super::{in_frame, needed, pack, raster_rows, Affine, Clip, Effect, Needed, Rect};
 
     #[test]
     fn clips_only_where_they_cut() {
@@ -1117,9 +1274,19 @@ mod tests {
     #[test]
     fn packs_in_shelves() {
         let (cells, w, h) = pack(&[(600, 400), (600, 300), (600, 100)], 1024).unwrap();
-        assert_eq!(cells, vec![(0, 0), (0, 402), (0, 704)]);
-        assert_eq!((w, h), (600, 804));
+        assert_eq!(cells, vec![(0, 0), (0, 408), (0, 712)]);
+        assert_eq!((w, h), (600, 812));
         assert!(pack(&[(600, 600), (600, 600)], 1024).is_none());
+        let (cells, _, _) = pack(&[(13, 5), (7, 5)], 1024).unwrap();
+        assert_eq!(cells, vec![(0, 0), (16, 0)]);
+    }
+
+    #[test]
+    fn raster_tiles_are_as_tall_as_chromiums() {
+        // Measured from where the dither starts again in Remotion's render.
+        for (height, rows) in [(720, 256), (1080, 288), (1152, 320), (1200, 320), (1920, 512), (2160, 544)] {
+            assert_eq!(raster_rows(height), rows, "{height}");
+        }
     }
 }
 

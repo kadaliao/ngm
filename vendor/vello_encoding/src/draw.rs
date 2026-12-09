@@ -217,6 +217,9 @@ impl DrawBeginClip {
     /// for legacy reasons.
     /// We expect this to change in the future.
     pub const CLIP_BLEND_MODE: u32 = 0x8003;
+    /// ngm: where the blend word holds a layer's parameter row in the
+    /// ramps, plus one (`Patch::Layer`); 0 for none.
+    pub const LAYER_ROW_SHIFT: u32 = 17;
 
     /// Creates new clip draw data for a Porter-Duff blend mode.
     pub fn new(blend_mode: BlendMode, alpha: f32) -> Self {

@@ -131,10 +131,13 @@ fn write_image(info_offset: u32) {
     cmd_offset += 2u;
 }
 
-fn write_begin_clip() {
-    alloc_cmd(1u);
+// ngm: with the layer's blend word, which may name its parameters' row
+// (`DrawBeginClip::LAYER_ROW_SHIFT`).
+fn write_begin_clip(blend: u32) {
+    alloc_cmd(2u);
     ptcl[cmd_offset] = CMD_BEGIN_CLIP;
-    cmd_offset += 1u;
+    ptcl[cmd_offset + 1u] = blend;
+    cmd_offset += 2u;
 }
 
 fn write_end_clip(end_clip: CmdEndClip) {
@@ -424,7 +427,7 @@ fn main(
                         if tile.segment_count_or_ix == 0u && backdrop_clear {
                             clip_zero_depth = clip_depth + 1u;
                         } else {
-                            write_begin_clip();
+                            write_begin_clip(scene[dd]);
                             render_blend_depth += 1u;
                             max_blend_depth = max(max_blend_depth, render_blend_depth);
                         }

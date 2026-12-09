@@ -139,6 +139,13 @@ impl Encoding {
                     Patch::GlyphRun { index } => Patch::GlyphRun {
                         index: index + glyph_runs_base,
                     },
+                    Patch::Layer {
+                        draw_data_offset,
+                        words,
+                    } => Patch::Layer {
+                        draw_data_offset: *draw_data_offset + offsets.draw_data,
+                        words: words.clone(),
+                    },
                     Patch::Image {
                         image,
                         draw_data_offset,
@@ -499,6 +506,14 @@ impl Encoding {
             .extend_from_slice(bytemuck::cast_slice(bytemuck::bytes_of(&parameters)));
         self.n_clips += 1;
         self.n_open_clips += 1;
+    }
+
+    /// ngm: encodes a begin clip command for a layer with parameters
+    /// (`words`) the fine shader reads from a row of the ramps.
+    pub fn encode_begin_layer_with(&mut self, parameters: DrawBeginClip, words: Vec<u32>) {
+        let draw_data_offset = self.draw_data.len();
+        self.encode_begin_clip(parameters);
+        self.resources.patches.push(Patch::Layer { draw_data_offset, words });
     }
 
     /// Encodes an end clip command.

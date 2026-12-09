@@ -6,7 +6,7 @@ use std::hash::Hash;
 use std::hash::Hasher;
 
 use peniko::color::cache_key::{BitEq, BitHash, CacheKey};
-use peniko::color::{HueDirection, Srgb};
+use peniko::color::Srgb;
 use peniko::{ColorStop, ColorStops, InterpolationAlphaSpace};
 
 const N_SAMPLES: usize = 512;
@@ -43,10 +43,18 @@ impl BitEq for GradientCacheKey {
     }
 }
 
+/// ngm: what a row of the ramps is kept by: a gradient's stops, or the
+/// words a layer's parameters are (`Patch::Layer`).
+#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+enum RampKey {
+    Gradient(CacheKey<GradientCacheKey>),
+    Words(Vec<u32>),
+}
+
 #[derive(Default)]
 pub(crate) struct RampCache {
     epoch: u64,
-    map: HashMap<CacheKey<GradientCacheKey>, (u32, u64)>,
+    map: HashMap<RampKey, (u32, u64)>,
     data: Vec<u32>,
 }
 
@@ -65,42 +73,49 @@ impl RampCache {
         interpolation_alpha_space: InterpolationAlphaSpace,
         stops: &[ColorStop],
     ) -> u32 {
-        let key = CacheKey(GradientCacheKey {
+        let key = RampKey::Gradient(CacheKey(GradientCacheKey {
             stops: stops.into(),
             interpolation_alpha_space,
-        });
+        }));
+        self.insert(key, || make_ramp(stops, interpolation_alpha_space).collect())
+    }
+
+    /// ngm: a row holding `words` (at most a row's width), for a layer.
+    pub(crate) fn add_words(&mut self, words: &[u32]) -> u32 {
+        let words = &words[..words.len().min(N_SAMPLES)];
+        self.insert(RampKey::Words(words.to_vec()), || {
+            let mut row = words.to_vec();
+            row.resize(N_SAMPLES, 0);
+            row
+        })
+    }
+
+    fn insert(&mut self, key: RampKey, make: impl FnOnce() -> Vec<u32>) -> u32 {
         if let Some(entry) = self.map.get_mut(&key) {
             entry.1 = self.epoch;
             entry.0
         } else if self.map.len() < RETAINED_COUNT {
             let id = (self.data.len() / N_SAMPLES) as u32;
-            self.data
-                .extend(make_ramp(stops, interpolation_alpha_space));
+            self.data.extend(make());
             self.map.insert(key, (id, self.epoch));
             id
         } else {
             let mut reuse = None;
-            for (stops, (id, epoch)) in &self.map {
+            for (old, (id, epoch)) in &self.map {
                 if *epoch + 2 < self.epoch {
-                    reuse = Some((stops.to_owned(), *id));
+                    reuse = Some((old.to_owned(), *id));
                     break;
                 }
             }
-            if let Some((old_stops, id)) = reuse {
-                self.map.remove(&old_stops);
+            if let Some((old, id)) = reuse {
+                self.map.remove(&old);
                 let start = id as usize * N_SAMPLES;
-                for (dst, src) in self.data[start..start + N_SAMPLES]
-                    .iter_mut()
-                    .zip(make_ramp(stops, interpolation_alpha_space))
-                {
-                    *dst = src;
-                }
+                self.data[start..start + N_SAMPLES].copy_from_slice(&make());
                 self.map.insert(key, (id, self.epoch));
                 id
             } else {
                 let id = (self.data.len() / N_SAMPLES) as u32;
-                self.data
-                    .extend(make_ramp(stops, interpolation_alpha_space));
+                self.data.extend(make());
                 self.map.insert(key, (id, self.epoch));
                 id
             }
@@ -116,40 +131,29 @@ impl RampCache {
     }
 }
 
+/// ngm: the most stops a ramp holds.
+const MAX_STOPS: usize = (N_SAMPLES - 1) / 3;
+
+/// ngm: a ramp is its stops, which the fine shader mixes for each pixel
+/// (as Chromium's Skia does), not 512 colors it reads the nearest of: a
+/// word with how many there are (bit 16 set to mix them unpremultiplied),
+/// then for each stop its offset (an f32's bits), its color in 8 bits
+/// (as Chromium keeps a gradient's colors; the fourth byte unused) and its
+/// alpha (an f32's bits: an opacity multiplied in isn't rounded). Stops
+/// past `MAX_STOPS` are left out.
 fn make_ramp(
     stops: &[ColorStop],
     interpolation_alpha_space: InterpolationAlphaSpace,
 ) -> impl Iterator<Item = u32> + '_ {
-    let mut last_u = 0.0;
-    let mut last_c = stops[0].color.to_alpha_color::<Srgb>();
-    let mut this_u = last_u;
-    let mut this_c = last_c;
-    let mut j = 0;
-    (0..N_SAMPLES).map(move |i| {
-        let u = (i as f32) / (N_SAMPLES - 1) as f32;
-        while u > this_u {
-            last_u = this_u;
-            last_c = this_c;
-            if let Some(s) = stops.get(j + 1) {
-                this_u = s.offset;
-                this_c = s.color.to_alpha_color::<Srgb>();
-                j += 1;
-            } else {
-                break;
-            }
-        }
-        let du = this_u - last_u;
-        let c = if du < 1e-9 {
-            this_c
-        } else {
-            let t = (u - last_u) / du;
-            match interpolation_alpha_space {
-                InterpolationAlphaSpace::Premultiplied => {
-                    last_c.lerp(this_c, t, HueDirection::default())
-                }
-                InterpolationAlphaSpace::Unpremultiplied => last_c + (this_c - last_c) * t,
-            }
-        };
-        c.premultiply().to_rgba8().to_u32()
-    })
+    let n = stops.len().min(MAX_STOPS);
+    let straight = matches!(interpolation_alpha_space, InterpolationAlphaSpace::Unpremultiplied);
+    let mut words = vec![0_u32; N_SAMPLES];
+    words[0] = n as u32 | if straight { 1 << 16 } else { 0 };
+    for (i, s) in stops.iter().take(n).enumerate() {
+        let c = s.color.to_alpha_color::<Srgb>();
+        words[1 + 3 * i] = s.offset.to_bits();
+        words[2 + 3 * i] = c.to_rgba8().to_u32();
+        words[3 + 3 * i] = c.components[3].clamp(0.0, 1.0).to_bits();
+    }
+    words.into_iter()
 }

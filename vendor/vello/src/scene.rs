@@ -187,9 +187,53 @@ impl Scene {
     }
 
     /// Helper for logic shared between [`Self::push_layer`] and [`Self::push_luminance_mask_layer`]
+    /// ngm: pushes a layer as Chromium's raster makes one, for an
+    /// opacity, a blend or a color filter: what is drawn in it is held in
+    /// 8 bits, and its gradients are dithered from `corner` (in the
+    /// target's pixels: the corner of the layer's bounds, or of the raster
+    /// tile where that is further in), less `outset` each way (Skia's
+    /// filter layers are a pixel bigger). When it is popped, `matrix`
+    /// changes its colors, unpremultiplied: rows for red, green and blue of
+    /// [r, g, b, offset], then a scale for alpha; the result is held in 8
+    /// bits again, put down with `blend` and `alpha`, and held in 8 bits
+    /// once more.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_raster_layer<'a>(
+        &mut self,
+        clip_style: impl Into<StyleRef<'a>>,
+        blend: impl Into<BlendMode>,
+        alpha: f32,
+        transform: Affine,
+        clip: &impl Shape,
+        corner: (i32, i32),
+        outset: i32,
+        matrix: Option<[f32; 13]>,
+    ) {
+        let mut words = vec![matrix.is_some() as u32, corner.0 as u32, corner.1 as u32, outset as u32];
+        words.extend(matrix.unwrap_or_default().map(f32::to_bits));
+        self.push_layer_with(
+            DrawBeginClip::new(blend.into(), alpha.clamp(0.0, 1.0)),
+            Some(words),
+            clip_style.into(),
+            transform,
+            clip,
+        );
+    }
+
     fn push_layer_inner<'a>(
         &mut self,
         parameters: DrawBeginClip,
+        clip_style: StyleRef<'a>,
+        transform: Affine,
+        clip: &impl Shape,
+    ) {
+        self.push_layer_with(parameters, None, clip_style, transform, clip);
+    }
+
+    fn push_layer_with<'a>(
+        &mut self,
+        parameters: DrawBeginClip,
+        words: Option<Vec<u32>>,
         clip_style: StyleRef<'a>,
         transform: Affine,
         clip: &impl Shape,
@@ -232,7 +276,10 @@ impl Scene {
                     .count_path(path.into_iter(), &Transform::IDENTITY, None);
             }
         }
-        self.encoding.encode_begin_clip(parameters);
+        match words {
+            Some(words) => self.encoding.encode_begin_layer_with(parameters, words),
+            None => self.encoding.encode_begin_clip(parameters),
+        }
     }
 
     /// Pops the current layer.

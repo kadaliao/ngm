@@ -39,6 +39,11 @@ struct Config {
     segments_size: u32,
     blend_size: u32,
     ptcl_size: u32,
+
+    // ngm: whether gradients are dithered (1) or not (0), and the height
+    // of the bands the dither starts again in (0 for one band).
+    dither: u32,
+    dither_rows: u32,
 }
 
 // Geometry of tiles and bins

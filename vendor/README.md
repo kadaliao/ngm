@@ -54,6 +54,26 @@ under the Unlicense), as published on crates.io, with these changes:
   command's `size_and_rule` (the segment count now starts at bit 5), and
   `fine` bends each pixel's area after the fill. Tiles a path covers
   whole (`CMD_SOLID`) are left alone: every bend keeps 1 at 1.
+- Gradients are drawn as Chromium's Skia draws them, measured
+  (`shader/fine.wgsl`, `ramp`, `dither`). A gradient's row in the ramp
+  texture holds its stops (offset, color as 8-bit sRGB, alpha as a float;
+  up to 170), not 512 samples: each pixel's color is mixed from the two
+  stops around it at its center, unrounded (premultiplied, or straight
+  for a canvas's gradient). Then it is dithered as Skia dithers it: an
+  8×8 ordered matrix, (2m − 63) / 128 of a level, kept within the alpha.
+  The matrix starts at the raster tile's corner (`Config::dither`,
+  `dither_rows`: Chromium's tiles are bands as wide as the page, of a
+  height that grows with it, overlapping a pixel), or at a layer's (below).
+  With the samples, Steep's colors were up to 4 levels off; undithered,
+  every gradient was a level off on half its pixels.
+- A layer can be one of Chromium's (`CMD_BEGIN_CLIP` carries its blend
+  word; `coarse` writes it). Its parameters are in a row of the ramp
+  texture, named in the blend word's top bits: where its dither starts
+  (its corner, or the tile's, less an outset), and a color matrix. Its
+  content is held in 8 bits at `CMD_END_CLIP`, changed by the matrix
+  (unpremultiplied, then premultiplied and held in 8 bits again), put
+  down, and the result held in 8 bits. `src/cpu/coarse.rs` writes the
+  blend word too (the CPU fine stage doesn't do layers).
 
 ## vello 0.12.1 and vello_encoding 0.12.1
 
@@ -76,6 +96,15 @@ its working buffers checked (changes marked `ngm:`):
 - The engine keeps the index of its last submission, to wait for it alone
   (the queue is shared with other threads), and lends downloads out and
   takes them back into its pool (`vello/src/wgpu_engine.rs`).
+- Gradients: `RenderParams::dither` turns the dither on and gives the
+  height of the raster tiles (`ConfigUniform::dither`, `dither_rows`);
+  the ramp cache writes stops instead of samples (`make_ramp`), and keeps
+  rows of words for layers too (`RampCache::add_words`).
+- `Scene::push_raster_layer` pushes a layer as Chromium's raster makes
+  one (above): its dither's corner and outset and its color matrix go in
+  a `Patch::Layer` (`vello_encoding/src/resolve.rs`), which the resolver
+  turns into a ramp row and puts in the begin clip's blend word
+  (`DrawBeginClip::LAYER_ROW_SHIFT`).
 
 And for text drawn as Chromium draws it on macOS:
 

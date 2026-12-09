@@ -23,8 +23,6 @@ var<storage> segments: array<Segment>;
 #import blend
 #import ptcl
 
-const GRADIENT_WIDTH = 512;
-
 const IMAGE_QUALITY_LOW = 0u;
 const IMAGE_QUALITY_MEDIUM = 1u;
 const IMAGE_QUALITY_HIGH = 2u;
@@ -890,6 +888,114 @@ fn extend_mode_normalized(t: f32, mode: u32) -> f32 {
     }
 }
 
+// ngm: a word of a gradient's ramp (`ramp_cache.rs`), from its texel's bytes.
+fn ramp_word(row: u32, i: u32) -> u32 {
+    return pack4x8unorm(textureLoad(gradients, vec2(i32(i), i32(row)), 0));
+}
+
+fn premul(c: vec4<f32>) -> vec4<f32> {
+    return vec4(c.rgb * c.a, c.a);
+}
+
+// ngm: a gradient's color at `t` (extended to 0..1), premultiplied, mixed
+// from its stops as Chromium's Skia mixes them for each pixel: their
+// colors premultiplied, or (a canvas's) premultiplied after mixing. At a
+// stop's offset, the color after it.
+fn ramp(row: u32, t: f32) -> vec4<f32> {
+    let head = ramp_word(row, 0u);
+    let n = head & 0xffffu;
+    let straight = (head & 0x10000u) != 0u;
+    var o0 = bitcast<f32>(ramp_word(row, 1u));
+    var c0 = ramp_color(row, 0u);
+    if t < o0 {
+        return premul(c0);
+    }
+    for (var j = 1u; j < n; j += 1u) {
+        let o1 = bitcast<f32>(ramp_word(row, 1u + 3u * j));
+        let c1 = ramp_color(row, j);
+        if t < o1 {
+            let f = (t - o0) / (o1 - o0);
+            if straight {
+                return premul(mix(c0, c1, f));
+            }
+            return mix(premul(c0), premul(c1), f);
+        }
+        o0 = o1;
+        c0 = c1;
+    }
+    return premul(c0);
+}
+
+// ngm: stop `j`'s color, not premultiplied: 8-bit RGB, an f32 alpha.
+fn ramp_color(row: u32, j: u32) -> vec4<f32> {
+    let rgb = textureLoad(gradients, vec2(i32(2u + 3u * j), i32(row)), 0).rgb;
+    return vec4(rgb, bitcast<f32>(ramp_word(row, 3u + 3u * j)));
+}
+
+// ngm: the dither origins of the layers open (`Scene::push_raster_layer`),
+// innermost last; deeper ones count as the deepest kept.
+const MAX_ORIGINS = 8u;
+var<private> origins: array<vec3<i32>, MAX_ORIGINS>;
+var<private> n_origins: u32;
+
+// ngm: Chromium dithers gradients (Skia's 8x8 ordered dither, measured):
+// each channel moves by (2m - 63) / 128 of a level and stays within the
+// alpha, m from where the pixel is in what it is drawn into. On the page,
+// that is its raster tile: its column, and its row in the band
+// `dither_rows` tall it falls in (the bands overlap their neighbors by a
+// pixel above and below; 0, one band). In a layer, from the corner of its
+// bounds or of the tile, whichever is further in, less its outset.
+fn dither(c: vec4<f32>, x: u32, y: u32) -> vec4<f32> {
+    if config.dither == 0u {
+        return c;
+    }
+    let rows = i32(config.dither_rows);
+    var top = 0;
+    if rows > 2 && y > 0u {
+        top = (i32(y) - 1) / (rows - 2) * (rows - 2);
+    }
+    var col = i32(x);
+    var row = i32(y) - top;
+    if n_origins > 0u {
+        let o = origins[min(n_origins, MAX_ORIGINS) - 1u];
+        col = i32(x) - (max(o.x, 0) - o.z);
+        row = i32(y) - (max(o.y, top) - o.z);
+    }
+    let cx = u32(col & 7);
+    let cy = u32(row & 7);
+    let m = 16u * (cx & 1u) + 4u * ((cx >> 1u) & 1u) + ((cx >> 2u) & 1u)
+        + 32u * (cy & 1u) + 8u * ((cy >> 1u) & 1u) + 2u * ((cy >> 2u) & 1u);
+    let d = (f32(2u * m) - 63.0) / (128.0 * 255.0);
+    return vec4(clamp(c.rgb + d, vec3(0.0), vec3(c.a)), c.a);
+}
+
+// ngm: held in 8 bits, as in Chromium's raster (premultiplied; halves
+// up, where WGSL's round goes to even).
+fn eight(c: vec4<f32>) -> vec4<f32> {
+    return floor(c * 255.0 + 0.5) / 255.0;
+}
+
+// ngm: a layer's parameters' row (`Patch::Layer`), plus one; 0 for none.
+fn layer_row(blend: u32) -> u32 {
+    return blend >> 17u;
+}
+
+// ngm: color matrix `row` (`Scene::push_raster_layer`) on premultiplied
+// `c`: unpremultiplied, changed, clamped, premultiplied, held in 8 bits.
+fn color_matrix(c: vec4<f32>, row: u32) -> vec4<f32> {
+    var m: array<f32, 13>;
+    for (var k = 0u; k < 13u; k += 1u) {
+        m[k] = bitcast<f32>(ramp_word(row, 4u + k));
+    }
+    let a = c.a;
+    let u = select(vec3(0.0), c.rgb / a, a > 0.0);
+    let r = m[0] * u.r + m[1] * u.g + m[2] * u.b + m[3];
+    let g = m[4] * u.r + m[5] * u.g + m[6] * u.b + m[7];
+    let b = m[8] * u.r + m[9] * u.g + m[10] * u.b + m[11];
+    let a2 = clamp(a * m[12], 0.0, 1.0);
+    return eight(vec4(clamp(vec3(r, g, b), vec3(0.0), vec3(1.0)) * a2, a2));
+}
+
 fn extend_mode(t: f32, mode: u32, max: f32) -> f32 {
     switch mode {
         case EXTEND_PAD: {
@@ -1170,6 +1276,14 @@ fn main(
                 cmd_ix += 2u;
             }
             case CMD_BEGIN_CLIP: {
+                // ngm: a raster layer's dither origin.
+                let row = layer_row(ptcl[cmd_ix + 1u]);
+                if row != 0u {
+                    if n_origins < MAX_ORIGINS {
+                        origins[n_origins] = bitcast<vec3<i32>>(vec3(ramp_word(row - 1u, 1u), ramp_word(row - 1u, 2u), ramp_word(row - 1u, 3u)));
+                    }
+                    n_origins += 1u;
+                }
                 if clip_depth < BLEND_STACK_SPLIT {
                     for (var i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
                         blend_stack[clip_depth][i] = pack4x8unorm(rgba[i]);
@@ -1185,11 +1299,25 @@ fn main(
                     }
                 }
                 clip_depth += 1u;
-                cmd_ix += 1u;
+                cmd_ix += 2u;
             }
             case CMD_END_CLIP: {
-                let end_clip = read_end_clip(cmd_ix);
+                var end_clip = read_end_clip(cmd_ix);
                 clip_depth -= 1u;
+                // ngm: a raster layer is held in 8 bits, its colors are
+                // changed by its matrix, and what it makes is too.
+                let row = layer_row(end_clip.blend);
+                end_clip.blend &= (1u << 17u) - 1u;
+                if row != 0u {
+                    let matrix = (ramp_word(row - 1u, 0u) & 1u) != 0u;
+                    for (var i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+                        rgba[i] = eight(rgba[i]);
+                        if matrix {
+                            rgba[i] = color_matrix(rgba[i], row - 1u);
+                        }
+                    }
+                    n_origins = max(n_origins, 1u) - 1u;
+                }
                 for (var i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
                     var bg_rgba: u32;
                     if clip_depth < BLEND_STACK_SPLIT {
@@ -1215,6 +1343,9 @@ fn main(
                         rgba[i] = bg * luminance;
                     } else {
                         rgba[i] = blend_mix_compose(bg, fg, end_clip.blend);
+                    }
+                    if row != 0u {
+                        rgba[i] = eight(rgba[i]);
                     }
                 }
                 cmd_ix += 3u;
@@ -1279,13 +1410,16 @@ fn main(
             }
             case CMD_LIN_GRAD: {
                 let lin = read_lin_grad(cmd_ix);
-                let d = lin.line_x * xy.x + lin.line_y * xy.y + lin.line_c;
+                // ngm: at the pixel's center, as Chromium's; Vello took its corner.
+                let d = lin.line_x * (xy.x + 0.5) + lin.line_y * (xy.y + 0.5) + lin.line_c;
                 for (var i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
-                    let my_d = d + lin.line_x * f32(i);
-                    let x = i32(round(extend_mode_normalized(my_d, lin.extend_mode) * f32(GRADIENT_WIDTH - 1)));
-                    let fg_rgba = textureLoad(gradients, vec2(x, i32(lin.index)), 0);
-                    let fg_i = fg_rgba * area[i];
-                    rgba[i] = rgba[i] * (1.0 - fg_i.a) + fg_i;
+                    if area[i] != 0.0 {
+                        let my_d = d + lin.line_x * f32(i);
+                        let t = extend_mode_normalized(my_d, lin.extend_mode);
+                        let fg_rgba = dither(ramp(lin.index, t), u32(xy.x) + i, u32(xy.y));
+                        let fg_i = fg_rgba * area[i];
+                        rgba[i] = rgba[i] * (1.0 - fg_i.a) + fg_i;
+                    }
                 }
                 cmd_ix += 3u;
             }
@@ -1301,7 +1435,8 @@ fn main(
                 let less_scale = select(1.0, -1.0, is_swapped || (1.0 - focal_x) < 0.0);
                 let t_sign = sign(1.0 - focal_x);
                 for (var i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
-                    let my_xy = vec2(xy.x + f32(i), xy.y);
+                    // ngm: at the pixel's center.
+                    let my_xy = vec2(xy.x + f32(i) + 0.5, xy.y + 0.5);
                     let local_xy = rad.matrx.xy * my_xy.x + rad.matrx.zw * my_xy.y + rad.xlat;
                     let x = local_xy.x;
                     let y = local_xy.y;
@@ -1323,11 +1458,10 @@ fn main(
                         t = less_scale * sqrt(a) - x * r1_recip;
                         is_valid = a >= 0.0 && t >= 0.0;
                     }
-                    if is_valid {
+                    if is_valid && area[i] != 0.0 {
                         t = extend_mode_normalized(focal_x + t_sign * t, rad.extend_mode);
                         t = select(t, 1.0 - t, is_swapped);
-                        let x = i32(round(t * f32(GRADIENT_WIDTH - 1)));
-                        let fg_rgba = textureLoad(gradients, vec2(x, i32(rad.index)), 0);
+                        let fg_rgba = dither(ramp(rad.index, t), u32(xy.x) + i, u32(xy.y));
                         let fg_i = fg_rgba * area[i];
                         rgba[i] = rgba[i] * (1.0 - fg_i.a) + fg_i;
                     }
@@ -1338,7 +1472,8 @@ fn main(
                 let sweep = read_sweep_grad(cmd_ix);
                 let scale = 1.0 / (sweep.t1 - sweep.t0);
                 for (var i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
-                    let my_xy = vec2(xy.x + f32(i), xy.y);
+                    // ngm: at the pixel's center.
+                    let my_xy = vec2(xy.x + f32(i) + 0.5, xy.y + 0.5);
                     let local_xy = sweep.matrx.xy * my_xy.x + sweep.matrx.zw * my_xy.y + sweep.xlat;
                     let x = local_xy.x;
                     let y = local_xy.y;
@@ -1360,8 +1495,7 @@ fn main(
                     phi = select(phi, 0.0, phi != phi); // check for NaN
                     phi = (phi - sweep.t0) * scale;
                     let t = extend_mode_normalized(phi, sweep.extend_mode);
-                    let ramp_x = i32(round(t * f32(GRADIENT_WIDTH - 1)));
-                    let fg_rgba = textureLoad(gradients, vec2(ramp_x, i32(sweep.index)), 0);
+                    let fg_rgba = dither(ramp(sweep.index, t), u32(xy.x) + i, u32(xy.y));
                     let fg_i = fg_rgba * area[i];
                     rgba[i] = rgba[i] * (1.0 - fg_i.a) + fg_i;
                 }

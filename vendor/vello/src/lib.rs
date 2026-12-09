@@ -71,6 +71,7 @@
 //!          width,
 //!          height,
 //!          antialiasing_method: AaConfig::Msaa16,
+//!          dither: None,
 //!       },
 //!    )
 //!    .expect("Failed to render to a texture");
@@ -384,6 +385,12 @@ pub struct RenderParams {
     /// The anti-aliasing algorithm. The selected algorithm must have been initialized while
     /// constructing the `Renderer`.
     pub antialiasing_method: AaConfig,
+
+    /// ngm: gradients dithered as Chromium's Skia dithers them: `None` not
+    /// at all, `Some(0)` from the target's corner, `Some(rows)` from the
+    /// corner of each band `rows` tall, the bands overlapping by a pixel
+    /// above and below (Chromium's raster tiles).
+    pub dither: Option<u32>,
 }
 
 #[cfg(feature = "wgpu")]

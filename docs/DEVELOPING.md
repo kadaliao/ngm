@@ -155,20 +155,20 @@ until explained:
 
 | Composition | Project | Frame | Mean diff |
 |---|---|---|---|
-| Features | bench/remotion | 60 | 0.27 |
-| Cards | bench/remotion | 30 | 0.85 |
-| Dense | bench/remotion | 30 | 1.13 |
+| Features | bench/remotion | 60 | 0.17 |
+| Cards | bench/remotion | 30 | 0.38 |
+| Dense | bench/remotion | 30 | 0.67 |
 | Showcase | bench/tailwind (v4) | 60 | 0.41 |
-| Showcase | bench/tailwind3 | 60 | 0.41 |
+| Showcase | bench/tailwind3 | 60 | 0.40 |
 | Type | bench/fonts | 60 | 0.29 |
-| Media | bench/media | 60 | 3.82 |
+| Media | bench/media | 60 | 4.45 |
 | Chart | bench/data | 80 | 0.05 |
 | Families | bench/data | 0 | 0.23 |
-| Compositing | bench/remotion | 30 | 0.62 |
-| Positioning | bench/remotion | 30 | 0.15 |
-| Clipping | bench/remotion | 30 | 0.20 |
-| Typography | bench/remotion | 60 | 0.55 |
-| Transforms | bench/remotion | 60 | 0.27 |
+| Compositing | bench/remotion | 30 | 0.18 |
+| Positioning | bench/remotion | 30 | 0.04 |
+| Clipping | bench/remotion | 30 | 0.06 |
+| Typography | bench/remotion | 60 | 0.44 |
+| Transforms | bench/remotion | 60 | 0.16 |
 | Borders | bench/remotion | 0 | 0.49 |
 | Decorations | bench/remotion | 0 | 0.71 |
 | Breaks | bench/remotion | 0 | 0.51 |
@@ -177,17 +177,18 @@ until explained:
 | Generated | bench/remotion | 0 | 0.09 |
 | Leading | bench/remotion | 0 | 0.49 |
 | Stage | bench/remotion | 0 | 0.10 |
-| Canvas | bench/remotion | 0 | 0.35 |
+| Canvas | bench/remotion | 0 | 0.30 |
 | CanvasText | bench/remotion | 0 | 0.12 |
-| Pictures | bench/remotion | 0 | 0.16 |
-| Vectors | bench/remotion | 30 | 0.18 |
+| Pictures | bench/remotion | 0 | 0.14 |
+| Vectors | bench/remotion | 30 | 0.16 |
 | Lists | bench/remotion | 0 | 0.15 |
-| Patterns | bench/remotion | 0 | 0.19 |
+| Patterns | bench/remotion | 0 | 0.16 |
 
-The largest left are Media, Dense and Cards (Dense and Cards: a
-channel 1 off on most pixels, where a CSS filter over a gradient is
-folded into its colors and rounded once; Chromium rounds the gradient,
-then the filtered layer). `bench/media` needs its files
+The largest left is Media: ngm's frames of its video are a level or two
+brighter than those Remotion extracts. It rose from 3.82 to 4.45 when
+its faded video became one draw, as Chromium draws a faded picture
+(measured with a scaled picture: 76% of pixels exact through a layer,
+88% as one draw). `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
 (Remotion tuned: `--concurrency=8 --gl=angle`). Timings on a busy machine
 are noise: look at `uptime` first.
@@ -659,8 +660,9 @@ are noise: look at `uptime` first.
   line) in bounding-box units. On the `<svg>` itself, bounding-box units
   are its own box (`Lower::outer`). A shadow from `hardAlpha` of what
   isn't known to be opaque (`opaque`) stops the render: there it would
-  differ from one from alpha. Colors are folded into a group only where
-  no group inside works in linear light (`fold.rs`).
+  differ from one from alpha. Color matrices that work in display
+  values are put on the group's layer (`fold.rs`); in linear light they
+  go through the effects pass.
 - **SVG text is one line of spans** (`svg.rs`, `Lower::text`): the
   `<text>`'s own text and its `<tspan>`s' (each with its font from the
   cascade, which `svg_styled` puts in `ngm:font`, and its fill and
@@ -714,6 +716,35 @@ are noise: look at `uptime` first.
   in perspective): then it is blurred with their geometric mean, as an
   edge moves by at most 0.242·Δσ/σ, 0.6/255 there. `drop-shadow()`'s blur length is the standard
   deviation (measured: σ ≈ 8 for 8px), twice a box or text shadow's.
+- **Gradients, measured from Chromium** (`vendor/vello_shaders`,
+  `render::raster_rows`). A pixel's color is mixed from the two stops
+  around it at its center, unrounded, the stops held in 8 bits first
+  (`rgba(255,255,255,0.39)` has alpha 99/255); then it is dithered as
+  Skia dithers: an 8×8 ordered matrix, (2m − 63) / 128 of a level on
+  each channel, kept within the alpha. The matrix starts where what it
+  is drawn into starts. On the page that is Chromium's raster tile: a
+  band as wide as the page, max(256, ⌈H/4⌉ + 2 up to a multiple of 32)
+  rows tall (256 at 720, 288 at 1080, 512 at 1920), overlapping the next
+  by a pixel, so the second starts at row T − 2. In a canvas it is the
+  bitmap's corner. In a layer it is the corner of what the layer holds or
+  of the tile, whichever is further in; a pixel further out for a filter's
+  layer. Chromium's layers are 8-bit: an element with color filters is
+  drawn into one, which is held in 8 bits, filtered, and held again
+  (`fold.rs` puts the filters together in `Group::colors`, drawn by
+  Vello's raster layers, vendor/README.md). An element with opacity whose
+  content is one draw (a shape filled or stroked, or a picture; through
+  boxes that don't move it) has no layer: the opacity is on the draw,
+  before the dither (`lone_draw`). Chromium decides that tile by tile,
+  from the draws whose bounds reach into each, so a faded box whose text
+  is in one tile is a layer there and one draw in the others
+  (`faded_by_tile`). Undithered, every gradient was a level off on half
+  its pixels (Compositing 0.62 to 0.18); folded into the colors drawn, a
+  filter over a gradient was rounded once where Chromium rounds twice
+  (Cards 0.85 to 0.38). Composited layers (`will-change: transform`)
+  start the matrix at their own corner and are tiled by their own height;
+  ngm draws them as part of the page, a level off on a third of their
+  gradients' pixels. A gradient in another space than sRGB (`in oklab`)
+  is drawn as sRGB segments between stops placed along it.
 - **CSS filters work on sRGB-encoded values** in Chromium, not linear
   light: a blur from red to green passes through (122, 133, 0), not
   (184, 191, 0). The effects pass (`effects.wgsl`) works on what the
@@ -801,6 +832,8 @@ are noise: look at `uptime` first.
   or outside an item whose first line can't be found (one that starts
   with a flex box or a picture, or has only empty blocks).
 - `subgrid` and `masonry` (Taffy has neither); they stop the render.
+- A gradient of more than 168 color stops (a ramp row holds the stops);
+  it stops the render.
 - A line broken at a soft hyphen (Chromium adds the hyphen and makes room
   for it), `hyphens: auto`; `min-content` and the other keywords in
   `min-`/`max-` sizes (Taffy takes lengths there). All stop the render.

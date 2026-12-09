@@ -6,7 +6,7 @@ use peniko::{Extend, ImageData, InterpolationAlphaSpace};
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::{DrawTag, Encoding, PathTag, StreamOffsets, Style, Transform};
+use super::{DrawBeginClip, DrawTag, Encoding, PathTag, StreamOffsets, Style, Transform};
 
 use crate::glyph_cache::GlyphCache;
 use crate::image_cache::{ImageCache, Images};
@@ -298,6 +298,20 @@ impl Resolver {
                         pos = *draw_data_offset + 1;
                     }
                     ResolvedPatch::GlyphRun { .. } => {}
+                    ResolvedPatch::Layer {
+                        draw_data_offset,
+                        row,
+                    } => {
+                        if pos < *draw_data_offset {
+                            data.extend_from_slice(bytemuck::cast_slice(
+                                &encoding.draw_data[pos..*draw_data_offset],
+                            ));
+                        }
+                        let blend = encoding.draw_data[*draw_data_offset]
+                            | ((row + 1) << DrawBeginClip::LAYER_ROW_SHIFT);
+                        data.extend_from_slice(bytemuck::bytes_of(&blend));
+                        pos = *draw_data_offset + 1;
+                    }
                     ResolvedPatch::Image {
                         index,
                         draw_data_offset,
@@ -497,6 +511,16 @@ impl Resolver {
                         hint,
                     });
                 }
+                Patch::Layer {
+                    draw_data_offset,
+                    words,
+                } => {
+                    let row = self.ramp_cache.add_words(words);
+                    self.patches.push(ResolvedPatch::Layer {
+                        draw_data_offset: *draw_data_offset + sizes.draw_data,
+                        row,
+                    });
+                }
                 Patch::Image {
                     draw_data_offset,
                     image,
@@ -575,6 +599,15 @@ pub enum Patch {
         /// Underlying image data.
         image: ImageData,
     },
+    /// ngm: a layer's parameters (`Encoding::encode_begin_layer_with`), in
+    /// a row of the ramps whose index (plus one) goes in the top bits of
+    /// its blend word (`DrawBeginClip::LAYER_ROW_SHIFT`).
+    Layer {
+        /// Offset to the blend word in the draw data stream.
+        draw_data_offset: usize,
+        /// The row's words.
+        words: Vec<u32>,
+    },
 }
 
 /// Image to be allocated in the atlas.
@@ -586,6 +619,11 @@ struct PendingImage {
 
 #[derive(Clone, Debug)]
 enum ResolvedPatch {
+    /// ngm: a layer's parameters, in ramp row `row`.
+    Layer {
+        draw_data_offset: usize,
+        row: u32,
+    },
     Ramp {
         /// Offset to the ramp id in draw data stream.
         draw_data_offset: usize,

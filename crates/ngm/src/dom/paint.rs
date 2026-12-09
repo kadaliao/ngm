@@ -743,17 +743,17 @@ fn offsets(stops: &[css::Stop], len: f64, u: &Units) -> Vec<f64> {
     at.into_iter().map(|v| v.unwrap()).collect()
 }
 
-/// Gradient stops as the painter takes them. Browsers mix stops with alpha
-/// premultiplied, and in the space a gradient names (`in oklab`); the
-/// painter mixes plain sRGB, so segments that differ get stops between.
+/// Gradient stops as the painter takes them. Browsers mix stops in the
+/// space a gradient names (`in oklab`); the painter mixes sRGB (with alpha
+/// premultiplied, as browsers do), so segments in another space get stops
+/// between.
 fn mixed(stops: Vec<(f64, css::Rgba)>, space: Option<&str>) -> Vec<(f64, String)> {
     let space = space.unwrap_or("srgb");
     let mut out = Vec::with_capacity(stops.len());
     for (i, &(t, c)) in stops.iter().enumerate() {
         if i > 0 {
             let (t0, c0) = stops[i - 1];
-            let plain = space == "srgb" && (c0[3] - c[3]).abs() < 1e-3;
-            if !plain && t > t0 && c0 != c {
+            if space != "srgb" && t > t0 && c0 != c {
                 const STEPS: usize = 12;
                 for k in 1..STEPS {
                     let f = k as f32 / STEPS as f32;
