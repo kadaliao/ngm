@@ -122,8 +122,14 @@ And for text drawn as Chromium draws it on macOS:
 
 [Parley](https://github.com/linebender/parley)'s shaping engine (MIT or
 Apache-2.0, see `parley_engine/LICENSE-MIT` and `LICENSE-APACHE`), as
-published on crates.io, with one change (marked `ngm:`):
+published on crates.io, with two changes (marked `ngm:`):
 
+- Text is shaped in 64ths of a font unit (`shape::subunits_per_em`),
+  not font units. harfrust rounds each scaled advance; in font units a
+  variable font's advance, which HVAR makes fractional (Noto Sans' `n`
+  at `wdth` 87.5 is 558.6), became a whole unit (559), where Chromium
+  keeps it (measured: ten of them are 5586.05 at 1000px). Lines of
+  interpolated instances drifted by up to half a pixel.
 - Blink on macOS gives Times, Helvetica and Courier more ascent than the
   fonts say: 15% of their ascent and descent, each rounded at the size,
   rounded (`SimpleFontData::PlatformInit`). Being whole pixels at each

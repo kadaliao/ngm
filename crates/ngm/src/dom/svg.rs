@@ -403,6 +403,7 @@ struct Font {
     size: f32,
     weight: f32,
     italic: bool,
+    stretch: f32,
     letter_spacing: f32,
     word_spacing: f32,
     transform: String,
@@ -418,6 +419,7 @@ impl Font {
             size: num("size"),
             weight: num("weight"),
             italic: f.get("italic").and_then(Value::as_bool).unwrap_or(false),
+            stretch: f.get("stretch").and_then(Value::as_f64).map_or(1.0, |s| s as f32),
             letter_spacing: num("letterSpacing"),
             word_spacing: num("wordSpacing"),
             transform: text("transform"),
@@ -703,6 +705,7 @@ impl Lower<'_, '_> {
         };
         let mut node = TextNode {
             text: String::new(),
+            stretch: Some(font.stretch),
             x: 0.0,
             y: 0.0,
             size: font.size,
@@ -830,6 +833,7 @@ impl Lower<'_, '_> {
             font: Some(font.family.clone()),
             color: Some(fill),
             italic: Some(font.italic),
+            stretch: Some(font.stretch),
             letter_spacing: Some(font.letter_spacing),
             word_spacing: font.word_spacing,
             stroke,

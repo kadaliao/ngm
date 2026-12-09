@@ -755,6 +755,7 @@ impl<'d> Builder<'d, '_> {
                             "size": computed.font_size,
                             "weight": computed.font_weight,
                             "italic": computed.italic,
+                            "stretch": computed.font_stretch,
                             "letterSpacing": computed.letter_spacing,
                             "wordSpacing": computed.word_spacing,
                             "transform": &*computed.text_transform,
@@ -1341,7 +1342,7 @@ fn inline_index(e: &Rc<InlineEl>, table: &mut Vec<display::Inline>, seen: &mut H
     }
     let parent = e.parent.as_ref().map(|p| inline_index(p, table, seen));
     let s = &e.style;
-    table.push(display::Inline { size: s.font_size, weight: s.font_weight, font: s.font_family.to_string(), italic: s.italic, valign: e.valign, leading: s.leading, parent });
+    table.push(display::Inline { size: s.font_size, weight: s.font_weight, font: s.font_family.to_string(), italic: s.italic, stretch: Some(s.font_stretch), valign: e.valign, leading: s.leading, parent });
     seen.insert(Rc::as_ptr(e), table.len() - 1);
     table.len() - 1
 }
@@ -1430,6 +1431,7 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
             breaks: display::Breaks { overflow: if s.break_word { display::OverflowWrap::Anywhere } else { s.breaks.overflow }, ..s.breaks },
             features: s.features()?,
             variations: s.variations(),
+            stretch: Some(s.font_stretch),
             stroke: (s.stroke_width > 0.0).then(|| {
                 let c = s.stroke_color.unwrap_or(s.color);
                 display::TextStroke { width: s.stroke_width, color: css::hex([c[0], c[1], c[2], c[3] * p.alpha]), first: s.stroke_first }
@@ -1715,6 +1717,7 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
 fn text_node(spans: Vec<display::Span>, inlines: Vec<display::Inline>, block: &Computed, first: bool) -> TextNode {
     TextNode {
         text: String::new(),
+        stretch: Some(block.font_stretch),
         x: 0.0,
         y: 0.0,
         size: block.font_size,

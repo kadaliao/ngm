@@ -23,6 +23,8 @@ pub struct Face {
     #[serde(default)]
     pub style: String,
     #[serde(default)]
+    pub stretch: String,
+    #[serde(default)]
     pub unicode_range: String,
     /// Where relative URLs in `src` are from.
     #[serde(skip)]
@@ -41,6 +43,8 @@ pub struct Loaded {
     pub weight: Option<f32>,
     /// 0 normal, 1 italic, 2 oblique; None: the font's own.
     pub style: Option<u8>,
+    /// The width it is for, as a ratio (None: the font's own).
+    pub width: Option<f32>,
     pub ranges: Option<Vec<(u32, u32)>>,
     /// What tells this face from others: the same face added twice is
     /// registered once.
@@ -58,6 +62,7 @@ impl Face {
                 "src" => f.src = v,
                 "fontWeight" => f.weight = v,
                 "fontStyle" => f.style = v,
+                "fontStretch" => f.stretch = v,
                 "unicodeRange" => f.unicode_range = v,
                 _ => {}
             }
@@ -127,6 +132,23 @@ fn weight(v: &str) -> Option<f32> {
         // A range: the font's own (a variable font covers it).
         _ => None,
     }
+}
+
+/// A font-stretch value as a ratio of the normal width: a keyword or a
+/// percentage. None for anything else (a range: the font's own).
+pub fn stretch(v: &str) -> Option<f32> {
+    Some(match v.trim() {
+        "ultra-condensed" => 0.5,
+        "extra-condensed" => 0.625,
+        "condensed" => 0.75,
+        "semi-condensed" => 0.875,
+        "normal" => 1.0,
+        "semi-expanded" => 1.125,
+        "expanded" => 1.25,
+        "extra-expanded" => 1.5,
+        "ultra-expanded" => 2.0,
+        p => p.strip_suffix('%')?.trim().parse::<f32>().ok().filter(|r| *r >= 0.0)? / 100.0,
+    })
 }
 
 fn style(v: &str) -> Option<u8> {
@@ -262,8 +284,9 @@ pub fn load(faces: &[Face], public: &Path) -> Result<Vec<Loaded>, String> {
             data,
             weight: weight(&f.weight),
             style: style(&f.style),
+            width: stretch(&f.stretch),
             ranges: unicode_ranges(&f.unicode_range),
-            key: format!("{}|{key}|{}|{}|{}", f.family, f.weight, f.style, f.unicode_range),
+            key: format!("{}|{key}|{}|{}|{}|{}", f.family, f.weight, f.style, f.stretch, f.unicode_range),
         });
     }
     Ok(out)
@@ -283,5 +306,8 @@ mod tests {
         assert_eq!(weight("100 900"), None);
         assert_eq!(weight("bold"), Some(700.0));
         assert_eq!(style("oblique 10deg"), Some(2));
+        assert_eq!([stretch("semi-condensed"), stretch("62.5%"), stretch("ultra-expanded")], [Some(0.875), Some(0.625), Some(2.0)]);
+        // A range is the font's own.
+        assert_eq!(stretch("62.5% 100%"), None);
     }
 }

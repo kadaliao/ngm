@@ -1135,6 +1135,8 @@ pub struct Computed {
     pub font_variants: Rc<[Rc<str>; 7]>,
     /// font-variation-settings, as written (inherited).
     pub font_variations: Rc<str>,
+    /// font-stretch as a ratio of the normal width (inherited).
+    pub font_stretch: f32,
     /// -webkit-text-stroke: its width, and its color (None: currentcolor,
     /// the element's own `color`).
     pub stroke_width: f32,
@@ -1222,6 +1224,7 @@ impl Computed {
             text_fill: None,
             font_variants: Rc::new(["normal", "normal", "normal", "normal", "normal", "auto", "normal"].map(Rc::from)),
             font_variations: Rc::from("normal"),
+            font_stretch: 1.0,
             stroke_width: 0.0,
             stroke_color: None,
             stroke_first: false,
@@ -1602,6 +1605,7 @@ impl Computed {
                 parent.font_variants.clone()
             },
             font_variations: get("fontVariationSettings").map_or_else(|| parent.font_variations.clone(), Rc::from),
+            font_stretch: get("fontStretch").and_then(crate::fonts::stretch).unwrap_or(parent.font_stretch),
             stroke_width: match get("textStrokeWidth") {
                 None => parent.stroke_width,
                 Some("thin") => 1.0,
@@ -1969,6 +1973,9 @@ mod tests {
         // Inherited, as CSS has it; `normal` is the font's own.
         assert_eq!(at(&a, &[]).variations().as_deref(), Some("\"wght\" 650, \"wdth\" 80.5"));
         assert_eq!(at(&a, &[("fontVariationSettings", "normal")]).variations(), None);
+        // font-stretch picks a width, inherited.
+        let c = at(&root, &[("fontStretch", "condensed")]);
+        assert_eq!((c.font_stretch, at(&c, &[]).font_stretch, at(&c, &[("fontStretch", "112.5%")]).font_stretch), (0.75, 0.75, 1.125));
     }
 
     #[test]

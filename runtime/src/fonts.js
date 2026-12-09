@@ -14,6 +14,7 @@ const addFace = (face) => {
     src: face.src,
     weight: String(face.weight ?? "normal"),
     style: String(face.style ?? "normal"),
+    stretch: String(face.stretch ?? ""),
     unicodeRange: String(face.unicodeRange ?? "U+0-10FFFF"),
   });
 };

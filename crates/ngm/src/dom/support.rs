@@ -131,7 +131,6 @@ const NOT_DONE: &[(&str, &[&str], &str)] = &[
     ("fontOpticalSizing", &["auto"], ""),
     ("fontPalette", &["normal"], ""),
     ("fontSizeAdjust", &["none"], ""),
-    ("fontStretch", &["normal", "100%"], ""),
     ("fontSynthesisSmallCaps", &["auto"], ""),
     ("fontSynthesisStyle", &["auto"], ""),
     ("fontSynthesisWeight", &["auto"], ""),

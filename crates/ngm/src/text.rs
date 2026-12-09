@@ -30,6 +30,7 @@ struct RunKey {
     spacing: u32,
     features: Option<String>,
     variations: Option<String>,
+    stretch: u32,
     before: u32,
     after: u32,
     atomic: Option<[u32; 3]>,
@@ -48,7 +49,7 @@ struct Key {
     line_height: Option<u32>,
     leading: Option<(u8, u32)>,
     /// The block's font: size, weight, family.
-    strut: (u32, u32, Option<String>),
+    strut: (u32, u32, Option<String>, Option<u32>),
     /// Cut short: -webkit-line-clamp, text-overflow's width.
     clamp: Option<u32>,
     ellipsis: Option<u32>,
@@ -57,7 +58,7 @@ struct Key {
     wrap: WrapStyle,
     /// The inline elements: size, weight, font, italic, vertical-align,
     /// line height, parent.
-    inlines: Vec<(u32, u32, String, bool, (u8, u32), (u8, u32), Option<u32>)>,
+    inlines: Vec<(u32, u32, String, bool, Option<u32>, (u8, u32), (u8, u32), Option<u32>)>,
 }
 
 /// A run with the node's defaults filled in.
@@ -71,6 +72,8 @@ struct Run {
     spacing: f32,
     features: Option<String>,
     variations: Option<String>,
+    /// font-stretch, as a ratio of the normal width.
+    stretch: f32,
     before: f32,
     after: f32,
     atomic: Option<Atomic>,
@@ -167,6 +170,7 @@ fn runs(node: &TextNode) -> Vec<Run> {
             spacing: s.letter_spacing.unwrap_or(node.letter_spacing),
             features: s.features,
             variations: s.variations,
+            stretch: s.stretch.unwrap_or(1.0),
             before: s.before,
             after: s.after,
             atomic: s.atomic,
@@ -228,6 +232,7 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
         font_family: family(node.font.as_deref().unwrap_or(DEFAULT_FONT)),
         font_size: node.size,
         font_weight: FontWeight::new(node.weight),
+        font_width: parley::FontWidth::from_ratio(node.stretch.unwrap_or(1.0)),
         line_height,
         brush: u32::MAX,
         ..TextStyle::default()
@@ -246,6 +251,7 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
             font_family: FontFamily::Source(Cow::Owned(e.font.clone())),
             font_size: e.size,
             font_weight: FontWeight::new(e.weight),
+            font_width: parley::FontWidth::from_ratio(e.stretch.unwrap_or(1.0)),
             font_style: if e.italic { FontStyle::Italic } else { FontStyle::Normal },
             line_height: leading(e.leading, e.size),
             vertical_align: vertical(e.valign),
@@ -271,6 +277,7 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
             font_family: family(&r.font),
             font_size: r.size,
             font_weight: FontWeight::new(r.weight),
+            font_width: parley::FontWidth::from_ratio(r.stretch),
             font_style: if r.italic { FontStyle::Italic } else { FontStyle::Normal },
             // font-optical-sizing: auto, as browsers do: fonts with an
             // optical size axis (SF Pro, Inter…) get the size drawn; then
@@ -893,6 +900,7 @@ impl Text {
                 Some(FontInfoOverride {
                     family_name: Some(&f.family),
                     weight: f.weight.map(FontWeight::new),
+                    width: f.width.map(parley::FontWidth::from_ratio),
                     style,
                     unicode_range: ranges.as_ref(),
                     ..Default::default()
@@ -923,6 +931,7 @@ impl Text {
                     spacing: r.spacing.to_bits(),
                     features: r.features.clone(),
                     variations: r.variations.clone(),
+                    stretch: r.stretch.to_bits(),
                     before: r.before.to_bits(),
                     after: r.after.to_bits(),
                     atomic: r.atomic.map(|a| [a.width.to_bits(), a.height.to_bits(), a.baseline.map_or(u32::MAX, f32::to_bits)]),
@@ -937,12 +946,12 @@ impl Text {
             align: align_code(node.align.as_deref()),
             line_height: node.line_height.map(f32::to_bits),
             leading: node.leading.map(leading_key),
-            strut: (node.size.to_bits(), node.weight.to_bits(), node.font.clone()),
+            strut: (node.size.to_bits(), node.weight.to_bits(), node.font.clone(), node.stretch.map(f32::to_bits)),
             clamp: node.clamp,
             ellipsis: node.ellipsis.map(f32::to_bits),
             indent: node.indent.map(|i| (i.px.to_bits(), i.fraction.to_bits(), i.each_line, i.hanging)),
             wrap: node.wrap,
-            inlines: node.inlines.iter().map(|e| (e.size.to_bits(), e.weight.to_bits(), e.font.clone(), e.italic, valign_key(e.valign), leading_key(e.leading), e.parent.map(|p| p as u32))).collect(),
+            inlines: node.inlines.iter().map(|e| (e.size.to_bits(), e.weight.to_bits(), e.font.clone(), e.italic, e.stretch.map(f32::to_bits), valign_key(e.valign), leading_key(e.leading), e.parent.map(|p| p as u32))).collect(),
         };
         if self.cache.len() >= CACHE_LIMIT && !self.cache.contains_key(&key) {
             self.cache.clear();
@@ -955,7 +964,7 @@ impl Text {
                 return layout;
             }
             // The ellipsis, in the block's font.
-            let dots = [Run { text: ELLIPSIS.into(), size: node.size, weight: node.weight, font: node.font.clone().unwrap_or_else(|| DEFAULT_FONT.to_string()), italic: node.italic, spacing: 0.0, features: None, variations: None, before: 0.0, after: 0.0, atomic: None, valign: VAlign::Baseline, leading: None, inline: None, word_spacing: 0.0, breaks: Breaks::default() }];
+            let dots = [Run { text: ELLIPSIS.into(), size: node.size, weight: node.weight, font: node.font.clone().unwrap_or_else(|| DEFAULT_FONT.to_string()), italic: node.italic, spacing: 0.0, features: None, variations: None, stretch: 1.0, before: 0.0, after: 0.0, atomic: None, valign: VAlign::Baseline, leading: None, inline: None, word_spacing: 0.0, breaks: Breaks::default() }];
             let room = build(fonts, layouts, &dots, node, None, 0).0.width();
             match truncate(&layout, &runs, &ranges, node.clamp.map(|n| n as usize), node.ellipsis, max_width, room) {
                 Some(cut) => build(fonts, layouts, &cut, node, max_width, align).0,
@@ -1236,6 +1245,7 @@ impl Text {
         }
         let node = TextNode {
             text: "x".into(),
+            stretch: None,
             x: 0.0,
             y: 0.0,
             size: d.size,

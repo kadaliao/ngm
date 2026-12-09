@@ -329,7 +329,7 @@ impl ShapedText {
                 index
             });
 
-        let scale_factor = options.font_size / f32::from(font_instance.units_per_em());
+        let scale_factor = options.font_size / super::subunits_per_em(font_instance.units_per_em()) as f32;
         let raised = blink_raised(font.font.data.data(), font.font.index);
         let font_metrics = FontMetrics::from_harfrust_font(font_instance, options.font_size, raised);
 

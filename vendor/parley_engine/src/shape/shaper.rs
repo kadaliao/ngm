@@ -395,7 +395,7 @@ fn shape_segment(
         buffer.set_language(language.clone());
 
         harfrust::shape(
-            &harfrust::ShaperFont::new(instance),
+            &harfrust::ShaperFont::new(instance).with_scale(super::subunits_per_em(instance.units_per_em())),
             buffer,
             HarfShapeOptions::new()
                 .plan(Some(shaper_plan))

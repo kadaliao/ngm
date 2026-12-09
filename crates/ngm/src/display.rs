@@ -211,6 +211,9 @@ pub enum Node {
 #[serde(rename_all = "camelCase")]
 pub struct TextNode {
     pub text: String,
+    /// The block's font-stretch, as a ratio of the normal width.
+    #[serde(default)]
+    pub stretch: Option<f32>,
     #[serde(default)]
     pub x: f64,
     #[serde(default)]
@@ -277,6 +280,9 @@ pub struct Inline {
     pub weight: f32,
     pub font: String,
     pub italic: bool,
+    /// font-stretch, as a ratio of the normal width.
+    #[serde(default)]
+    pub stretch: Option<f32>,
     pub valign: VAlign,
     pub leading: Leading,
     pub parent: Option<usize>,
@@ -378,6 +384,9 @@ pub struct Span {
     /// Variable fonts' axes (font-variation-settings): `"wght" 650`.
     #[serde(default)]
     pub variations: Option<String>,
+    /// font-stretch, as a ratio of the normal width.
+    #[serde(default)]
+    pub stretch: Option<f32>,
     /// An outline drawn along the glyphs' edges (-webkit-text-stroke).
     #[serde(default)]
     pub stroke: Option<TextStroke>,

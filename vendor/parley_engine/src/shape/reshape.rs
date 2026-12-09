@@ -1207,7 +1207,7 @@ impl Reshaper {
         buffer.set_language(language);
 
         harfrust::shape(
-            &harfrust::ShaperFont::new(&instance),
+            &harfrust::ShaperFont::new(&instance).with_scale(super::subunits_per_em(instance.units_per_em())),
             buffer,
             HarfShapeOptions::new()
                 .plan(Some(shaper_plan))
@@ -1215,7 +1215,7 @@ impl Reshaper {
                 .point_size(Some(run.font_size)),
         )
         .expect("buffer direction and script match the shape plan");
-        run.font_size / instance.units_per_em() as f32
+        run.font_size / super::subunits_per_em(instance.units_per_em()) as f32
     }
 }
 

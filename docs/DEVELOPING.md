@@ -162,14 +162,14 @@ until explained:
 | Dense | bench/remotion | 30 | 0.67 |
 | Showcase | bench/tailwind (v4) | 60 | 0.41 |
 | Showcase | bench/tailwind3 | 60 | 0.40 |
-| Type | bench/fonts | 60 | 0.29 |
+| Type | bench/fonts | 60 | 0.27 |
 | Media | bench/media | 60 | 0.49 |
 | Chart | bench/data | 80 | 0.05 |
 | Families | bench/data | 0 | 0.23 |
 | Compositing | bench/remotion | 30 | 0.18 |
 | Positioning | bench/remotion | 30 | 0.04 |
 | Clipping | bench/remotion | 30 | 0.06 |
-| Typography | bench/remotion | 60 | 0.44 |
+| Typography | bench/remotion | 60 | 0.43 |
 | Transforms | bench/remotion | 60 | 0.16 |
 | Borders | bench/remotion | 0 | 0.49 |
 | Decorations | bench/remotion | 0 | 0.71 |
@@ -809,6 +809,17 @@ are noise: look at `uptime` first.
   full-range VP9 (3). HDR, wide gamut, more bits, other chroma and VP9 with
   alpha (Chromium shows those darker in the mid-tones; not measured) are
   made RGB by AVFoundation or ffmpeg.
+- **Variable fonts as Chromium sets them**, measured with Inter and
+  Noto Sans. `font-variation-settings` goes after what `font-weight` and
+  the size (`opsz`) set, so it wins; a font without the axis is drawn as
+  it is. `font-stretch` picks a face by its `font-stretch` descriptor
+  (fontique's `width`) and sets a variable font's `wdth`; the block's
+  strut and inline boxes are of that width too (Helvetica Neue's
+  condensed face is a pixel taller). Advances are kept fractional:
+  harfrust rounded HVAR's to whole font units, Chromium doesn't (its
+  normalized coordinates are F2Dot14), so text is shaped in 64ths of a
+  unit (vendor/README.md). Lines at an interpolated width drifted up to
+  half a pixel (1.78 to 0.75/255 on a 40px line).
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma
