@@ -375,6 +375,9 @@ pub struct Span {
     /// OpenType features, as CSS writes them: `"tnum" 1, "liga" 0`.
     #[serde(default)]
     pub features: Option<String>,
+    /// Variable fonts' axes (font-variation-settings): `"wght" 650`.
+    #[serde(default)]
+    pub variations: Option<String>,
     /// An outline drawn along the glyphs' edges (-webkit-text-stroke).
     #[serde(default)]
     pub stroke: Option<TextStroke>,

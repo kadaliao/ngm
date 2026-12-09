@@ -1429,6 +1429,7 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
             leading: Some(s.leading),
             breaks: display::Breaks { overflow: if s.break_word { display::OverflowWrap::Anywhere } else { s.breaks.overflow }, ..s.breaks },
             features: s.features()?,
+            variations: s.variations(),
             stroke: (s.stroke_width > 0.0).then(|| {
                 let c = s.stroke_color.unwrap_or(s.color);
                 display::TextStroke { width: s.stroke_width, color: css::hex([c[0], c[1], c[2], c[3] * p.alpha]), first: s.stroke_first }

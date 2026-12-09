@@ -29,6 +29,7 @@ struct RunKey {
     italic: bool,
     spacing: u32,
     features: Option<String>,
+    variations: Option<String>,
     before: u32,
     after: u32,
     atomic: Option<[u32; 3]>,
@@ -69,6 +70,7 @@ struct Run {
     italic: bool,
     spacing: f32,
     features: Option<String>,
+    variations: Option<String>,
     before: f32,
     after: f32,
     atomic: Option<Atomic>,
@@ -164,6 +166,7 @@ fn runs(node: &TextNode) -> Vec<Run> {
             italic: s.italic.unwrap_or(node.italic),
             spacing: s.letter_spacing.unwrap_or(node.letter_spacing),
             features: s.features,
+            variations: s.variations,
             before: s.before,
             after: s.after,
             atomic: s.atomic,
@@ -270,8 +273,12 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
             font_weight: FontWeight::new(r.weight),
             font_style: if r.italic { FontStyle::Italic } else { FontStyle::Normal },
             // font-optical-sizing: auto, as browsers do: fonts with an
-            // optical size axis (SF Pro, Inter…) get the size drawn.
-            font_variations: FontVariations::Source(Cow::Owned(format!("\"opsz\" {}", r.size))),
+            // optical size axis (SF Pro, Inter…) get the size drawn; then
+            // font-variation-settings, which win (applied in order).
+            font_variations: FontVariations::Source(Cow::Owned(match &r.variations {
+                Some(v) => format!("\"opsz\" {}, {v}", r.size),
+                None => format!("\"opsz\" {}", r.size),
+            })),
             font_features: r.features.as_ref().map_or(FontFeatures::empty(), |f| FontFeatures::Source(Cow::Owned(f.clone()))),
             letter_spacing: r.spacing,
             word_spacing: r.word_spacing,
@@ -915,6 +922,7 @@ impl Text {
                     italic: r.italic,
                     spacing: r.spacing.to_bits(),
                     features: r.features.clone(),
+                    variations: r.variations.clone(),
                     before: r.before.to_bits(),
                     after: r.after.to_bits(),
                     atomic: r.atomic.map(|a| [a.width.to_bits(), a.height.to_bits(), a.baseline.map_or(u32::MAX, f32::to_bits)]),
@@ -947,7 +955,7 @@ impl Text {
                 return layout;
             }
             // The ellipsis, in the block's font.
-            let dots = [Run { text: ELLIPSIS.into(), size: node.size, weight: node.weight, font: node.font.clone().unwrap_or_else(|| DEFAULT_FONT.to_string()), italic: node.italic, spacing: 0.0, features: None, before: 0.0, after: 0.0, atomic: None, valign: VAlign::Baseline, leading: None, inline: None, word_spacing: 0.0, breaks: Breaks::default() }];
+            let dots = [Run { text: ELLIPSIS.into(), size: node.size, weight: node.weight, font: node.font.clone().unwrap_or_else(|| DEFAULT_FONT.to_string()), italic: node.italic, spacing: 0.0, features: None, variations: None, before: 0.0, after: 0.0, atomic: None, valign: VAlign::Baseline, leading: None, inline: None, word_spacing: 0.0, breaks: Breaks::default() }];
             let room = build(fonts, layouts, &dots, node, None, 0).0.width();
             match truncate(&layout, &runs, &ranges, node.clamp.map(|n| n as usize), node.ellipsis, max_width, room) {
                 Some(cut) => build(fonts, layouts, &cut, node, max_width, align).0,

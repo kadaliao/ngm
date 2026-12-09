@@ -137,7 +137,6 @@ const NOT_DONE: &[(&str, &[&str], &str)] = &[
     ("fontSynthesisWeight", &["auto"], ""),
     ("fontVariantAlternates", &["normal"], ""),
     ("fontVariantEmoji", &["normal"], ""),
-    ("fontVariationSettings", &["normal"], ""),
     ("grid", &["none"], "use grid-template-columns, grid-template-rows and grid-template-areas"),
     ("gridTemplate", &["none"], "use grid-template-columns, grid-template-rows and grid-template-areas"),
     ("hyphens", &["manual", "none"], ""),

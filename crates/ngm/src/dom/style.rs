@@ -1133,6 +1133,8 @@ pub struct Computed {
     /// font-variant-numeric, -ligatures, -caps, -position, -east-asian,
     /// font-kerning and font-feature-settings, as written.
     pub font_variants: Rc<[Rc<str>; 7]>,
+    /// font-variation-settings, as written (inherited).
+    pub font_variations: Rc<str>,
     /// -webkit-text-stroke: its width, and its color (None: currentcolor,
     /// the element's own `color`).
     pub stroke_width: f32,
@@ -1219,6 +1221,7 @@ impl Computed {
             skip_ink: true,
             text_fill: None,
             font_variants: Rc::new(["normal", "normal", "normal", "normal", "normal", "auto", "normal"].map(Rc::from)),
+            font_variations: Rc::from("normal"),
             stroke_width: 0.0,
             stroke_color: None,
             stroke_first: false,
@@ -1598,6 +1601,7 @@ impl Computed {
             } else {
                 parent.font_variants.clone()
             },
+            font_variations: get("fontVariationSettings").map_or_else(|| parent.font_variations.clone(), Rc::from),
             stroke_width: match get("textStrokeWidth") {
                 None => parent.stroke_width,
                 Some("thin") => 1.0,
@@ -1685,6 +1689,28 @@ impl Computed {
             out.extend(feature_settings(settings));
         }
         Ok((!out.is_empty()).then(|| out.iter().map(|(t, v)| format!("\"{t}\" {v}")).collect::<Vec<_>>().join(", ")))
+    }
+
+    /// The axes of a variable font set by font-variation-settings, in
+    /// parley's form (`"wght" 650, "wdth" 80`), after those ngm sets
+    /// itself (the weight, `opsz`), so they win; a font without an axis
+    /// leaves it, as Chromium does. None for `normal`.
+    pub fn variations(&self) -> Option<String> {
+        let v = self.font_variations.trim();
+        if v == "normal" {
+            return None;
+        }
+        let pairs: Vec<String> = css::split(v, ',')
+            .iter()
+            .filter_map(|pair| match css::split(pair, ' ').as_slice() {
+                [tag, num] => {
+                    let tag = tag.trim_matches(|c| c == '"' || c == '\'');
+                    Some(format!("\"{tag}\" {}", num.parse::<f64>().ok()?))
+                }
+                _ => None,
+            })
+            .collect();
+        (!pairs.is_empty()).then(|| pairs.join(", "))
     }
 
     pub fn units(&self, viewport: (f32, f32)) -> Units {
@@ -1931,6 +1957,18 @@ mod tests {
         // One name is the line at both ends.
         let p = at(&[("gridColumn", "content"), ("gridRow", "2")]);
         assert_eq!([p.get("gridColumnStart"), p.get("gridColumnEnd"), p.get("gridRowStart"), p.get("gridRowEnd")], [Some("content"), Some("content"), Some("2"), Some("auto")]);
+    }
+
+    #[test]
+    fn font_variations() {
+        let root = Computed::root();
+        let at = |parent: &Computed, pairs: &[(&str, &str)]| Computed::of(parent, "span", &decls(pairs), (100.0, 100.0));
+        assert_eq!(root.variations(), None);
+        let a = at(&root, &[("fontVariationSettings", "'wght' 650, \"wdth\" 80.5")]);
+        assert_eq!(a.variations().as_deref(), Some("\"wght\" 650, \"wdth\" 80.5"));
+        // Inherited, as CSS has it; `normal` is the font's own.
+        assert_eq!(at(&a, &[]).variations().as_deref(), Some("\"wght\" 650, \"wdth\" 80.5"));
+        assert_eq!(at(&a, &[("fontVariationSettings", "normal")]).variations(), None);
     }
 
     #[test]
