@@ -83,7 +83,7 @@ ngm preview                                  # 在浏览器里打开预览页
 | `--crf N` | render | x264 的画质（默认 18，越小越好） |
 | `--preset NAME` | render | x264 的速度档（默认 `veryfast`） |
 | `--bitrate MBPS` | render | 硬件编码器的码率（1080p30 默认 12，按尺寸和帧率换算） |
-| `--workers N` | render | 画帧的线程数（默认 2） |
+| `--workers N` | render | 画帧的线程数（默认 3） |
 | `--chunk N` | render | 每段的帧数，每段从关键帧开始（默认 60） |
 | `--port N` | preview | 端口（默认 3100，被占用就用下一个空闲的） |
 | `--open no` | preview | 只打印地址，不打开浏览器 |

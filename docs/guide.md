@@ -89,7 +89,7 @@ Options take `--name value` or `--name=value`.
 | `--crf N` | render | x264 quality (default 18; lower is better) |
 | `--preset NAME` | render | x264 speed (default `veryfast`) |
 | `--bitrate MBPS` | render | the hardware encoder's bitrate (default 12 at 1080p30, scaled to size and frame rate) |
-| `--workers N` | render | drawing threads (default 2) |
+| `--workers N` | render | drawing threads (default 3) |
 | `--chunk N` | render | frames per chunk, each starting on a keyframe (default 60) |
 | `--port N` | preview | the port (default 3100, or the next free one) |
 | `--open no` | preview | only print the address, don't open a browser |

@@ -26,7 +26,7 @@ options (--name value or --name=value):
 
 render options:
   --encoder hybrid|hardware|x264   who encodes (default hybrid: both at once)
-  --workers N        drawing threads (default 2)
+  --workers N        drawing threads (default 3)
   --preset NAME      x264 preset (default veryfast)
   --crf N            x264 quality (default 18)
   --bitrate MBPS     hardware encoder bitrate (default 12 at 1080p30, scaled)
@@ -276,7 +276,7 @@ fn render(o: &Options) -> Result<(), String> {
     let bitrate: f64 = o.number("bitrate", 12.0 * scale)?;
     let settings = Settings {
         out: output(o, &meta, "mp4", &["m4v"], "MP4 (H.264 and AAC)")?,
-        workers: o.number("workers", 2)?,
+        workers: o.number("workers", 3)?,
         vt,
         x264,
         chunk: o.number("chunk", 60)?,

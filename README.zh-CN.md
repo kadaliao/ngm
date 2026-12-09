@@ -104,7 +104,7 @@ ngm 找入口文件的方式和 Remotion 一样（`package.json` 的 scripts、`
 | `--encoder hybrid\|hardware\|x264` | 编码器：两个同时用（默认）、只用 VideoToolbox，或只用 x264 |
 | `--crf N`、`--preset NAME` | x264 的画质（默认 18）和速度（默认 `veryfast`） |
 | `--bitrate MBPS` | 硬件编码器的码率（1080p30 默认 12，按尺寸和帧率换算） |
-| `--workers N` | 画帧线程数（默认 2） |
+| `--workers N` | 画帧线程数（默认 3） |
 | `--chunk N` | 每段多少帧，每段从关键帧开始（默认 60） |
 | `--props JSON\|FILE` | 输入的 props，覆盖合成的 `defaultProps` |
 | `--exact` | 颜色滤镜和渐变照 Chromium 的画法画，和 Remotion 的画面更接近一点，但更慢（见[使用指南](docs/guide.zh-CN.md#命令)） |

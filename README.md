@@ -129,7 +129,7 @@ shows errors with the lines of code they came from.
 | `--encoder hybrid\|hardware\|x264` | who encodes: both at once (default), VideoToolbox, or x264 |
 | `--crf N`, `--preset NAME` | x264 quality (default 18) and speed (default `veryfast`) |
 | `--bitrate MBPS` | the hardware encoder's bitrate (default 12 at 1080p30, scaled to size and rate) |
-| `--workers N` | drawing threads (default 2) |
+| `--workers N` | drawing threads (default 3) |
 | `--chunk N` | frames per chunk, each starting on a keyframe (default 60) |
 | `--props JSON\|FILE` | input props, over the composition's `defaultProps` |
 | `--exact` | draw color filters and gradients as Chromium does, a little closer to Remotion's picture and slower ([guide](docs/guide.md#commands)) |
