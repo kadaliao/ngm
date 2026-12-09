@@ -1440,6 +1440,9 @@ fn main(
                     }
                     let bg = unpack4x8unorm(bg_rgba);
                     let fg = rgba[i] * area[i] * end_clip.alpha;
+                    // ngm: blend modes and luminance masks only where the
+                    // scene has them (`Render::fine`); else source over.
+#ifdef blend
                     if end_clip.blend == LUMINANCE_MASK_LAYER {
                         // TODO: Does this case apply more generally?
                         // See https://github.com/linebender/vello/issues/1061
@@ -1454,6 +1457,9 @@ fn main(
                     } else {
                         rgba[i] = blend_mix_compose(bg, fg, end_clip.blend);
                     }
+#else
+                    rgba[i] = bg * (1.0 - fg.a) + fg;
+#endif
                     if row != 0u {
                         rgba[i] = eight(rgba[i]);
                     }
@@ -1579,6 +1585,8 @@ fn main(
                 cmd_ix += 3u;
             }
             case CMD_SWEEP_GRAD: {
+                // ngm: only where the scene has sweep gradients (`Render::fine`).
+#ifdef rare
                 let sweep = read_sweep_grad(cmd_ix);
                 let scale = 1.0 / (sweep.t1 - sweep.t0);
                 for (var i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
@@ -1609,9 +1617,12 @@ fn main(
                     let fg_i = fg_rgba * area[i];
                     rgba[i] = rgba[i] * (1.0 - fg_i.a) + fg_i;
                 }
+#endif
                 cmd_ix += 3u;
             }
             case CMD_IMAGE: {
+                // ngm: only where the scene has pictures (`Render::fine`).
+#ifdef image
                 let image = read_image(cmd_ix);
                 let atlas_max = image.atlas_offset + image.extents - vec2(1.0);
                 switch image.quality {
@@ -1666,6 +1677,8 @@ fn main(
                             }
                         }
                     }
+#ifdef rare
+                    // ngm: bicubic only where the scene has it (`Render::fine`).
                     case IMAGE_QUALITY_HIGH: {
                         for (var i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
                             if area[i] != 0.0 {
@@ -1681,7 +1694,9 @@ fn main(
                             }
                         }
                     }
+#endif
                 }
+#endif
                 cmd_ix += 2u;
             }
             default: {}

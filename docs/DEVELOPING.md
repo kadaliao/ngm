@@ -890,6 +890,17 @@ machine are noise: look at `uptime` first.
   (December 2026), at no measurable cost. Chromium's own circles and
   rounded corners are a little fuller still (Skia covers by distance
   from pixel centers).
+- **Code the GPU doesn't run still costs.** Vello's fine shader is one
+  loop over every command a tile has; a branch no pixel takes still
+  takes registers and room. With pictures, blend modes and sweep
+  gradients in it, a frame of gradients, text and shadows took 75%
+  longer. So the fine shader is built in permutations by what a scene
+  draws (`Render::fine`, vendor/README.md): measured over whole renders,
+  the GPU's time fell by 18 to 28% with text, gradients, shadows,
+  pictures or video, by 2 to 15% with blend modes. At the defaults that
+  shows little in a render's time (Cards 9%, Dense 1%): the CPU is
+  what they wait on now. Effects cells are drawn back as pictures, so
+  a page with a blur or a glow needs the picture code.
 - **Vello's working buffers are of a set size and it doesn't check them**
   (2M tiles, 2M line segments, 8M words of tile commands…): a frame
   that needs more comes out black or with shapes missing. Its counters

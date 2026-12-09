@@ -36,7 +36,12 @@ pub struct FullShaders {
     pub coarse: ShaderId,
     pub path_tiling_setup: ShaderId,
     pub path_tiling: ShaderId,
-    pub fine_area: Option<ShaderId>,
+    /// ngm: `fine_area` with only what a scene has: pictures (1), blend
+    /// modes and luminance masks (2), what is rare (4: sweep gradients,
+    /// bicubic pictures), by those bits (`Render::fine`). Code a scene doesn't run still costs: the
+    /// shader with all of it took 75% longer on a frame of gradients,
+    /// text and shadows.
+    pub fine_area: [Option<ShaderId>; 8],
     /// ngm: `fine_area` with raster layers and dithering, for scenes that
     /// have either (`Render::exact`).
     pub fine_exact: Option<ShaderId>,
@@ -222,13 +227,19 @@ pub(crate) fn full_shaders(
 
     let aa_support = &options.antialiasing_support;
     let fine_area = if aa_support.area {
-        Some(add_shader!(
-            fine_area,
-            fine_resources[..fine_resources.len() - 1],
-            CpuShaderType::Missing
-        ))
+        let area = &fine_resources[..fine_resources.len() - 1];
+        [
+            Some(add_shader!(fine_area, area, CpuShaderType::Missing)),
+            Some(add_shader!(fine_area_i, area, CpuShaderType::Missing)),
+            Some(add_shader!(fine_area_b, area, CpuShaderType::Missing)),
+            Some(add_shader!(fine_area_ib, area, CpuShaderType::Missing)),
+            Some(add_shader!(fine_area_r, area, CpuShaderType::Missing)),
+            Some(add_shader!(fine_area_ir, area, CpuShaderType::Missing)),
+            Some(add_shader!(fine_area_br, area, CpuShaderType::Missing)),
+            Some(add_shader!(fine_area_ibr, area, CpuShaderType::Missing)),
+        ]
     } else {
-        None
+        [None; 8]
     };
     let fine_exact = if aa_support.area {
         Some(add_shader!(

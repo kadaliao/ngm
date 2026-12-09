@@ -31,6 +31,8 @@ pub struct Render {
     /// ngm: the scene has raster layers or dithered gradients, which only
     /// the `fine_exact` shader draws; others use the leaner `fine_area`.
     exact: bool,
+    /// ngm: which of the `fine_area` shaders the scene needs (`fine`).
+    fine: usize,
 
     #[cfg(feature = "debug_layers")]
     captured_buffers: Option<CapturedBuffers>,
@@ -141,6 +143,7 @@ impl Render {
             fine_resources: None,
             mask_buf: None,
             exact: false,
+            fine: 0,
             room: Default::default(),
             config: None,
             #[cfg(feature = "debug_layers")]
@@ -166,6 +169,7 @@ impl Render {
         let mut packed = vec![];
 
         self.exact = params.dither.is_some() || encoding.resources.patches.iter().any(|p| matches!(p, vello_encoding::Patch::Layer { .. }));
+        self.fine = fine(encoding);
         let (layout, ramps, images) = resolver.resolve(encoding, &mut packed);
         let gradient_image = if ramps.height == 0 {
             ResourceProxy::new_image(1, 1, ImageFormat::Rgba8)
@@ -592,7 +596,7 @@ impl Render {
         match fine.aa_config {
             AaConfig::Area => {
                 recording.dispatch(
-                    if self.exact { shaders.fine_exact } else { shaders.fine_area }
+                    if self.exact { shaders.fine_exact } else { shaders.fine_area[self.fine] }
                         .expect("shaders not configured to support AA mode: area"),
                     fine_wg_count,
                     [
@@ -677,5 +681,91 @@ impl Render {
     #[cfg(feature = "debug_layers")]
     pub fn take_captured_buffers(&mut self) -> Option<CapturedBuffers> {
         self.captured_buffers.take()
+    }
+}
+
+/// ngm: the `fine_area` shader a scene needs (`FullShaders::fine_area`):
+/// bit 1 if it draws a picture, 2 if a layer blends other than source
+/// over (or is a luminance mask), 4 if it has a sweep gradient or a
+/// picture sampled bicubically.
+fn fine(encoding: &Encoding) -> usize {
+    use peniko::ImageQuality;
+    use vello_encoding::{DrawBeginClip, DrawTag};
+    let mut need = 0;
+    let mut at = 0;
+    for &tag in &encoding.draw_tags {
+        match tag {
+            DrawTag::IMAGE => {
+                // `DrawImage::sample_alpha`: the quality in bits 12 and 13.
+                let quality = (encoding.draw_data[at + 2] >> 12) & 3;
+                need |= if quality == ImageQuality::High as u32 { 1 | 4 } else { 1 };
+            }
+            DrawTag::SWEEP_GRADIENT => need |= 4,
+            DrawTag::BEGIN_CLIP => {
+                // Normal source over, or a clip (Vello's 0x8003).
+                let blend = encoding.draw_data[at] & ((1 << DrawBeginClip::LAYER_ROW_SHIFT) - 1);
+                if blend & 0x7fff != 3 || blend & DrawBeginClip::LUMINANCE_MASK_BLEND_MODE != 0 {
+                    need |= 2;
+                }
+            }
+            _ => {}
+        }
+        // A draw's scene data is (tag >> 2) & 7 words (Vello's DrawMonoid).
+        at += ((tag.0 >> 2) & 7) as usize;
+    }
+    need
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fine;
+    use crate::Scene;
+    use crate::kurbo::{Affine, Rect};
+    use crate::peniko::color::palette::css::WHITE;
+    use crate::peniko::{BlendMode, Compose, Fill, Gradient, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality, Mix};
+
+    #[test]
+    fn the_fine_shader_is_picked_by_what_the_scene_draws() {
+        let r = Rect::new(0.0, 0.0, 10.0, 10.0);
+        let scene = |f: &dyn Fn(&mut Scene)| {
+            let mut s = Scene::new();
+            s.fill(Fill::NonZero, Affine::IDENTITY, WHITE, None, &r);
+            f(&mut s);
+            fine(s.encoding())
+        };
+        let layer = |blend: BlendMode| move |s: &mut Scene| {
+            s.push_layer(Fill::NonZero, blend, 0.5, Affine::IDENTITY, &r);
+            s.fill(Fill::NonZero, Affine::IDENTITY, WHITE, None, &r);
+            s.pop_layer();
+        };
+        assert_eq!(scene(&|_| {}), 0);
+        // Clips and faded layers put down source over.
+        assert_eq!(scene(&|s| {
+            s.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &r);
+            s.pop_layer();
+        }), 0);
+        assert_eq!(scene(&layer(Mix::Normal.into())), 0);
+        assert_eq!(scene(&layer(Mix::Multiply.into())), 2);
+        assert_eq!(scene(&layer(BlendMode::new(Mix::Normal, Compose::DestOut))), 2);
+        assert_eq!(scene(&|s| {
+            s.push_luminance_mask_layer(Fill::NonZero, 1.0, Affine::IDENTITY, &r);
+            s.pop_layer();
+        }), 2);
+        let image = |quality| move |s: &mut Scene| {
+            let data = ImageData { data: vec![255u8; 16].into(), format: ImageFormat::Rgba8, alpha_type: ImageAlphaType::Alpha, width: 2, height: 2 };
+            s.draw_image(&ImageBrush::new(data).with_quality(quality), Affine::IDENTITY);
+        };
+        assert_eq!(scene(&image(ImageQuality::Low)), 1);
+        assert_eq!(scene(&image(ImageQuality::Medium)), 1);
+        assert_eq!(scene(&image(ImageQuality::High)), 1 | 4);
+        assert_eq!(scene(&|s| {
+            let sweep = Gradient::new_sweep((5.0, 5.0), 0.0, 6.0).with_stops([WHITE, WHITE.with_alpha(0.0)]);
+            s.fill(Fill::NonZero, Affine::IDENTITY, &sweep, None, &r);
+        }), 4);
+        // Draws before a layer don't move where its blend word is read.
+        assert_eq!(scene(&|s| {
+            image(ImageQuality::Medium)(s);
+            layer(Mix::Screen.into())(s);
+        }), 1 | 2);
     }
 }

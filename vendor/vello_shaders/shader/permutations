@@ -3,6 +3,13 @@ pathtag_scan
 + pathtag_scan_small: small
 fine
 + fine_area
-+ fine_exact: exact
-+ fine_msaa8: msaa msaa8
-+ fine_msaa16: msaa msaa16
++ fine_area_i: image
++ fine_area_b: blend
++ fine_area_ib: image blend
++ fine_area_r: rare
++ fine_area_ir: image rare
++ fine_area_br: blend rare
++ fine_area_ibr: image blend rare
++ fine_exact: exact image blend rare
++ fine_msaa8: msaa msaa8 image blend rare
++ fine_msaa16: msaa msaa16 image blend rare

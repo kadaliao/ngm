@@ -95,6 +95,14 @@ under the Unlicense), as published on crates.io, with these changes:
   gradient dithered as above cost 5% of the GPU's time; a bit kept for
   the pixels a gradient touched, 11% (the shader is at the edge of a
   register step).
+- `fine_area` comes in eight permutations more, by what a scene draws
+  (`image`: pictures; `blend`: blend modes other than source over, and
+  luminance masks; `rare`: sweep gradients and bicubic pictures), and
+  `fine_exact` has all of them. Code a scene never runs still costs:
+  with it all, the shader took 75% longer on a frame of gradients, text
+  and shadows; over whole renders the GPU's time fell by 18 to 28% with
+  pictures or video too, 2 to 15% with blend modes. Without `blend`, a
+  layer is put down source over.
 - Nearest-neighbor image sampling (`IMAGE_QUALITY_LOW` in
   `shader/fine.wgsl`) rounds the coordinate to 1/256 of a texel first, as
   a GPU's sampler takes it: a pixel center that is a rounding error short
@@ -129,7 +137,9 @@ its working buffers checked (changes marked `ngm:`):
 - `Render::exact` picks `fine_exact` for a scene that has raster layers
   or is dithered, `fine_area` for any other (`vello/src/render.rs`,
   `FullShaders::fine_exact`); for `fine_area`, `ConfigUniform::dither`
-  is whether the scene has a gradient.
+  is whether the scene has a gradient. `Render::fine` picks which of the
+  eight `fine_area` shaders from the scene's draw tags, its pictures'
+  quality and its layers' blend words (`render.rs`, `fine`).
 - `Scene::push_raster_layer` pushes a layer as Chromium's raster makes
   one (above): its dither's corner and outset and its color matrix go in
   a `Patch::Layer` (`vello_encoding/src/resolve.rs`), which the resolver
