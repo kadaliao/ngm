@@ -995,6 +995,9 @@ var<private> n_origins: u32;
 // pixel above and below; 0, one band). In a layer, from the corner of its
 // bounds or of the tile, whichever is further in, less its outset.
 fn dither(c: vec4<f32>, x: u32, y: u32) -> vec4<f32> {
+#ifndef exact
+    return c;
+#else
     if config.dither == 0u {
         return c;
     }
@@ -1016,6 +1019,7 @@ fn dither(c: vec4<f32>, x: u32, y: u32) -> vec4<f32> {
         + 32u * (cy & 1u) + 8u * ((cy >> 1u) & 1u) + 2u * ((cy >> 2u) & 1u);
     let d = (f32(2u * m) - 63.0) / (128.0 * 255.0);
     return vec4(clamp(c.rgb + d, vec3(0.0), vec3(c.a)), c.a);
+#endif
 }
 
 // ngm: held in 8 bits, as in Chromium's raster (premultiplied; halves
@@ -1352,8 +1356,13 @@ fn main(
                 cmd_ix += 2u;
             }
             case CMD_BEGIN_CLIP: {
-                // ngm: a raster layer's dither origin.
+                // ngm: a raster layer's dither origin (only in the exact
+                // variant, chosen for scenes that have raster layers).
+#ifdef exact
                 let row = layer_row(ptcl[cmd_ix + 1u]);
+#else
+                let row = 0u;
+#endif
                 if row != 0u {
                     if n_origins < MAX_ORIGINS {
                         origins[n_origins] = bitcast<vec3<i32>>(vec3(ramp_word(row - 1u, 1u), ramp_word(row - 1u, 2u), ramp_word(row - 1u, 3u)));
@@ -1382,7 +1391,11 @@ fn main(
                 clip_depth -= 1u;
                 // ngm: a raster layer is held in 8 bits, its colors are
                 // changed by its matrix, and what it makes is too.
+#ifdef exact
                 let row = layer_row(end_clip.blend);
+#else
+                let row = 0u;
+#endif
                 end_clip.blend &= (1u << 17u) - 1u;
                 if row != 0u {
                     let steps = ramp_word(row - 1u, 0u);

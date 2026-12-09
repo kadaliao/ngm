@@ -586,6 +586,7 @@ impl Lower<'_, '_> {
             dash: p.dash.clone(),
             dash_offset: p.dash_offset,
             even_odd: p.even_odd,
+            blur: 0.0,
         }, space))
     }
 
@@ -1198,7 +1199,7 @@ impl Lower<'_, '_> {
                 Masked::Clip(Clip { x: b.x0, y: b.y0, width: b.width(), height: b.height(), radii: [0.0; 4], exclude: false, path: Some(path.to_svg()), even_odd })
             }
             _ => {
-                let fill = |even_odd: bool| Style { fill: Some(Paint::Color("#ffffffff".into())), stroke: None, stroke_width: 0.0, opacity: 1.0, cap: None, join: None, miter: None, dash: None, dash_offset: 0.0, even_odd };
+                let fill = |even_odd: bool| Style { fill: Some(Paint::Color("#ffffffff".into())), stroke: None, stroke_width: 0.0, opacity: 1.0, cap: None, join: None, miter: None, dash: None, dash_offset: 0.0, even_odd, blur: 0.0 };
                 Masked::By(shapes.into_iter().map(|(path, even_odd)| Node::Path { d: path.to_svg(), style: fill(even_odd) }).collect(), false)
             }
         }))
@@ -1821,7 +1822,7 @@ fn fit(el: &Element, w: f64, h: f64) -> Affine {
 
 /// An `<svg>` element drawn into its content box `b`; `color` is what
 /// currentColor means.
-pub fn lower(el: &Element, b: Rect, color: Rgba, style: &HashMap<String, String>, units: css::Units, text: &mut Text) -> Result<Vec<Node>, String> {
+pub fn lower(el: &Element, b: Rect, color: Rgba, style: &super::style::HashMap<String, String>, units: css::Units, text: &mut Text) -> Result<Vec<Node>, String> {
     let mut ids = HashMap::new();
     collect_ids(&el.c, &mut ids);
     let mut gradients = HashMap::new();
@@ -1878,7 +1879,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(natural_size(&el), (24.0, 24.0));
-        let nodes = lower(&el, Rect::new(0.0, 0.0, 48.0, 48.0), [1.0, 0.0, 0.0, 1.0], &HashMap::new(), css::Units { font_size: 16.0, root_font_size: 16.0, viewport: (100.0, 100.0) }, &mut Text::default()).unwrap();
+        let nodes = lower(&el, Rect::new(0.0, 0.0, 48.0, 48.0), [1.0, 0.0, 0.0, 1.0], &Default::default(), css::Units { font_size: 16.0, root_font_size: 16.0, viewport: (100.0, 100.0) }, &mut Text::default()).unwrap();
         let Node::Group(g) = &nodes[0] else { panic!() };
         assert_eq!(g.matrix.unwrap()[0], 2.0);
         assert_eq!(g.children.len(), 2);
@@ -1958,7 +1959,7 @@ mod tests {
 
     fn draw(json: &str) -> Result<Vec<Node>, String> {
         let el: Element = serde_json::from_str(json).unwrap();
-        lower(&el, Rect::new(0.0, 0.0, 100.0, 100.0), [0.0, 0.0, 0.0, 1.0], &HashMap::new(), UNITS, &mut Text::default())
+        lower(&el, Rect::new(0.0, 0.0, 100.0, 100.0), [0.0, 0.0, 0.0, 1.0], &Default::default(), UNITS, &mut Text::default())
     }
 
     #[test]
@@ -2031,7 +2032,7 @@ mod tests {
         );
         let el: Element = serde_json::from_str(&json).unwrap();
         let mut text = Text::default();
-        let nodes = lower(&el, Rect::new(0.0, 0.0, 200.0, 100.0), [0.0, 0.0, 0.0, 1.0], &HashMap::new(), UNITS, &mut text).unwrap();
+        let nodes = lower(&el, Rect::new(0.0, 0.0, 200.0, 100.0), [0.0, 0.0, 0.0, 1.0], &Default::default(), UNITS, &mut text).unwrap();
         let Node::Group(root) = &nodes[0] else { panic!() };
         let Node::Text(t) = &root.children[0] else { panic!("{:?}", root.children) };
         assert_eq!(t.align.as_deref(), Some("center"));

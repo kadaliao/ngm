@@ -179,18 +179,18 @@ way are fine; update the table.
 
 | Composition | Project | Frame | Mean diff | `--exact` |
 |---|---|---|---|---|
-| Features | bench/remotion | 60 | 0.26 | 0.17 |
-| Cards | bench/remotion | 30 | 0.79 | 0.38 |
-| Dense | bench/remotion | 30 | 1.00 | 0.58 |
-| Showcase | bench/tailwind (v4) | 60 | 0.41 | 0.41 |
-| Showcase | bench/tailwind3 | 60 | 0.41 | 0.40 |
+| Features | bench/remotion | 60 | 0.27 | 0.18 |
+| Cards | bench/remotion | 30 | 0.79 | 0.39 |
+| Dense | bench/remotion | 30 | 1.27 | 0.92 |
+| Showcase | bench/tailwind (v4) | 60 | 0.45 | 0.45 |
+| Showcase | bench/tailwind3 | 60 | 0.44 | 0.44 |
 | Type | bench/fonts | 60 | 0.27 | 0.27 |
 | Media | bench/media | 60 | 0.49 | 0.49 |
 | Chart | bench/data | 80 | 0.05 | 0.05 |
 | Families | bench/data | 0 | 0.23 | 0.23 |
 | Compositing | bench/remotion | 30 | 0.32 | 0.18 |
 | Positioning | bench/remotion | 30 | 0.15 | 0.04 |
-| Clipping | bench/remotion | 30 | 0.19 | 0.06 |
+| Clipping | bench/remotion | 30 | 0.20 | 0.07 |
 | Typography | bench/remotion | 60 | 0.54 | 0.43 |
 | Transforms | bench/remotion | 60 | 0.21 | 0.10 |
 | Borders | bench/remotion | 0 | 0.49 | 0.49 |
@@ -215,9 +215,10 @@ way are fine; update the table.
 | CanvasFilters | bench/remotion | 0 | 0.32 | 0.14 |
 
 By default the largest are Dense and Cards: a filter over the whole
-frame folded into the colors, and gradients undithered, each about a
-level off. With `--exact`, Fallback (Chalkduster's chalk texture made
-bold, emoji), Decorations and Perspective.
+frame folded into the colors, gradients undithered and (Dense) box
+shadows worked out per pixel, each about a level off. With `--exact`,
+Dense's shadows, Fallback (Chalkduster's chalk texture made bold,
+emoji), Decorations and Perspective.
 
 ### Measuring something new
 
@@ -809,6 +810,15 @@ machine are noise: look at `uptime` first.
   in perspective): then it is blurred with their geometric mean, as an
   edge moves by at most 0.242·Δσ/σ, 0.6/255 there. `drop-shadow()`'s blur length is the standard
   deviation (measured: σ ≈ 8 for 8px), twice a box or text shadow's.
+- **A box shadow with one radius all round is worked out per pixel**
+  (`outer_shadows`, `Style::blur`): Vello's blurred rounded rect
+  (Raph Levien's approximation of the gaussian), out to 3σ, no layer
+  and no blur pass. Blurred in a layer, each shadow was its box drawn
+  into the effects atlas, blurred there and drawn back as a picture: in
+  Dense, 24 cards' shadows were most of the effects work and a quarter
+  of the page's. The approximation is a level or two lighter or darker
+  in the shadow (Dense 1.00 to 1.27/255); corners of different radii
+  still go through the effects pass.
 - **Gradients, measured from Chromium** (`vendor/vello_shaders`,
   `render::raster_rows`). A pixel's color is mixed from the two stops
   around it at its center, unrounded, the stops held in 8 bits first
@@ -827,7 +837,10 @@ machine are noise: look at `uptime` first.
   Vello's raster layers, vendor/README.md; by default, where nothing in
   the element is a picture or blends, it multiplies them into the colors
   drawn, as a filter over the whole frame took more GPU time than
-  everything under it). The filters are applied one after another,
+  everything under it). By default a layer is 8-bit only to carry color
+  filters that couldn't be folded; any other (opacity, blending, a mask)
+  is Vello's own, and only a frame with a raster layer is drawn with the
+  heavier `fine_exact` shader (vendor/README.md). The filters are applied one after another,
   in floating point, clamped after each, as Skia composes them; `fold.rs`
   multiplies a matrix into the one before only where that one keeps every
   color in range. Multiplied out, `saturate(3) hue-rotate(45deg)` was

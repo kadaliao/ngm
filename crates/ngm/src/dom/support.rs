@@ -214,6 +214,36 @@ const ANIMATION: &str = "CSS animations run on a clock, not the frame; animate w
 /// Whether ngm can draw `name: value` as Chromium would; the error if
 /// not. The value is one Chromium takes (`valid`): what it drops never
 /// gets here.
+/// `check`, remembering what passed: a frame checks the same
+/// declarations as the frame before, element by element. Only those whose
+/// verdict doesn't depend on `cx` are kept.
+pub fn check_kept(name: &str, value: &str, cx: &Context) -> Result<(), String> {
+    use std::cell::RefCell;
+    use std::collections::{HashMap, HashSet};
+    thread_local! {
+        static PASSED: RefCell<(usize, HashMap<String, HashSet<String>>)> = RefCell::default();
+    }
+    let contextual = matches!(name, "animation" | "webkitAnimation" | "animationName" | "webkitAnimationName" | "colorScheme" | "contain" | "containerType" | "container");
+    if contextual {
+        return check(name, value, cx);
+    }
+    if PASSED.with(|p| p.borrow().1.get(name).is_some_and(|s| s.contains(value))) {
+        return Ok(());
+    }
+    check(name, value, cx)?;
+    PASSED.with(|p| {
+        let (count, kept) = &mut *p.borrow_mut();
+        // Values that move every frame would pile up.
+        if *count > 100_000 {
+            kept.clear();
+            *count = 0;
+        }
+        *count += 1;
+        kept.entry(name.to_string()).or_default().insert(value.to_string());
+    });
+    Ok(())
+}
+
 pub fn check(name: &str, value: &str, cx: &Context) -> Result<(), String> {
     let value = value.trim();
     let lower = value.to_ascii_lowercase();

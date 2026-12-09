@@ -161,6 +161,11 @@ pub struct Style {
     /// Fill with the even-odd rule instead of nonzero.
     #[serde(default)]
     pub even_odd: bool,
+    /// A rect's solid fill blurred by a gaussian of this standard
+    /// deviation, worked out where it is drawn (a box shadow); its corners
+    /// one radius. 0: not blurred.
+    #[serde(default)]
+    pub blur: f64,
 }
 
 #[derive(Deserialize, Debug, Clone)]

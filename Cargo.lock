@@ -1002,6 +1002,7 @@ dependencies = [
  "pollster",
  "roxmltree",
  "rquickjs",
+ "rustc-hash 2.1.4",
  "serde",
  "serde_json",
  "skrifa",

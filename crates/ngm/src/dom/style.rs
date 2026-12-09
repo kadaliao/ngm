@@ -2,7 +2,11 @@
 //! defaults for the tag, then the element's own declarations (shorthands
 //! expanded, `var()` substituted), then inheritance from the parent.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+
+/// Style maps are read and built for every element every frame: hashed
+/// with FxHash, not SipHash (nothing here comes from an attacker).
+pub type HashMap<K, V> = std::collections::HashMap<K, V, rustc_hash::FxBuildHasher>;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -90,7 +94,7 @@ fn substitute(value: &str, lookup: &dyn Fn(&str) -> Option<String>, depth: u32) 
 struct Vars<'a> {
     own: HashMap<&'a str, &'a str>,
     inherited: &'a HashMap<String, String>,
-    registry: &'a HashMap<String, Registered>,
+    registry: &'a std::collections::HashMap<String, Registered>,
     resolved: std::cell::RefCell<HashMap<String, Option<String>>>,
     busy: std::cell::RefCell<HashSet<String>>,
 }
@@ -1181,7 +1185,7 @@ pub struct Computed {
     pub decls: HashMap<String, String>,
     /// Custom properties children inherit.
     pub vars: Rc<HashMap<String, String>>,
-    pub registry: Arc<HashMap<String, Registered>>,
+    pub registry: Arc<std::collections::HashMap<String, Registered>>,
     pub root_font_size: f32,
     pub display: Display,
     /// Laid out as a box of its own but standing in a line of text:
@@ -1307,10 +1311,10 @@ impl Computed {
     }
 
     /// The same, for a page whose sheets register custom properties.
-    pub fn root_with(registry: Arc<HashMap<String, Registered>>) -> Computed {
+    pub fn root_with(registry: Arc<std::collections::HashMap<String, Registered>>) -> Computed {
         Computed {
-            decls: HashMap::new(),
-            vars: Rc::new(HashMap::new()),
+            decls: HashMap::default(),
+            vars: Rc::new(HashMap::default()),
             registry,
             root_font_size: ROOT_FONT_SIZE,
             display: Display::Block,
@@ -1364,15 +1368,15 @@ impl Computed {
         // Custom properties first: other values refer to them.
         let registry = &parent.registry;
         let mut vars = parent.vars.clone();
-        let mut local_vars = Rc::new(HashMap::new());
+        let mut local_vars = Rc::new(HashMap::default());
         if own.iter().any(|(k, _)| k.starts_with("--")) {
-            let mut own_vars: HashMap<&str, &str> = HashMap::new();
+            let mut own_vars: HashMap<&str, &str> = HashMap::default();
             for (k, v) in own.iter().filter(|(k, _)| k.starts_with("--")) {
                 own_vars.insert(k, v);
             }
             let resolver = Vars { own: own_vars, inherited: &parent.vars, registry, resolved: Default::default(), busy: Default::default() };
             let mut inherit = (*vars).clone();
-            let mut local = HashMap::new();
+            let mut local = HashMap::default();
             for name in resolver.own.keys() {
                 let keep_local = registry.get(*name).is_some_and(|r| !r.inherits);
                 match (resolver.get(name), keep_local) {
@@ -1397,7 +1401,7 @@ impl Computed {
                 None => vars.get(name).cloned(),
             }
         };
-        let mut decls = HashMap::new();
+        let mut decls = HashMap::default();
         for (k, v) in defaults(tag) {
             expand(k, v, &mut decls);
         }
@@ -2188,7 +2192,7 @@ mod tests {
 
     #[test]
     fn background_shorthand() {
-        let mut out = HashMap::new();
+        let mut out = HashMap::default();
         background("url(a.png) center / cover no-repeat, linear-gradient(red, blue) #000", &mut out);
         assert_eq!(out["backgroundImage"], "url(a.png), linear-gradient(red, blue)");
         assert_eq!(out["backgroundSize"], "cover, auto");
@@ -2203,7 +2207,7 @@ mod tests {
 
     #[test]
     fn mask_shorthand_and_prefixes() {
-        let mut out = HashMap::new();
+        let mut out = HashMap::default();
         expand("webkitMask", "radial-gradient(black 45%, transparent 47%) 0 0 / 26px 26px no-repeat luminance, url(m.png) content-box exclude", &mut out);
         assert_eq!(out["maskImage"], "radial-gradient(black 45%, transparent 47%), url(m.png)");
         assert_eq!(out["maskPosition"], "0 0, 0% 0%");

@@ -32,6 +32,7 @@ parley = "0.14.0"
 png = "0.18"
 pollster = "1.0.3"
 rquickjs = { version = "0.15.0", features = ["loader"] }
+rustc-hash = "2"
 serde = { version = "1", features = ["derive"] }
 skrifa = "0.50"
 serde_json = { version = "1", features = ["preserve_order"] }

@@ -28,6 +28,9 @@ pub struct Render {
     fine_wg_count: Option<WorkgroupSize>,
     fine_resources: Option<FineResources>,
     mask_buf: Option<ResourceProxy>,
+    /// ngm: the scene has raster layers or dithered gradients, which only
+    /// the `fine_exact` shader draws; others use the leaner `fine_area`.
+    exact: bool,
 
     #[cfg(feature = "debug_layers")]
     captured_buffers: Option<CapturedBuffers>,
@@ -137,6 +140,7 @@ impl Render {
             fine_wg_count: None,
             fine_resources: None,
             mask_buf: None,
+            exact: false,
             room: Default::default(),
             config: None,
             #[cfg(feature = "debug_layers")]
@@ -161,6 +165,7 @@ impl Render {
         let mut recording = Recording::default();
         let mut packed = vec![];
 
+        self.exact = params.dither.is_some() || encoding.resources.patches.iter().any(|p| matches!(p, vello_encoding::Patch::Layer { .. }));
         let (layout, ramps, images) = resolver.resolve(encoding, &mut packed);
         let gradient_image = if ramps.height == 0 {
             ResourceProxy::new_image(1, 1, ImageFormat::Rgba8)
@@ -582,8 +587,7 @@ impl Render {
         match fine.aa_config {
             AaConfig::Area => {
                 recording.dispatch(
-                    shaders
-                        .fine_area
+                    if self.exact { shaders.fine_exact } else { shaders.fine_area }
                         .expect("shaders not configured to support AA mode: area"),
                     fine_wg_count,
                     [

@@ -461,7 +461,7 @@ impl Painter {
         let mut out: Option<Rect> = None;
         let mut add = |r: Rect| out = Some(out.map_or(r, |o| o.union(r)));
         for node in nodes {
-            let pad = |s: &Style| if s.stroke.is_some() { s.stroke_width / 2.0 * if s.join.is_none() { 2.0 } else { 1.0 } } else { 0.0 };
+            let pad = |s: &Style| if s.stroke.is_some() { s.stroke_width / 2.0 * if s.join.is_none() { 2.0 } else { 1.0 } } else { 0.0 }.max(3.0 * s.blur);
             match node {
                 Node::Rect { x, y, width, height, style, .. } => add(transform.transform_rect_bbox(Rect::new(*x, *y, x + width, y + height).inflate(pad(style), pad(style)))),
                 Node::Circle { cx, cy, r, style } => add(transform.transform_rect_bbox(Circle::new((*cx, *cy), *r).bounding_box().inflate(pad(style), pad(style)))),
@@ -690,6 +690,21 @@ impl Painter {
             Node::Rect { x, y, width, height, radius, radii, style } => {
                 let rect = Rect::new(*x, *y, x + width, y + height);
                 let r = rule(style);
+                if style.blur > 0.0 {
+                    // Worked out per pixel (Vello's blurred rounded rect),
+                    // out to three standard deviations.
+                    let Some(Paint::Color(c)) = &style.fill else { return Err("a blurred rect is filled with a color".into()) };
+                    let radius = match radii {
+                        Some([a, b, c, d]) if [b, c, d].iter().all(|v| (*v - a).abs() < 1e-9) => *a,
+                        Some(_) => return Err("a blurred rect has one corner radius".into()),
+                        None => *radius,
+                    };
+                    let color = display::color(c)?;
+                    let color = color.with_alpha(color.components[3] * style.opacity.clamp(0.0, 1.0) as f32);
+                    let reach = 3.0 * style.blur;
+                    scene.draw_blurred_rounded_rect_in(&rect.inflate(reach, reach), transform, rect, color, radius, style.blur, false);
+                    return Ok(());
+                }
                 if let Some([tl, tr, br, bl]) = radii.filter(|r| r.iter().any(|v| *v > 0.0)) {
                     let rounded = RoundedRect::from_rect(rect, RoundedRectRadii::new(tl, tr, br, bl));
                     draw(scene, &|s, f, k| paint(s, transform, &rounded, r, f, k), style)
@@ -794,9 +809,13 @@ impl Painter {
     /// it, so where one of the group's does, its opacity is on that draw;
     /// elsewhere the group is a layer. Only gradients come out differently
     /// (they are dithered after fading, or before), so only a group with
-    /// one is split; false for any other.
+    /// one is split; false for any other, and always unless `exact` (only
+    /// then are gradients dithered).
     #[allow(clippy::too_many_arguments)]
     fn faded_by_tile(&mut self, scenes: &mut Vec<Scene>, g: &display::Group, t: Affine, layers: &[Layer], next: &mut usize, tier: usize) -> Result<bool, String> {
+        if !self.exact {
+            return Ok(false);
+        }
         let Some(draws) = faded_draws(g) else { return Ok(false) };
         let nodes: Vec<&Node> = draws.iter().map(|(n, _)| *n).collect();
         if draws.len() < 2 || !has_gradient(&nodes) {
@@ -962,10 +981,13 @@ impl Painter {
             let held = if blend.is_some() { std::mem::take(&mut self.held) } else { Vec::new() };
             if g.effects.is_empty() {
                 if let Some(area) = area.filter(|_| layered) {
-                    // As Chromium's layers (measured): 8-bit, gradients
+                    // With `exact`, or color filters to apply to the whole,
+                    // as Chromium's layers (measured): 8-bit, gradients
                     // dithered from the corner of what it holds (or of the
-                    // raster tile), a pixel further out with a filter; the
-                    // color filters applied to the whole.
+                    // raster tile), a pixel further out with a filter.
+                    // Otherwise a plain layer: Vello draws scenes without
+                    // raster layers with a leaner shader, about twice as
+                    // fast (`Render::exact` in vendor/vello).
                     let corner = base.transform_rect_bbox(area);
                     let corner = (corner.x0.floor() as i32, corner.y0.floor() as i32);
                     let colors: Vec<vello::LayerColor> = g
@@ -980,7 +1002,11 @@ impl Painter {
                         return Err(format!("ngm can't apply {} color filters, one after another, to one element or drawing", colors.len()));
                     }
                     let area = area.inflate(1.0, 1.0);
-                    scenes[at].push_raster_layer(Fill::NonZero, blend.unwrap_or(Mix::Normal.into()), g.opacity.clamp(0.0, 1.0) as f32, base, &area, corner, !colors.is_empty() as i32, &colors);
+                    if self.exact || !colors.is_empty() {
+                        scenes[at].push_raster_layer(Fill::NonZero, blend.unwrap_or(Mix::Normal.into()), g.opacity.clamp(0.0, 1.0) as f32, base, &area, corner, !colors.is_empty() as i32, &colors);
+                    } else {
+                        scenes[at].push_layer(Fill::NonZero, blend.unwrap_or(Mix::Normal.into()), g.opacity.clamp(0.0, 1.0) as f32, base, &area);
+                    }
                     self.emit(scenes, at, &g.children, t, base, layers, next, tier)?;
                     if let Some(mask) = &g.mask {
                         // What the mask covers keeps what is under it.

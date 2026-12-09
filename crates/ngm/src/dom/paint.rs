@@ -510,7 +510,7 @@ fn round_path(path: &mut BezPath, b: KRect, r: &Radii) {
 }
 
 fn look(fill: Paint) -> Look {
-    Look { fill: Some(fill), stroke: None, stroke_width: 1.0, opacity: 1.0, cap: None, join: None, miter: None, dash: None, dash_offset: 0.0, even_odd: false }
+    Look { fill: Some(fill), stroke: None, stroke_width: 1.0, opacity: 1.0, cap: None, join: None, miter: None, dash: None, dash_offset: 0.0, even_odd: false, blur: 0.0 }
 }
 
 /// A box with rounded corners, filled.
@@ -1041,7 +1041,7 @@ fn covered(text: &mut crate::text::Text, nodes: &[Node], t: Affine) -> Option<KR
     let mut out = KRect::ZERO;
     let mut add = |r: KRect| out = if out.area() == 0.0 && out.x0 == 0.0 && out.y0 == 0.0 { r } else { out.union(r) };
     for node in nodes {
-        let pad = |s: &Look| if s.stroke.is_some() { s.stroke_width / 2.0 * if s.join.is_none() { 2.0 } else { 1.0 } } else { 0.0 };
+        let pad = |s: &Look| if s.stroke.is_some() { s.stroke_width / 2.0 * if s.join.is_none() { 2.0 } else { 1.0 } } else { 0.0 }.max(3.0 * s.blur);
         match node {
             Node::Rect { x, y, width, height, style, .. } => add(t.transform_rect_bbox(KRect::new(*x, *y, x + width, y + height).inflate(pad(style), pad(style)))),
             Node::Circle { cx, cy, r, style } => add(t.transform_rect_bbox(KRect::new(cx - r, cy - r, cx + r, cy + r).inflate(pad(style), pad(style)))),
@@ -2485,11 +2485,19 @@ impl Lowering<'_, '_> {
             }
             let caster = bx.inflate(spread, spread);
             let cr = grow(r, spread);
+            let round = cr.iter().all(|(x, y)| (x - y).abs() < 1e-6 && (x - cr[0].0).abs() < 1e-6);
             let inner = if blur <= 0.0 {
                 let mut g = group(vec![shape(caster, &cr, Paint::Color(hex(color)))]);
                 g.x = dx;
                 g.y = dy;
                 g
+            } else if round {
+                // One radius all round: a gaussian of blur / 2, worked out
+                // where it is drawn, no layer to blur.
+                let mut look = look(Paint::Color(hex(color)));
+                look.blur = blur / 2.0;
+                let at = caster.with_origin((caster.x0 + dx, caster.y0 + dy));
+                group(vec![Node::Rect { x: at.x0, y: at.y0, width: at.width(), height: at.height(), radius: cr[0].0.min(at.width() / 2.0).min(at.height() / 2.0), radii: None, style: look }])
             } else {
                 let mut g = group(vec![shape(caster, &cr, Paint::Color("#000000ff".into()))]);
                 g.effects = vec![Effect::Shadow { x: dx, y: dy, blur, color: hex(color), only: true, cut: false }];

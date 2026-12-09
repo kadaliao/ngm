@@ -39,11 +39,36 @@ pub use paint::canvas_filter;
 
 /// One node of React's tree: text, or an element with its style
 /// (`s`), the attributes the renderer reads (`a`) and children (`c`).
-#[derive(Deserialize, Serialize, Debug, Clone)]
+#[derive(Serialize, Debug, Clone)]
 #[serde(untagged)]
 pub enum DomNode {
     Text(String),
     Element(Element),
+}
+
+// A string is text, an object an element. Read as it comes: serde's
+// `untagged` buffers each node's whole subtree before trying a variant,
+// and did so again at every level below it.
+impl<'de> Deserialize<'de> for DomNode {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<DomNode, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = DomNode;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("text or an element")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<DomNode, E> {
+                Ok(DomNode::Text(v.to_string()))
+            }
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<DomNode, E> {
+                Ok(DomNode::Text(v))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<DomNode, A::Error> {
+                Element::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(DomNode::Element)
+            }
+        }
+        d.deserialize_any(V)
+    }
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone)]
@@ -891,7 +916,7 @@ impl<'d> Builder<'d, '_> {
             decls.sort();
             let cx = support::Context { keyframes: &|n| self.styles.has_keyframes(n), page: false, fixed: fixed_size(&style, parent) };
             for (k, v) in decls {
-                support::check(k, v, &cx).map_err(|e| format!("{e}, on {}", describe(el)))?;
+                support::check_kept(k, v, &cx).map_err(|e| format!("{e}, on {}", describe(el)))?;
             }
             paint::check_transform(&style, self.viewport).map_err(|e| format!("{e}, on {}", describe(el)))?;
         }
@@ -2072,6 +2097,38 @@ mod tests {
     fn group(n: &Node) -> &display::Group {
         let Node::Group(g) = n else { panic!("not a group: {n:?}") };
         g
+    }
+
+    #[test]
+    fn round_box_shadows_are_worked_out_where_drawn() {
+        fn shadows(nodes: &[Node], out: &mut Vec<(f64, f64, f64, f64, f64)>, effects: &mut usize) {
+            for n in nodes {
+                match n {
+                    Node::Group(g) => {
+                        *effects += g.effects.len();
+                        shadows(&g.children, out, effects);
+                    }
+                    Node::Rect { x, y, radius, style, .. } if style.blur > 0.0 => out.push((*x, *y, *radius, style.blur, style.opacity)),
+                    _ => {}
+                }
+            }
+        }
+        let run = |radius: &str| {
+            let nodes = lowered(&format!(r##"[{{"t":"div","s":{{"position":"absolute","left":40,"top":30,"width":100,"height":50,"borderRadius":"{radius}","background":"#fff","boxShadow":"4px 6px 20px 2px #00000080"}}}}]"##));
+            let (mut out, mut effects) = (Vec::new(), 0);
+            shadows(&nodes, &mut out, &mut effects);
+            (out, effects)
+        };
+        // One radius: a blurred rect (blur / 2 a standard deviation),
+        // grown by the spread and moved by the offset, in the box's own
+        // space; no effect layer.
+        let (out, effects) = run("10px");
+        assert_eq!(effects, 0);
+        assert_eq!(out, vec![(-2.0 + 4.0, -2.0 + 6.0, 12.0, 10.0, 1.0)]);
+        // Corners of different radii are still blurred in a layer.
+        let (out, effects) = run("10px 0 10px 0");
+        assert!(out.is_empty());
+        assert_eq!(effects, 1);
     }
 
     #[test]

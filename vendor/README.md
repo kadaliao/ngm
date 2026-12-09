@@ -81,6 +81,10 @@ under the Unlicense), as published on crates.io, with these changes:
   it, a table read at the nearest byte), then premultiplied and held in
   8 bits again, put down, and the result held in 8 bits. `src/cpu/coarse.rs` writes the
   blend word too (the CPU fine stage doesn't do layers).
+- The fine stage comes in two permutations (`shader/permutations`):
+  `fine_exact` (`#ifdef exact`) has the raster layers and the dither
+  above; `fine_area` reads no layer row and doesn't dither. The leaner
+  shader keeps fewer registers, and every pixel is drawn faster for it.
 - Nearest-neighbor image sampling (`IMAGE_QUALITY_LOW` in
   `shader/fine.wgsl`) rounds the coordinate to 1/256 of a texel first, as
   a GPU's sampler takes it: a pixel center that is a rounding error short
@@ -112,6 +116,9 @@ its working buffers checked (changes marked `ngm:`):
   height of the raster tiles (`ConfigUniform::dither`, `dither_rows`);
   the ramp cache writes stops instead of samples (`make_ramp`), and keeps
   rows of words for layers too (`RampCache::add_words`).
+- `Render::exact` picks `fine_exact` for a scene that has raster layers
+  or is dithered, `fine_area` for any other (`vello/src/render.rs`,
+  `FullShaders::fine_exact`).
 - `Scene::push_raster_layer` pushes a layer as Chromium's raster makes
   one (above): its dither's corner and outset and its color matrix go in
   a `Patch::Layer` (`vello_encoding/src/resolve.rs`), which the resolver

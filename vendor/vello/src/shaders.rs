@@ -37,6 +37,9 @@ pub struct FullShaders {
     pub path_tiling_setup: ShaderId,
     pub path_tiling: ShaderId,
     pub fine_area: Option<ShaderId>,
+    /// ngm: `fine_area` with raster layers and dithering, for scenes that
+    /// have either (`Render::exact`).
+    pub fine_exact: Option<ShaderId>,
     pub fine_msaa8: Option<ShaderId>,
     pub fine_msaa16: Option<ShaderId>,
     // 2-level dispatch works for CPU pathtag scan even for large
@@ -227,6 +230,15 @@ pub(crate) fn full_shaders(
     } else {
         None
     };
+    let fine_exact = if aa_support.area {
+        Some(add_shader!(
+            fine_exact,
+            fine_resources[..fine_resources.len() - 1],
+            CpuShaderType::Missing
+        ))
+    } else {
+        None
+    };
     let fine_msaa8 = if aa_support.msaa8 {
         Some(add_shader!(
             fine_msaa8,
@@ -267,6 +279,7 @@ pub(crate) fn full_shaders(
         path_tiling_setup,
         path_tiling,
         fine_area,
+        fine_exact,
         fine_msaa8,
         fine_msaa16,
         pathtag_is_cpu: options.use_cpu,
