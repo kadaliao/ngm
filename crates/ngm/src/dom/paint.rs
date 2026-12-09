@@ -1186,6 +1186,7 @@ fn gradient(image: &Image, area: KRect, paint: KRect, r: &Radii, u: &Units, out:
                     let v = len.px(u, w as f32).unwrap_or(0.0) as f64;
                     (v, v)
                 }
+                RadialSize::Radii(across, down) => (across.px(u, w as f32).unwrap_or(0.0) as f64, down.px(u, h as f32).unwrap_or(0.0) as f64),
                 RadialSize::ClosestSide if *circle => (near_x.min(near_y), near_x.min(near_y)),
                 RadialSize::FarthestSide if *circle => (far_x.max(far_y), far_x.max(far_y)),
                 RadialSize::ClosestCorner if *circle => {

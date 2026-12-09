@@ -138,7 +138,8 @@ pixel. The current difference for each is in
 ## Inline SVG
 
 - Shapes, paths, groups, nested viewports, transforms; strokes with caps,
-  joins, miters and dashes; `paint-order`.
+  joins, miters and dashes (`pathLength` too, for lines that draw
+  themselves); `paint-order`.
 - Linear and radial gradients (with focal points), clip paths, masks,
   `<use>`, `<symbol>` and `<image>`.
 - Text with `<tspan>`s, `text-anchor` and `dominant-baseline`.

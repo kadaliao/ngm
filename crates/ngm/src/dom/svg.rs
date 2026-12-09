@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use serde_json::Value;
-use vello::kurbo::{Affine, BezPath, Circle, Ellipse, Line, Point, Rect, RoundedRect, Shape};
+use vello::kurbo::{Affine, BezPath, Circle, Ellipse, Line, ParamCurveArclen, Point, Rect, Shape};
 
 use std::cell::{Cell, RefCell};
 
@@ -308,6 +308,20 @@ fn transform(v: &str) -> Result<Affine, String> {
         return Err(bad());
     }
     Ok(m)
+}
+
+/// How much a shape's dashes and their offset are scaled by `pathLength`
+/// (how long its author says the path is), as Blink has it
+/// (`SVGGeometryElement::PathLengthScaleFactor`): the path's real length
+/// over the one given, all its subpaths added up; 1 for a negative length
+/// or a path of no length, and 0 for a length of 0, which leaves no dashes.
+fn dash_scale(el: &Element, path: &BezPath) -> f64 {
+    let Some(given) = el.attr("pathLength").and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| *v >= 0.0) else { return 1.0 };
+    if given == 0.0 {
+        return 0.0;
+    }
+    let length: f64 = path.segments().map(|s| s.arclen(1e-3)).sum();
+    if length > 0.0 { length / given } else { 1.0 }
 }
 
 /// Every element with an id, by id: what `url(#…)` and `href` name.
@@ -907,7 +921,13 @@ impl Lower<'_, '_> {
                 p.fill = None;
             }
             bounds = Some(path.bounding_box());
-            let (style, space) = self.style(&p, path.bounding_box())?;
+            let (mut style, space) = self.style(&p, path.bounding_box())?;
+            // `pathLength`: dashes are in units of which the path is that many long.
+            let k = dash_scale(el, &path);
+            if k != 1.0 {
+                style.dash_offset *= k;
+                style.dash = style.dash.map(|d| d.iter().map(|x| x * k).collect::<Vec<f64>>()).filter(|d| d.iter().any(|x| *x > 0.0));
+            }
             if p.visible && (style.fill.is_some() || style.stroke.is_some()) {
                 if (p.stroke_first || space.is_some()) && style.fill.is_some() && style.stroke.is_some() {
                     let stroke = Node::Path { d: path.to_svg(), style: Style { fill: None, ..style.clone() } };
@@ -1044,14 +1064,15 @@ impl Lower<'_, '_> {
                 (w > 0.0 && h > 0.0).then(|| {
                     if rx <= 0.0 || ry <= 0.0 {
                         Rect::new(x, y, x + w, y + h).to_path(0.1)
-                    } else if (rx - ry).abs() < 1e-9 {
-                        RoundedRect::new(x, y, x + w, y + h, rx).to_path(0.1)
                     } else {
-                        // Elliptical corners: a round rect scaled.
-                        let k = rx / ry;
-                        let mut path = RoundedRect::new(0.0, 0.0, w / k, h, ry).to_path(0.1);
-                        path.apply_affine(Affine::translate((x, y)) * Affine::scale_non_uniform(k, 1.0));
-                        path
+                        // As SVG says a rect's path goes, from the top
+                        // edge's start: where its dashes start.
+                        let (x1, y1) = (x + w, y + h);
+                        let d = format!(
+                            "M{} {y}H{}A{rx} {ry} 0 0 1 {x1} {}V{}A{rx} {ry} 0 0 1 {} {y1}H{}A{rx} {ry} 0 0 1 {x} {}V{}A{rx} {ry} 0 0 1 {} {y}Z",
+                            x + rx, x1 - rx, y + ry, y1 - ry, x1 - rx, x + rx, y1 - ry, y + ry, x + rx
+                        );
+                        BezPath::from_svg(&d).expect("a rounded rect's path is well formed")
                     }
                 })
             }
@@ -2108,6 +2129,46 @@ mod tests {
         let m = Affine::new(g.matrix.unwrap());
         let p = m * Point::new(10.0, 10.0);
         assert!((p.x - 30.0).abs() < 1e-9 && (p.y - 10.0).abs() < 1e-9, "{p:?}");
+    }
+
+    #[test]
+    fn path_length_scales_dashes() {
+        // A line 800 long said to be 10: dashes of 1 are 80 long, and the
+        // offset is scaled with them.
+        let nodes = draw(r##"{"t":"svg","c":[{"t":"line","a":{"x1":0,"y1":10,"x2":800,"y2":10,"stroke":"#000","pathLength":10,"strokeDasharray":"1 1","strokeDashoffset":0.5}}]}"##).unwrap();
+        fn first(nodes: &[Node]) -> Option<&Style> {
+            nodes.iter().find_map(|n| match n {
+                Node::Path { style, .. } => Some(style),
+                Node::Group(g) => first(&g.children),
+                _ => None,
+            })
+        }
+        let style = first(&nodes).unwrap();
+        assert_eq!(style.dash.as_deref(), Some(&[80.0, 80.0][..]));
+        assert_eq!(style.dash_offset, 40.0);
+        // A circle drawn on: one dash as long as the circle, 2πr.
+        let nodes = draw(r##"{"t":"svg","c":[{"t":"circle","a":{"cx":50,"cy":50,"r":40,"stroke":"#000","pathLength":1,"strokeDasharray":1,"strokeDashoffset":0.25}}]}"##).unwrap();
+        let style = first(&nodes).unwrap();
+        let around = 2.0 * std::f64::consts::PI * 40.0;
+        assert!((style.dash.as_ref().unwrap()[0] - around).abs() < 0.01 && (style.dash_offset - around / 4.0).abs() < 0.01, "{style:?}");
+        // A length of 0 leaves no dashes; a negative one is as none given.
+        let el = |a: &str| serde_json::from_str::<Element>(&format!(r##"{{"t":"path","a":{{{a}}}}}"##)).unwrap();
+        let path = BezPath::from_svg("M0 0H30V40Z").unwrap();
+        assert_eq!(dash_scale(&el(r#""pathLength":0"#), &path), 0.0);
+        assert_eq!(dash_scale(&el(r#""pathLength":-5"#), &path), 1.0);
+        assert_eq!(dash_scale(&el(r#""fill":"none""#), &path), 1.0);
+        // Every subpath counts, closed ones with the line that closes them: 30 + 40 + 50.
+        assert!((dash_scale(&el(r#""pathLength":"12""#), &path) - 10.0).abs() < 1e-9);
+        // A rounded rect's path starts on its top edge, after the corner.
+        let nodes = draw(r##"{"t":"svg","c":[{"t":"rect","a":{"x":10,"y":20,"width":100,"height":60,"rx":15,"stroke":"#000"}}]}"##).unwrap();
+        fn d(nodes: &[Node]) -> Option<&str> {
+            nodes.iter().find_map(|n| match n {
+                Node::Path { d, .. } => Some(d.as_str()),
+                Node::Group(g) => d(&g.children),
+                _ => None,
+            })
+        }
+        assert!(d(&nodes).unwrap().starts_with("M25,20"), "{:?}", d(&nodes));
     }
 
     #[test]

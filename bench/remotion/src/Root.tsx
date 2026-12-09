@@ -20,6 +20,7 @@ import { Canvas } from "./Canvas";
 import { CanvasText } from "./CanvasText";
 import { Pictures } from "./Pictures";
 import { Vectors } from "./Vectors";
+import { Motifs } from "./Motifs";
 import { Decorations } from "./Decorations";
 import { Compositing } from "./Compositing";
 import { Dense } from "./Dense";
@@ -54,6 +55,7 @@ export const Root = () => (
     <Composition id="CanvasText" component={CanvasText} durationInFrames={60} fps={30} width={1920} height={1080} />
     <Composition id="Pictures" component={Pictures} durationInFrames={60} fps={30} width={1920} height={1080} />
     <Composition id="Vectors" component={Vectors} durationInFrames={60} fps={30} width={1920} height={1080} />
+    <Composition id="Motifs" component={Motifs} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Decorations" component={Decorations} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Typography" component={Typography} durationInFrames={90} fps={30} width={1920} height={1080} />
   </>

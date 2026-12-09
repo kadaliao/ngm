@@ -736,7 +736,11 @@ pub enum RadialSize {
     FarthestSide,
     ClosestCorner,
     FarthestCorner,
+    /// A circle's radius.
     Radius(Length),
+    /// An ellipse's radii: across (a percentage is of the width) and down
+    /// (of the height).
+    Radii(Length, Length),
 }
 
 #[derive(Clone, Debug)]
@@ -880,21 +884,30 @@ pub fn image(s: &str) -> Option<Image> {
             } else {
                 let words = split(first, ' ');
                 let at_index = words.iter().position(|w| *w == "at").unwrap_or(words.len());
+                let mut shape = None;
+                let mut radii = Vec::new();
                 for w in &words[..at_index] {
                     match *w {
-                        "circle" => circle = true,
-                        "ellipse" => circle = false,
+                        "circle" => shape = Some(true),
+                        "ellipse" => shape = Some(false),
                         "closest-side" => size = RadialSize::ClosestSide,
                         "farthest-side" => size = RadialSize::FarthestSide,
                         "closest-corner" => size = RadialSize::ClosestCorner,
                         "farthest-corner" => size = RadialSize::FarthestCorner,
-                        other => {
-                            if let Some(l) = length(other) {
-                                size = RadialSize::Radius(l);
-                                circle = true;
-                            }
-                        }
+                        other => radii.push(length(other).filter(|l| !matches!(l, Length::Auto))?),
                     }
+                }
+                circle = shape.unwrap_or(false);
+                // One length is a circle's radius, two an ellipse's (each
+                // may be a percentage); anything else isn't a gradient.
+                match (radii.as_slice(), shape) {
+                    ([], _) => {}
+                    ([r], None | Some(true)) if !matches!(r, Length::Percent(_)) => {
+                        size = RadialSize::Radius(r.clone());
+                        circle = true;
+                    }
+                    ([rx, ry], None | Some(false)) => size = RadialSize::Radii(rx.clone(), ry.clone()),
+                    _ => return None,
                 }
                 if at_index < words.len() {
                     at = position(&words[at_index + 1..]);
@@ -1256,6 +1269,22 @@ mod tests {
         assert!(transforms("rotate(1turn) wobble(2)").is_none());
         let Some(Image::Radial { circle, size: RadialSize::ClosestSide, .. }) = image("radial-gradient(circle closest-side, #1d4ed855, transparent)") else { panic!() };
         assert!(circle);
+        // Two radii are an ellipse's, the second of the height; one is a circle's.
+        let Some(Image::Radial { circle: false, size: RadialSize::Radii(Length::Percent(rx), Length::Percent(ry)), at, .. }) =
+            image("radial-gradient(ellipse 70% 75% at 50% 46%, #141c48 0%, #0a0e2a 42%, #04050f 100%)")
+        else {
+            panic!()
+        };
+        assert_eq!((rx, ry, at), (70.0, 75.0, (Length::Percent(50.0), Length::Percent(46.0))));
+        assert!(matches!(image("radial-gradient(300px 20% at center, red, blue)"), Some(Image::Radial { circle: false, size: RadialSize::Radii(Length::Px(_), Length::Percent(_)), .. })));
+        assert!(matches!(image("radial-gradient(120px at 10px 10px, red, blue)"), Some(Image::Radial { circle: true, size: RadialSize::Radius(Length::Px(_)), .. })));
+        assert!(matches!(image("radial-gradient(circle 120px, red, blue)"), Some(Image::Radial { circle: true, size: RadialSize::Radius(_), .. })));
+        assert!(matches!(image("radial-gradient(ellipse at top, red, blue)"), Some(Image::Radial { circle: false, size: RadialSize::FarthestCorner, .. })));
+        // What Chromium drops: a circle of two radii or a percentage, an ellipse of one.
+        assert!(image("radial-gradient(circle 10px 20px, red, blue)").is_none());
+        assert!(image("radial-gradient(circle 50%, red, blue)").is_none());
+        assert!(image("radial-gradient(ellipse 10px, red, blue)").is_none());
+        assert!(image("radial-gradient(50%, red, blue)").is_none());
     }
 
     #[test]

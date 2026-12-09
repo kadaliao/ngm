@@ -213,6 +213,7 @@ way are fine; update the table.
 | CanvasImages | bench/remotion | 0 | 0.09 | 0.09 |
 | Frames | bench/media | 30 | 0.00 | 0.00 |
 | CanvasFilters | bench/remotion | 0 | 0.32 | 0.14 |
+| Motifs | bench/remotion | 0 | 1.05 | 0.99 |
 
 By default the largest are Dense and Cards: a filter over the whole
 frame folded into the colors, gradients from samples, the whole frame
@@ -702,6 +703,28 @@ machine are noise: look at `uptime` first.
   patterns, `<animate>`, clipping with text) stops the render;
   what Chromium doesn't draw either (`<defs>`, `<title>`, unknown
   elements) is passed over.
+- **`pathLength` scales a shape's dashes** (`svg.rs` `dash_scale`, as
+  Blink's `PathLengthScaleFactor`): the dash array and the offset times
+  the path's real length over the one given, every subpath added up, a
+  closed one with its closing line; a negative length is as none given,
+  0 leaves no dashes (a solid line). It is how a line is made to draw
+  itself (`pathLength={1} strokeDasharray={1} strokeDashoffset={1 - t}`):
+  9 of 24 videos written by an AI in December 2026 had it, and until then
+  it was passed over without a word, the line drawn whole or dotted.
+  Dashes start where SVG says a shape's path starts: a rounded rect's on
+  its top edge after the corner (kurbo's starts a corner earlier, so its
+  path is written out), a circle's at three o'clock.
+- **Numbers in an SVG are read as CSS reads them, exponents too**
+  (`svg.rs` `number`): JavaScript writes `Math.sin(Math.PI) * r` as
+  `1.2246467991473532e-16`, and a transform holding it stopped the
+  render (3 of those 24 videos), the `e` taken for a unit.
+- **A radial gradient with two radii is an ellipse** (`RadialSize::Radii`:
+  `ellipse 70% 75% at 50% 46%`, the first of the box's width, the second
+  of its height). It was drawn as a circle of the last radius, of the
+  width: a vignette that should darken the top and bottom didn't reach
+  them. One length is a circle's; a circle with two radii or a
+  percentage, or an ellipse with one, is no gradient (Chromium drops the
+  declaration).
 - **SVG clip paths and masks are the group's** (`Lower::clip`, `mask`):
   a `<clipPath>` of one shape is a `Clip` with its path (its own
   transform and `clipPathUnits` taken into it); of more, a mask (by
