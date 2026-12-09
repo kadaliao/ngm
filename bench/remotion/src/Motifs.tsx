@@ -4,7 +4,8 @@ import { AbsoluteFill } from "remotion";
 // What videos written by an AI lean on, each measured against Chromium:
 // lines drawn on with pathLength and dashes, vignettes and glows from
 // radial gradients with two radii, shadows blurred far (alone in their
-// layer, so drawn smaller), numbers as JavaScript writes them (1.2e-16).
+// layer, so drawn smaller), numbers as JavaScript writes them (1.2e-16),
+// an <svg> that glows through its own style.
 
 const tile: React.CSSProperties = { position: "absolute", width: 600, height: 330 };
 const card: React.CSSProperties = { position: "absolute", width: 380, height: 250, background: "#f4efe6", borderRadius: 24 };
@@ -58,6 +59,25 @@ export const Motifs: React.FC = () => (
         ].join(", "),
       }}
     />
+
+    {/* A glowing mark: the <svg>'s own opacity, transform and filters are its
+        box's (once), and with overflow visible it isn't cut to its box. */}
+    <svg
+      width={160}
+      height={160}
+      style={{
+        position: "absolute",
+        left: 1690,
+        top: 800,
+        overflow: "visible",
+        opacity: 0.9,
+        transform: "rotate(12deg)",
+        filter: "drop-shadow(0 0 5px rgba(160, 215, 255, 0.85)) drop-shadow(0 0 18px rgba(130, 140, 255, 0.6)) drop-shadow(0 0 44px rgba(120, 90, 255, 0.45))",
+      }}
+    >
+      <path d="M-10 150 V10 L110 150 V10" fill="none" stroke="#dfe6ff" strokeWidth={13} />
+      <circle cx={150} cy={80} r={46} fill="none" stroke="#dfe6ff" strokeWidth={13} />
+    </svg>
 
     <div style={{ ...card, left: 30, top: 780, boxShadow: "inset 0 0 60px rgba(0,0,0,0.6)" }} />
     <div style={{ ...card, left: 440, top: 780, boxShadow: "inset 30px 40px 120px rgba(200,0,0,0.7)" }} />

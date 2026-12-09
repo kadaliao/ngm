@@ -2224,6 +2224,31 @@ mod tests {
     }
 
     #[test]
+    fn an_svgs_own_style_is_put_on_its_box_once() {
+        // Groups faded, with effects, turned, clipping.
+        fn count(nodes: &[Node], out: &mut [usize; 4]) {
+            for n in nodes {
+                let Node::Group(g) = n else { continue };
+                out[0] += (g.opacity < 1.0) as usize;
+                out[1] += !g.effects.is_empty() as usize;
+                out[2] += g.matrix.is_some_and(|m| m[1].abs() > 1e-9) as usize;
+                out[3] += g.clip.is_some() as usize;
+                count(&g.children, out);
+            }
+        }
+        let of = |style: &str| {
+            let mut out = [0; 4];
+            count(&lowered(&format!(r##"[{{"t":"svg","a":{{"width":100,"height":100}},"s":{{{style}}},"c":[{{"t":"rect","a":{{"x":-20,"width":50,"height":50,"fill":"red"}}}}]}}]"##)), &mut out);
+            out
+        };
+        // Once each, by the page: opacity 0.5 isn't 0.25, 20deg isn't 40.
+        assert_eq!(of(r#""opacity":0.5,"transform":"rotate(20deg)","filter":"blur(2px)""#), [1, 1, 1, 1]);
+        // A viewport clips unless its overflow is visible.
+        assert_eq!(of(r#""width":100"#), [0, 0, 0, 1]);
+        assert_eq!(of(r#""overflow":"visible""#), [0, 0, 0, 0]);
+    }
+
+    #[test]
     fn round_box_shadows_are_worked_out_where_drawn() {
         fn shadows(nodes: &[Node], out: &mut Vec<(f64, f64, f64, f64, f64)>, effects: &mut usize) {
             for n in nodes {

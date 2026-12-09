@@ -213,7 +213,7 @@ way are fine; update the table.
 | CanvasImages | bench/remotion | 0 | 0.09 | 0.09 |
 | Frames | bench/media | 30 | 0.00 | 0.00 |
 | CanvasFilters | bench/remotion | 0 | 0.32 | 0.14 |
-| Motifs | bench/remotion | 0 | 1.06 | 0.99 |
+| Motifs | bench/remotion | 0 | 1.09 | 1.02 |
 
 By default the largest are Dense and Cards: a filter over the whole
 frame folded into the colors, gradients from samples, the whole frame
@@ -725,6 +725,19 @@ machine are noise: look at `uptime` first.
   them. One length is a circle's; a circle with two radii or a
   percentage, or an ellipse with one, is no gradient (Chromium drops the
   declaration).
+- **An `<svg>`'s own style is its box's, the page's to apply**
+  (`svg::lower`): its opacity, transform, filter functions, clip and
+  blending are put on the box by `paint.rs`, as on any element, and
+  taken off the copy svg.rs draws from. They were read there a second
+  time: `<svg style={{ opacity: 0.5 }}>` came out at a quarter,
+  `rotate(20deg)` turned 40, and a `drop-shadow()` glow was the glow of
+  a glow (three in a row: 26/255 off). Only attributes had been taken
+  off; React writes these as style. An SVG `<filter>`, mask or clip
+  path the `<svg>` names (`url()`) is still svg.rs's. The `<svg>` is a
+  viewport: what is in it is cut to its content box (inside padding and
+  border), unless its `overflow` is `visible` (Chromium's sheet says
+  `hidden`), when a stroke or a glow reaches out; it was always cut, to
+  the padding box.
 - **SVG clip paths and masks are the group's** (`Lower::clip`, `mask`):
   a `<clipPath>` of one shape is a `Clip` with its path (its own
   transform and `clipPathUnits` taken into it); of more, a mask (by

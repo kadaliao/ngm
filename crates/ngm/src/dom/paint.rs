@@ -1995,7 +1995,18 @@ impl Lowering<'_, '_> {
             }
             Kind::Svg(el) => {
                 if s.visible {
-                    content.extend(svg::lower(el, content_p, s.color, &s.decls, u, self.text).map_err(|e| format!("{e} in {}", super::describe(el)))?);
+                    let nodes = svg::lower(el, content_p, s.color, &s.decls, u, self.text).map_err(|e| format!("{e} in {}", super::describe(el)))?;
+                    // An <svg> is a viewport, which clips to its content
+                    // box (Chromium's sheet gives it `overflow: hidden`)
+                    // unless its overflow is visible: a glow or a stroke
+                    // then reaches out of it.
+                    if s.get("overflowX") == Some("visible") {
+                        content.extend(nodes);
+                    } else {
+                        let mut g = group(nodes);
+                        g.clip = Some(clip(content_p, &r_content, false));
+                        content.push(Node::Group(g));
+                    }
                 }
             }
             Kind::Picture(p) => {
@@ -2042,7 +2053,7 @@ impl Lowering<'_, '_> {
                 l.clipped = true;
             }
         }
-        let clips = !matches!(s.get("overflowX"), None | Some("visible")) || !matches!(s.get("overflowY"), None | Some("visible")) || matches!(item.kind, Kind::Svg(_));
+        let clips = !matches!(s.get("overflowX"), None | Some("visible")) || !matches!(s.get("overflowY"), None | Some("visible"));
         let own_clip = clips.then(|| clip(padding_p, &r_padding, false));
         if sc {
             children.extend(stack(content, layered, own_clip));

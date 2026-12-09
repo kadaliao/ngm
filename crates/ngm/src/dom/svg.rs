@@ -1891,6 +1891,18 @@ pub fn lower(el: &Element, b: Rect, color: Rgba, style: &super::style::HashMap<S
     root.t = "g".into();
     root.a.remove("transform");
     root.a.remove("opacity");
+    // The <svg>'s box is the page's: its opacity, transform, filter
+    // functions, clip and blending are put on it there (`paint.rs`), as
+    // on any box, not once more on what is in it. An SVG filter, mask or
+    // clip path it names is still looked up here.
+    for key in ["opacity", "transform", "translate", "rotate", "scale", "transformOrigin", "transformBox", "mixBlendMode", "isolation", "maskImage", "offsetPath", "outlineStyle", "backdropFilter", "display"] {
+        root.s.remove(key);
+    }
+    for key in ["filter", "mask", "clipPath"] {
+        if root.s.get(key).and_then(Value::as_str).is_some_and(|v| !v.contains("url(")) {
+            root.s.remove(key);
+        }
+    }
     let viewport = view_box(el).map_or((b.width(), b.height()), |v| (v.2, v.3));
     let fitted = fit(el, b.width(), b.height());
     let outer = (fitted.determinant().abs() > 1e-12).then(|| fitted.inverse().transform_rect_bbox(Rect::new(0.0, 0.0, b.width(), b.height())));
