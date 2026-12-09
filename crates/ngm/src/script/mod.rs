@@ -599,6 +599,16 @@ fn canvas_color(s: String) -> Option<String> {
     crate::dom::css::color(&s).map(crate::dom::css::hex)
 }
 
+/// A canvas's `filter` as JSON: `{"effects": [...]}`, `{"error": "..."}`
+/// for one ngm can't draw, or null for a value Chromium doesn't take.
+fn canvas_filter(s: String) -> String {
+    match crate::dom::canvas_filter(&s) {
+        None => "null".into(),
+        Some(Ok(effects)) => serde_json::json!({ "effects": effects }).to_string(),
+        Some(Err(error)) => serde_json::json!({ "error": error }).to_string(),
+    }
+}
+
 /// SVG path data as `Path2D` reads it: absolute, its arcs and short forms
 /// made cubics and lines, in M, L, Q, C and Z. Up to the first command
 /// that doesn't read, as a browser draws it.
@@ -807,6 +817,8 @@ impl Instance {
             globals.set("__ngm_time_zone", zone).map_err(|e| e.to_string())?;
             let color = Function::new(ctx.clone(), canvas_color).map_err(|e| e.to_string())?;
             globals.set("__ngm_color", color).map_err(|e| e.to_string())?;
+            let filter = Function::new(ctx.clone(), canvas_filter).map_err(|e| e.to_string())?;
+            globals.set("__ngm_canvas_filter", filter).map_err(|e| e.to_string())?;
             let path = Function::new(ctx.clone(), svg_path).map_err(|e| e.to_string())?;
             globals.set("__ngm_svg_path", path).map_err(|e| e.to_string())?;
             let measure = measure_text(&ctx, handed.clone(), bytes.clone(), script.public.clone()).map_err(|e| e.to_string())?;
@@ -1159,6 +1171,54 @@ mod tests {
         instance.meta(Some("Bad"), None).unwrap();
         let err = instance.frame(0).err().expect("an unknown locale stops the render");
         assert!(err.contains("can't format for the locale \"sw-KE\""), "{err}");
+    }
+
+    #[test]
+    fn canvas_filters_and_clips() {
+        let dir = temp("canvas-filter");
+        let path = write(
+            &dir,
+            "C.tsx",
+            r##"import { Composition, registerRoot } from "remotion";
+            import { useEffect, useRef } from "react";
+            const Draw = ({ draw }: { draw: (c: CanvasRenderingContext2D) => void }) => {
+              const ref = useRef<HTMLCanvasElement>(null);
+              useEffect(() => draw(ref.current!.getContext("2d")!), []);
+              return <canvas ref={ref} width={40} height={30} />;
+            };
+            const C = () => <Draw draw={(c) => {
+              c.fillRect(0, 0, 40, 30);
+              c.save();
+              c.rect(10, 10, 10, 10);
+              c.clip();
+              c.clearRect(0, 0, 40, 30);
+              c.restore();
+              c.filter = "brightness(1.3) saturate(2) blur(2px)";
+              c.filter = "blur(-1px)";
+              c.scale(2, 2);
+              c.fillRect(1, 1, 2, 2);
+            }} />;
+            const Svg = () => <Draw draw={(c) => { c.filter = "url(#f)"; c.fillRect(0, 0, 1, 1); }} />;
+            registerRoot(() => <>
+              <Composition id="C" component={C} width={40} height={30} fps={30} durationInFrames={1} />
+              <Composition id="Svg" component={Svg} width={40} height={30} fps={30} durationInFrames={1} />
+            </>);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(Some("C"), None).unwrap();
+        let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
+        let text = serde_json::to_string(&dom).unwrap();
+        // The clear is inside the clip; the canvas isn't wiped.
+        assert!(text.contains(r##""n":[{"k":"rect","x":0,"y":0,"width":40,"height":30"##), "{text}");
+        assert!(text.contains(r##"{"k":"group","clip":"##) && text.contains(r##""blend":"destination-out""##), "{text}");
+        // The filter (blur(-1px) left it as it was): the blur outside, the
+        // color steps in one layer inside it, in the canvas's pixels.
+        assert!(text.contains(r##"{"k":"group","effects":[{"k":"blur","radius":4}],"children":[{"k":"group","effects":[{"k":"table","##), "{text}");
+        assert!(text.contains(r##"{"k":"color","matrix":"##), "{text}");
+        instance.meta(Some("Svg"), None).unwrap();
+        let err = instance.frame(0).err().expect("an SVG filter on a canvas stops the render");
+        assert!(err.contains("SVG <filter>"), "{err}");
     }
 
     #[test]

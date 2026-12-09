@@ -69,10 +69,12 @@ under the Unlicense), as published on crates.io, with these changes:
 - A layer can be one of Chromium's (`CMD_BEGIN_CLIP` carries its blend
   word; `coarse` writes it). Its parameters are in a row of the ramp
   texture, named in the blend word's top bits: where its dither starts
-  (its corner, or the tile's, less an outset), and a color matrix. Its
-  content is held in 8 bits at `CMD_END_CLIP`, changed by the matrix
-  (unpremultiplied, then premultiplied and held in 8 bits again), put
-  down, and the result held in 8 bits. `src/cpu/coarse.rs` writes the
+  (its corner, or the tile's, less an outset), and its color steps
+  (`LayerColor`: matrices, and tables of 256 bytes for red, green and
+  blue and for alpha). Its content is held in 8 bits at `CMD_END_CLIP`,
+  unpremultiplied, changed by each step in turn (a matrix clamped after
+  it, a table read at the nearest byte), then premultiplied and held in
+  8 bits again, put down, and the result held in 8 bits. `src/cpu/coarse.rs` writes the
   blend word too (the CPU fine stage doesn't do layers).
 - Nearest-neighbor image sampling (`IMAGE_QUALITY_LOW` in
   `shader/fine.wgsl`) rounds the coordinate to 1/256 of a texel first, as

@@ -4,7 +4,7 @@
 //! children (translate, then rotate and scale about its origin) and may carry
 //! effects, which need its children rasterized on their own first.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use vello::kurbo::{Affine, Point};
 use vello::peniko::Color;
 
@@ -632,12 +632,12 @@ pub struct Group {
     pub opacity: f64,
     #[serde(default)]
     pub effects: Vec<Effect>,
-    /// Its color filters, put together (`render::fold`): rows for red,
-    /// green and blue of [r, g, b, offset] on display values, then a scale
-    /// for alpha. Applied to what it holds as one picture, as Chromium
-    /// applies them to a layer.
-    #[serde(default)]
-    pub colors: Option<[f64; 13]>,
+    /// Its color filters (`render::fold`), in order, on display values.
+    /// Applied to what it holds as one picture, as Chromium applies them
+    /// to a layer: in floating point, clamped after each, the result held
+    /// in 8 bits.
+    #[serde(skip)]
+    pub colors: Vec<ColorStep>,
     /// Replaces x, y, rotate, scale and the origin: [a, b, c, d, e, f].
     #[serde(default)]
     pub matrix: Option<[f64; 6]>,
@@ -718,7 +718,7 @@ impl Group {
             origin_y: 0.0,
             opacity: 1.0,
             effects: Vec::new(),
-            colors: None,
+            colors: Vec::new(),
             matrix: None,
             project: None,
             clip: None,
@@ -742,7 +742,7 @@ impl Group {
     /// Whether blending inside it stops at it: what it holds is drawn on
     /// its own and put down as one picture.
     pub fn isolates(&self) -> bool {
-        self.isolate || self.blend.is_some() || self.mask.is_some() || self.opacity < 1.0 || !self.effects.is_empty() || self.colors.is_some()
+        self.isolate || self.blend.is_some() || self.mask.is_some() || self.opacity < 1.0 || !self.effects.is_empty() || !self.colors.is_empty()
     }
 
     pub fn transform(&self) -> Affine {
@@ -768,7 +768,7 @@ pub fn blends(nodes: &[Node]) -> bool {
 }
 
 /// Radii are about two standard deviations, as with CSS shadows.
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(tag = "k", rename_all = "lowercase")]
 pub enum Effect {
     Blur {
@@ -806,6 +806,58 @@ pub enum Effect {
         #[serde(default = "one")]
         strength: f64,
     },
+    /// Each pixel's channels through tables of 256 bytes, unpremultiplied:
+    /// red, green and blue through `rgb`, alpha through `alpha` (None
+    /// leaves them), as Blink's FilterEffects make a canvas's
+    /// `brightness()`, `contrast()`, `invert()` and `opacity()`.
+    Table {
+        #[serde(default)]
+        rgb: Option<Transfer>,
+        #[serde(default)]
+        alpha: Option<Transfer>,
+    },
+}
+
+/// A component transfer function (SVG's feComponentTransfer), with the
+/// parameters in single precision, as Blink keeps them.
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Transfer {
+    Linear { slope: f32, intercept: f32 },
+    Table { values: Vec<f32> },
+}
+
+impl Transfer {
+    /// Its table, as Blink makes it, each value clamped and truncated to a
+    /// byte: a line in single precision (`slope * i + 255 * intercept` of
+    /// floats; 1.3 × 10 makes 13, not 12.99), a table in double.
+    pub fn bytes(&self) -> [u8; 256] {
+        let byte = |v: f64| v.clamp(0.0, 255.0) as u8;
+        std::array::from_fn(|i| match self {
+            Transfer::Linear { slope, intercept } => byte((slope * i as f32 + 255.0 * intercept) as f64),
+            Transfer::Table { values } => {
+                let n = values.len();
+                if n == 0 {
+                    return i as u8;
+                }
+                let c = i as f64 / 255.0;
+                let k = (c * (n - 1) as f64) as usize;
+                let (v1, v2) = (values[k] as f64, values[(k + 1).min(n - 1)] as f64);
+                byte(255.0 * (v1 + (c * (n - 1) as f64 - k as f64) * (v2 - v1)))
+            }
+        })
+    }
+}
+
+/// A step of a layer's color filters (`Group::colors`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ColorStep {
+    /// Rows for red, green and blue of [r, g, b, offset], then a scale for
+    /// alpha; the result clamped.
+    Matrix([f64; 13]),
+    /// Tables of bytes, read at the channel's nearest byte; None leaves
+    /// the channels.
+    Table { rgb: Option<[u8; 256]>, alpha: Option<[u8; 256]> },
 }
 
 impl Effect {
@@ -814,7 +866,7 @@ impl Effect {
         match self {
             Effect::Blur { radius } | Effect::Glow { radius, .. } => radius * 1.5,
             Effect::Shadow { x, y, blur, .. } => blur * 1.5 + x.abs().max(y.abs()),
-            Effect::Color { .. } => 0.0,
+            Effect::Color { .. } | Effect::Table { .. } => 0.0,
         }
     }
 }

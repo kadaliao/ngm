@@ -2,15 +2,18 @@ import { useCallback, useRef } from "react";
 import { AbsoluteFill, Html5Video, OffthreadVideo, staticFile } from "remotion";
 
 // Video frames drawn on canvases (onVideoFrame): an <OffthreadVideo>'s
-// tinted by a composite operation, an <Html5Video>'s whole, in part and
-// shrunk, each frame of a second played at twice the speed.
+// made gray by a filter (Remotion's example) and tinted by a composite
+// operation, an <Html5Video>'s whole, in part and shrunk, each frame of a
+// second played at twice the speed.
 export const Frames = () => {
   const left = useRef<HTMLCanvasElement>(null);
   const right = useRef<HTMLCanvasElement>(null);
   const onLeft = useCallback((frame: CanvasImageSource) => {
     const ctx = left.current!.getContext("2d")!;
     ctx.clearRect(0, 0, 640, 360);
+    ctx.filter = "grayscale(100%)";
     ctx.drawImage(frame, 0, 0, 640, 360);
+    ctx.filter = "none";
     ctx.globalCompositeOperation = "multiply";
     ctx.fillStyle = "#4af";
     ctx.fillRect(0, 180, 640, 180);

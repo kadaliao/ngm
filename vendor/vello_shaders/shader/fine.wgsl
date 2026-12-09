@@ -980,20 +980,47 @@ fn layer_row(blend: u32) -> u32 {
     return blend >> 17u;
 }
 
-// ngm: color matrix `row` (`Scene::push_raster_layer`) on premultiplied
-// `c`: unpremultiplied, changed, clamped, premultiplied, held in 8 bits.
-fn color_matrix(c: vec4<f32>, row: u32) -> vec4<f32> {
-    var m: array<f32, 13>;
-    for (var k = 0u; k < 13u; k += 1u) {
-        m[k] = bitcast<f32>(ramp_word(row, 4u + k));
+// ngm: byte `v` (0..1, at its nearest) of the table of 256 bytes at word
+// `at` of `row`.
+fn color_table(row: u32, at: u32, v: f32) -> f32 {
+    let i = u32(floor(clamp(v, 0.0, 1.0) * 255.0 + 0.5));
+    let w = ramp_word(row, at + i / 4u);
+    return f32((w >> (8u * (i % 4u))) & 255u) / 255.0;
+}
+
+// ngm: the `count` color steps of layer `row` (`Scene::push_raster_layer`)
+// on premultiplied `c`: unpremultiplied, changed by each in turn (a
+// matrix, clamped; or tables of bytes), premultiplied, held in 8 bits.
+fn color_steps(c: vec4<f32>, row: u32, count: u32) -> vec4<f32> {
+    var a = c.a;
+    var u = select(vec3(0.0), c.rgb / a, a > 0.0);
+    var at = 4u;
+    for (var s = 0u; s < count; s += 1u) {
+        let kind = ramp_word(row, at);
+        at += 1u;
+        if (kind & 1u) == 0u {
+            var m: array<f32, 13>;
+            for (var k = 0u; k < 13u; k += 1u) {
+                m[k] = bitcast<f32>(ramp_word(row, at + k));
+            }
+            at += 13u;
+            let r = m[0] * u.r + m[1] * u.g + m[2] * u.b + m[3];
+            let g = m[4] * u.r + m[5] * u.g + m[6] * u.b + m[7];
+            let b = m[8] * u.r + m[9] * u.g + m[10] * u.b + m[11];
+            u = clamp(vec3(r, g, b), vec3(0.0), vec3(1.0));
+            a = clamp(a * m[12], 0.0, 1.0);
+        } else {
+            if (kind & 2u) != 0u {
+                u = vec3(color_table(row, at, u.r), color_table(row, at, u.g), color_table(row, at, u.b));
+                at += 64u;
+            }
+            if (kind & 4u) != 0u {
+                a = color_table(row, at, a);
+                at += 64u;
+            }
+        }
     }
-    let a = c.a;
-    let u = select(vec3(0.0), c.rgb / a, a > 0.0);
-    let r = m[0] * u.r + m[1] * u.g + m[2] * u.b + m[3];
-    let g = m[4] * u.r + m[5] * u.g + m[6] * u.b + m[7];
-    let b = m[8] * u.r + m[9] * u.g + m[10] * u.b + m[11];
-    let a2 = clamp(a * m[12], 0.0, 1.0);
-    return eight(vec4(clamp(vec3(r, g, b), vec3(0.0), vec3(1.0)) * a2, a2));
+    return eight(vec4(u * a, a));
 }
 
 fn extend_mode(t: f32, mode: u32, max: f32) -> f32 {
@@ -1309,11 +1336,11 @@ fn main(
                 let row = layer_row(end_clip.blend);
                 end_clip.blend &= (1u << 17u) - 1u;
                 if row != 0u {
-                    let matrix = (ramp_word(row - 1u, 0u) & 1u) != 0u;
+                    let steps = ramp_word(row - 1u, 0u);
                     for (var i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
                         rgba[i] = eight(rgba[i]);
-                        if matrix {
-                            rgba[i] = color_matrix(rgba[i], row - 1u);
+                        if steps != 0u {
+                            rgba[i] = color_steps(rgba[i], row - 1u, steps);
                         }
                     }
                     n_origins = max(n_origins, 1u) - 1u;

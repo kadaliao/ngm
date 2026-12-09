@@ -296,6 +296,8 @@ impl Effects {
                     (*radius, 2.0, (0.0, 0.0), c, *strength)
                 }
                 Effect::Color { .. } => unreachable!("handled above"),
+                // Tables are a layer's (`fold`), which this group can't be.
+                Effect::Table { .. } => return Err("ngm can't apply brightness(), contrast(), invert() or opacity() here (with blur or shadows in one filter step, or in a canvas drawn flat)".into()),
             };
             let s = scale as f64;
             let sigma = radius.max(0.0) / 2.0 / s;

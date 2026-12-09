@@ -35,6 +35,8 @@ use select::Tree;
 use sheet::{Env, Sheet, Styles};
 use style::{Computed, Display as Show, WhiteSpace};
 
+pub use paint::canvas_filter;
+
 /// One node of React's tree: text, or an element with its style
 /// (`s`), the attributes the renderer reads (`a`) and children (`c`).
 #[derive(Deserialize, Serialize, Debug, Clone)]

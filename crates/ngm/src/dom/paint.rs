@@ -11,8 +11,7 @@ use super::style::{Computed, Display as Show};
 use super::{list, svg, Assets, Element, Item, Kind, Mark, Marker, Measure, SvgDoc};
 use std::collections::HashMap;
 use std::rc::Rc;
-use crate::display::{Clip, Effect, Group, Node, Paint, Style as Look, TextNode};
-use crate::render::fold::compose;
+use crate::display::{Clip, Effect, Group, Node, Paint, Style as Look, TextNode, Transfer};
 
 // ---------------------------------------------------------------- layout
 
@@ -1325,7 +1324,7 @@ pub(super) fn color_matrix(name: &str, amount: f64) -> Option<[f64; 12]> {
     })
 }
 
-/// The `filter` list as effects; color filters in a row become one.
+/// The `filter` list as effects.
 fn filters(c: &Computed, u: &Units) -> Result<Vec<Effect>, String> {
     let Some(v) = c.get("filter").filter(|v| *v != "none") else { return Ok(Vec::new()) };
     if css::split(v, ' ').iter().any(|f| css::function(f).is_some_and(|(name, _)| name == "url")) {
@@ -1334,8 +1333,116 @@ fn filters(c: &Computed, u: &Units) -> Result<Vec<Effect>, String> {
     Ok(filter_functions(v, c.color, u))
 }
 
-/// A list of filter functions as effects; color filters in a row become
-/// one. `color` is what `currentcolor` is.
+/// A canvas's `filter`, as its steps in the canvas's pixels, each to be
+/// applied to what the one before made: None for a value Chromium doesn't
+/// take (the filter stays as it was), an error for one ngm can't draw.
+pub fn canvas_filter(v: &str) -> Option<Result<Vec<Effect>, String>> {
+    let v = v.trim();
+    if v.eq_ignore_ascii_case("none") {
+        return Some(Ok(Vec::new()));
+    }
+    // Lengths relative to a font or the viewport differ between these.
+    let (a, b) = (Units { font_size: 16.0, root_font_size: 16.0, viewport: (1000.0, 500.0) }, Units { font_size: 32.0, root_font_size: 32.0, viewport: (2000.0, 1000.0) });
+    let absolute = |l: &Length| l.px(&a, 0.0).is_some_and(|x| Some(x) == l.px(&b, 0.0));
+    let non_negative = |l: &Length| l.px(&a, 0.0).is_some_and(|x| x >= 0.0);
+    let items = css::split(v, ' ');
+    if items.is_empty() {
+        return None;
+    }
+    for f in &items {
+        let (name, args) = css::function(f)?;
+        let args = args.trim();
+        let name = name.to_ascii_lowercase();
+        match name.as_str() {
+            "url" => return Some(Err(format!("ngm can't draw on a canvas with an SVG <filter> (filter = \"{v}\") yet; use filter functions such as blur() or grayscale()"))),
+            "blur" if args.is_empty() => {}
+            "blur" => {
+                let l = css::length(args)?;
+                if !non_negative(&l) {
+                    return None;
+                }
+                if !absolute(&l) {
+                    return Some(Err(format!("ngm can't size a canvas's filter from its font or the page (filter = \"{v}\"); give blur() a length in px")));
+                }
+            }
+            "drop-shadow" => {
+                let [s] = css::shadows(args).try_into().ok()?;
+                if s.inset || s.spread != Length::Px(0.0) || css::split(args, ' ').len() > 4 || !non_negative(&s.blur) {
+                    return None;
+                }
+                if ![&s.x, &s.y, &s.blur].into_iter().all(absolute) {
+                    return Some(Err(format!("ngm can't size a canvas's filter from its font or the page (filter = \"{v}\"); give drop-shadow() lengths in px")));
+                }
+                if s.color.is_none() {
+                    return Some(Err(format!("ngm can't tell the color of a canvas's drop-shadow() given none (filter = \"{v}\"); give it one")));
+                }
+            }
+            "hue-rotate" if args.is_empty() || args == "0" => {}
+            "hue-rotate" => {
+                css::angle(args)?;
+            }
+            "brightness" | "contrast" | "grayscale" | "invert" | "opacity" | "saturate" | "sepia" => {
+                if !args.is_empty() && !super::style::amount(args).is_some_and(|x| x >= 0.0) {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    // Blink's FilterEffects, a step each (Skia clamps after each color
+    // filter). brightness, contrast, invert and opacity are tables of 256
+    // bytes (feComponentTransfer's), from amounts in single precision;
+    // grayscale, sepia, saturate and hue-rotate are matrices, grayscale's
+    // Rec. 709's.
+    let rgb = |t: Transfer| Effect::Table { rgb: Some(t), alpha: None };
+    let mut out = Vec::new();
+    for f in items {
+        let (name, args) = css::function(f)?;
+        let name = name.to_ascii_lowercase();
+        let amount = || if args.trim().is_empty() { 1.0 } else { super::style::amount(args).unwrap_or(1.0) as f64 };
+        let matrix = match name.as_str() {
+            "brightness" => {
+                out.push(rgb(Transfer::Linear { slope: amount() as f32, intercept: 0.0 }));
+                continue;
+            }
+            "contrast" => {
+                let a = amount() as f32;
+                out.push(rgb(Transfer::Linear { slope: a, intercept: (-0.5 * a as f64 + 0.5) as f32 }));
+                continue;
+            }
+            "invert" => {
+                let a = amount().min(1.0);
+                out.push(rgb(Transfer::Table { values: vec![a as f32, (1.0 - a) as f32] }));
+                continue;
+            }
+            "grayscale" => {
+                let k = 1.0 - amount().min(1.0);
+                [
+                    0.2126 + 0.7874 * k, 0.7152 - 0.7152 * k, 0.0722 - 0.0722 * k, 0.0,
+                    0.2126 - 0.2126 * k, 0.7152 + 0.2848 * k, 0.0722 - 0.0722 * k, 0.0,
+                    0.2126 - 0.2126 * k, 0.7152 - 0.7152 * k, 0.0722 + 0.9278 * k, 0.0,
+                ]
+            }
+            "opacity" => {
+                out.push(Effect::Table { rgb: None, alpha: Some(Transfer::Table { values: vec![0.0, amount().min(1.0) as f32] }) });
+                continue;
+            }
+            "sepia" | "saturate" | "hue-rotate" => {
+                let a = if name == "hue-rotate" { css::angle(args).unwrap_or(0.0) } else { amount() };
+                color_matrix(&name, a)?
+            }
+            _ => {
+                out.extend(filter_functions(f, [0.0, 0.0, 0.0, 1.0], &a));
+                continue;
+            }
+        };
+        out.push(Effect::Color { matrix, opacity: 1.0 });
+    }
+    Some(Ok(out))
+}
+
+/// A list of filter functions as effects, a color filter each (an
+/// opacity is put on the one before). `color` is what `currentcolor` is.
 pub(super) fn filter_functions(v: &str, color: Rgba, u: &Units) -> Vec<Effect> {
     let mut out: Vec<Effect> = Vec::new();
     for f in css::split(v, ' ') {
@@ -1371,12 +1478,11 @@ pub(super) fn filter_functions(v: &str, color: Rgba, u: &Units) -> Vec<Effect> {
                 }
             }
             _ => {
+                // A step each: Chromium clamps after each (`render::fold`
+                // puts together those it can).
                 let a = if name == "hue-rotate" { css::angle(args).unwrap_or(0.0) } else { amount().max(0.0) };
                 let Some(m) = color_matrix(name, a) else { continue };
-                match out.last_mut() {
-                    Some(Effect::Color { matrix, .. }) => *matrix = compose(*matrix, m),
-                    _ => out.push(Effect::Color { matrix: m, opacity: 1.0 }),
-                }
+                out.push(Effect::Color { matrix: m, opacity: 1.0 });
             }
         }
     }
@@ -2606,11 +2712,31 @@ mod tests {
 
     #[test]
     fn color_filters_compose() {
+        use crate::render::fold::compose;
         let id = color_matrix("brightness", 1.0).unwrap();
         let c = color_matrix("contrast", 2.0).unwrap();
         assert_eq!(compose(id, c), c);
         let half = compose(color_matrix("brightness", 0.5).unwrap(), color_matrix("brightness", 0.5).unwrap());
         assert!((half[0] - 0.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn canvas_filters() {
+        let steps = |v: &str| canvas_filter(v).map(|r| r.map(|e| serde_json::to_value(e).unwrap()));
+        // Chromium drops these; the filter stays as it was.
+        for v in ["blur(-1px)", "blur(abc)", "wobble(2)", "drop-shadow(1px 1px 2px 3px red)", "grayscale(-1)", ""] {
+            assert!(steps(v).is_none(), "{v}");
+        }
+        assert_eq!(steps("none").unwrap().unwrap(), serde_json::json!([]));
+        // Tables for brightness, matrices for the rest, a step each.
+        let v = steps("brightness(1.3) saturate(2) blur(4px)").unwrap().unwrap();
+        assert_eq!(v[0], serde_json::json!({ "k": "table", "rgb": { "type": "linear", "slope": 1.3f32, "intercept": 0.0 }, "alpha": null }));
+        assert_eq!(v[1]["k"], "color");
+        assert_eq!(v[2], serde_json::json!({ "k": "blur", "radius": 8.0 }));
+        // What ngm can't draw is an error, at the draw.
+        assert!(steps("url(#f)").unwrap().unwrap_err().contains("SVG <filter>"));
+        assert!(steps("blur(1em)").unwrap().unwrap_err().contains("font"));
+        assert!(steps("drop-shadow(2px 2px 4px)").unwrap().unwrap_err().contains("color"));
     }
 
     #[test]

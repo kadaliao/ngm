@@ -326,7 +326,7 @@ fn brush(paint: &Paint, opacity: f64) -> Result<Brush, String> {
 /// A group that does nothing but fade what it holds (Chromium's
 /// SaveLayerAlpha).
 fn only_fades(g: &display::Group) -> bool {
-    g.opacity < 1.0 && g.blend.is_none() && g.mask.is_none() && g.effects.is_empty() && g.colors.is_none() && !g.isolate && g.clip.is_none() && !g.flat()
+    g.opacity < 1.0 && g.blend.is_none() && g.mask.is_none() && g.effects.is_empty() && g.colors.is_empty() && !g.isolate && g.clip.is_none() && !g.flat()
 }
 
 /// What a faded group draws, through groups that do nothing (no transform,
@@ -825,7 +825,7 @@ impl Painter {
                 let one = faded(draws[i].0, g.opacity);
                 self.emit(scenes, 0, std::slice::from_ref(&one), t, Affine::IDENTITY, layers, next, tier)?;
             } else {
-                scenes[0].push_raster_layer(Fill::NonZero, Mix::Normal, g.opacity.clamp(0.0, 1.0) as f32, Affine::IDENTITY, &area, corner, 0, None);
+                scenes[0].push_raster_layer(Fill::NonZero, Mix::Normal, g.opacity.clamp(0.0, 1.0) as f32, Affine::IDENTITY, &area, corner, 0, &[]);
                 self.emit(scenes, 0, &g.children, t, Affine::IDENTITY, layers, next, tier)?;
                 scenes[0].pop_layer();
             }
@@ -965,9 +965,19 @@ impl Painter {
                     // color filters applied to the whole.
                     let corner = base.transform_rect_bbox(area);
                     let corner = (corner.x0.floor() as i32, corner.y0.floor() as i32);
-                    let colors = g.colors.map(|m| m.map(|v| v as f32));
+                    let colors: Vec<vello::LayerColor> = g
+                        .colors
+                        .iter()
+                        .map(|s| match s {
+                            display::ColorStep::Matrix(m) => vello::LayerColor::Matrix(m.map(|v| v as f32)),
+                            display::ColorStep::Table { rgb, alpha } => vello::LayerColor::Table { rgb: *rgb, alpha: *alpha },
+                        })
+                        .collect();
+                    if vello::LayerColor::words(&colors) > vello::LayerColor::MAX_WORDS {
+                        return Err(format!("ngm can't apply {} color filters, one after another, to one element or drawing", colors.len()));
+                    }
                     let area = area.inflate(1.0, 1.0);
-                    scenes[at].push_raster_layer(Fill::NonZero, blend.unwrap_or(Mix::Normal.into()), g.opacity.clamp(0.0, 1.0) as f32, base, &area, corner, colors.is_some() as i32, colors);
+                    scenes[at].push_raster_layer(Fill::NonZero, blend.unwrap_or(Mix::Normal.into()), g.opacity.clamp(0.0, 1.0) as f32, base, &area, corner, !colors.is_empty() as i32, &colors);
                     self.emit(scenes, at, &g.children, t, base, layers, next, tier)?;
                     if let Some(mask) = &g.mask {
                         // What the mask covers keeps what is under it.
@@ -1228,7 +1238,7 @@ fn in_frame(effects: &[Effect], t: Affine) -> Result<Vec<Effect>, String> {
     let blurs = effects.iter().any(|e| match e {
         Effect::Blur { radius } | Effect::Glow { radius, .. } => *radius > 0.0,
         Effect::Shadow { blur, .. } => *blur > 0.0,
-        Effect::Color { .. } => false,
+        Effect::Color { .. } | Effect::Table { .. } => false,
     });
     // Blurred with the mean of the two: an edge's value moves by at most
     // 0.242 Δσ/σ (at a σ from it), so scales 1% apart are within 0.6/255
@@ -1242,7 +1252,7 @@ fn in_frame(effects: &[Effect], t: Affine) -> Result<Vec<Effect>, String> {
             Effect::Blur { radius } => Effect::Blur { radius: radius * s },
             Effect::Glow { radius, color, strength } => Effect::Glow { radius: radius * s, color: color.clone(), strength: *strength },
             Effect::Shadow { x, y, blur, color, only, cut } => Effect::Shadow { x: a * x + c * y, y: b * x + d * y, blur: blur * s, color: color.clone(), only: *only, cut: *cut },
-            Effect::Color { .. } => e.clone(),
+            Effect::Color { .. } | Effect::Table { .. } => e.clone(),
         })
         .collect())
 }

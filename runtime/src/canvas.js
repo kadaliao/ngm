@@ -11,7 +11,7 @@
 // places them; a canvas drawn on another is its nodes, read as a picture.
 //
 // What isn't done throws, saying what: stroked text, patterns, shadows,
-// filters, videos, reading pixels back.
+// SVG filters, reading pixels back.
 
 import { Element } from "./element.js";
 import { getMediaInfo } from "./video.js";
@@ -694,6 +694,7 @@ const defaults = () => ({
   shadowOffsetX: 0,
   shadowOffsetY: 0,
   filter: "none",
+  filterFx: null,
   font: parseFont("10px sans-serif"),
   textAlign: "start",
   textBaseline: "alphabetic",
@@ -857,13 +858,14 @@ export class CanvasRenderingContext2D extends PathMethods(Object) {
   clearRect(x, y, w, h) {
     if (!finite(x, y, w, h) || !w || !h) return;
     const s = this.__s;
-    if (this.__covers(x, y, w, h)) {
+    if (!s.clips.length && this.__covers(x, y, w, h)) {
       this.__reset();
       return;
     }
     const rect = { k: "rect", ...box(+x, +y, +w, +h), fill: "#000000ff" };
-    // Shadows, globalAlpha and the operation don't apply.
-    this.__emit({ k: "group", blend: "destination-out", children: [placed(rect, s.m)] }, false);
+    // Shadows, globalAlpha, the operation and the filter don't apply; the
+    // clip does.
+    this.__emit({ k: "group", blend: "destination-out", children: [placed(rect, s.m)] }, true);
   }
 
   // ------------------------------------------------ paints
@@ -1106,9 +1108,23 @@ export class CanvasRenderingContext2D extends PathMethods(Object) {
   __draw(node, m) {
     const s = this.__s;
     if (alphaOf(s.shadowColor) > 0 && (s.shadowBlur > 0 || s.shadowOffsetX !== 0 || s.shadowOffsetY !== 0)) throw notDone("draw shadows (shadowBlur, shadowOffsetX/Y)");
-    if (s.filter !== "none") throw notDone(`draw with a filter (filter = ${JSON.stringify(s.filter)})`);
+    if (s.filterFx?.error) throw new Error(s.filterFx.error);
     if (!invert(m)) return;
     node = placed(node, m);
+    // A filter is in the canvas's pixels, whatever the transform: the
+    // shape is drawn in a layer of its own, which each step changes (a
+    // run of color filters in one layer, as Skia puts them together).
+    if (s.filterFx) {
+      let run = null;
+      for (const e of s.filterFx.effects) {
+        const color = e.k === "color" || e.k === "table";
+        if (color && run) run.push(e);
+        else {
+          node = { k: "group", effects: [e], children: [node] };
+          run = color ? node.effects : null;
+        }
+      }
+    }
     const op = s.op;
     if (op === "source-over") return this.__emit(node, true);
     const blend = op === "lighter" ? "plus-lighter" : op;
@@ -1495,7 +1511,12 @@ Object.defineProperties(CanvasRenderingContext2D.prototype, {
       return this.__s.filter;
     },
     set(v) {
-      this.__s.filter = String(v).trim() || "none";
+      // A value Chromium doesn't take leaves the filter as it was.
+      const text = String(v);
+      const read = JSON.parse(__ngm_canvas_filter(text));
+      if (!read) return;
+      this.__s.filter = text;
+      this.__s.filterFx = read.error ? read : read.effects.length ? read : null;
     },
   },
   font: {

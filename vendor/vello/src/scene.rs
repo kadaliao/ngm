@@ -30,6 +30,34 @@ use vello_encoding::{
 // - What happens when we pass a transform matrix with NaN values to the Scene?
 // - What happens if a push_layer isn't matched by a pop_layer?
 
+/// ngm: a step of a raster layer's color filters (`Scene::push_raster_layer`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum LayerColor {
+    /// Rows for red, green and blue of [r, g, b, offset], then a scale for
+    /// alpha; the result clamped.
+    Matrix([f32; 13]),
+    /// Tables of bytes for red, green and blue, and for alpha, read at
+    /// the channel's nearest byte; None leaves the channels.
+    Table { rgb: Option<[u8; 256]>, alpha: Option<[u8; 256]> },
+}
+
+impl LayerColor {
+    /// The most words a layer's steps can take (its row of the ramp
+    /// texture, less the layer's own four).
+    pub const MAX_WORDS: usize = 508;
+
+    /// The words `steps` take.
+    pub fn words(steps: &[LayerColor]) -> usize {
+        steps
+            .iter()
+            .map(|s| match s {
+                LayerColor::Matrix(_) => 14,
+                LayerColor::Table { rgb, alpha } => 1 + 64 * (rgb.is_some() as usize + alpha.is_some() as usize),
+            })
+            .sum()
+    }
+}
+
 /// The main datatype for rendering graphics.
 ///
 /// A `Scene` stores a sequence of drawing commands, their context, and the
@@ -192,11 +220,10 @@ impl Scene {
     /// 8 bits, and its gradients are dithered from `corner` (in the
     /// target's pixels: the corner of the layer's bounds, or of the raster
     /// tile where that is further in), less `outset` each way (Skia's
-    /// filter layers are a pixel bigger). When it is popped, `matrix`
-    /// changes its colors, unpremultiplied: rows for red, green and blue of
-    /// [r, g, b, offset], then a scale for alpha; the result is held in 8
-    /// bits again, put down with `blend` and `alpha`, and held in 8 bits
-    /// once more.
+    /// filter layers are a pixel bigger). When it is popped, `colors`
+    /// change its colors, unpremultiplied, one after another (each
+    /// clamped); the result is held in 8 bits again, put down with `blend`
+    /// and `alpha`, and held in 8 bits once more.
     #[allow(clippy::too_many_arguments)]
     pub fn push_raster_layer<'a>(
         &mut self,
@@ -207,10 +234,24 @@ impl Scene {
         clip: &impl Shape,
         corner: (i32, i32),
         outset: i32,
-        matrix: Option<[f32; 13]>,
+        colors: &[LayerColor],
     ) {
-        let mut words = vec![matrix.is_some() as u32, corner.0 as u32, corner.1 as u32, outset as u32];
-        words.extend(matrix.unwrap_or_default().map(f32::to_bits));
+        let mut words = vec![colors.len() as u32, corner.0 as u32, corner.1 as u32, outset as u32];
+        for c in colors {
+            match c {
+                LayerColor::Matrix(m) => {
+                    words.push(0);
+                    words.extend(m.map(f32::to_bits));
+                }
+                LayerColor::Table { rgb, alpha } => {
+                    words.push(1 | if rgb.is_some() { 2 } else { 0 } | if alpha.is_some() { 4 } else { 0 });
+                    for t in [rgb, alpha].into_iter().flatten() {
+                        words.extend(t.chunks(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+                    }
+                }
+            }
+        }
+        assert!(words.len() <= 4 + LayerColor::MAX_WORDS, "a layer's colors take more words than its row holds");
         self.push_layer_with(
             DrawBeginClip::new(blend.into(), alpha.clamp(0.0, 1.0)),
             Some(words),

@@ -145,7 +145,7 @@ use peniko::ImageData;
 #[cfg(feature = "wgpu")]
 pub use wgpu;
 
-pub use scene::{DrawGlyphs, Scene};
+pub use scene::{DrawGlyphs, LayerColor, Scene};
 pub use vello_encoding::{FontEmbolden, Glyph, NormalizedCoord, OutlineSource, set_outline_source};
 
 use low_level::ShaderId;

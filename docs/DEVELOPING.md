@@ -190,6 +190,7 @@ until explained:
 | Fallback | bench/remotion | 0 | 0.79 |
 | CanvasImages | bench/remotion | 0 | 0.09 |
 | Frames | bench/media | 30 | 0.00 |
+| CanvasFilters | bench/remotion | 0 | 0.14 |
 
 The largest left are Fallback (Chalkduster's chalk texture made bold,
 emoji), Decorations and Perspective. `bench/media` needs its files
@@ -508,7 +509,8 @@ are noise: look at `uptime` first.
   kurbo (`__ngm_svg_path`), colors read by `css::color` (`__ngm_color`).
   Canvas gradients mix colors unpremultiplied (Chromium does; CSS's are
   premultiplied): `Paint`'s `straight`. A canvas cleared whole, or
-  filled whole with an opaque color, drops what was drawn before.
+  filled whole with an opaque color, drops what was drawn before; inside
+  a `clip()`, `clearRect` clears only what the clip lets through.
 - **Canvas text, measured from Chromium** (`canvas.js` `measureText`,
   `fillText`; `Text::line_metrics`). `ctx.font` is CSS's shorthand as
   the canvas takes it: style, variant, weight, stretch (taken, never
@@ -766,8 +768,12 @@ are noise: look at `uptime` first.
   of the tile, whichever is further in; a pixel further out for a filter's
   layer. Chromium's layers are 8-bit: an element with color filters is
   drawn into one, which is held in 8 bits, filtered, and held again
-  (`fold.rs` puts the filters together in `Group::colors`, drawn by
-  Vello's raster layers, vendor/README.md). An element with opacity whose
+  (`fold.rs` puts the filters in `Group::colors`, drawn by Vello's raster
+  layers, vendor/README.md). The filters are applied one after another,
+  in floating point, clamped after each, as Skia composes them; `fold.rs`
+  multiplies a matrix into the one before only where that one keeps every
+  color in range. Multiplied out, `saturate(3) hue-rotate(45deg)` was
+  20/255 off, `brightness(1.5) contrast(0.6)` 7. An element with opacity whose
   content is one draw (a shape filled or stroked, or a picture; through
   boxes that don't move it) has no layer: the opacity is on the draw,
   before the dither (`lone_draw`). Chromium decides that tile by tile,
@@ -781,6 +787,20 @@ are noise: look at `uptime` first.
   ngm draws them as part of the page, a level off on a third of their
   gradients' pixels. A gradient in another space than sRGB (`in oklab`)
   is drawn as sRGB segments between stops placed along it.
+- **A canvas's `filter`, measured from Chromium** (`canvas.js` `__draw`,
+  `paint::canvas_filter`). It goes through Blink's FilterEffects, not
+  the compositor's filters: each draw is filtered in a layer of its own
+  (a run of color filters in one), in the canvas's pixels whatever the
+  transform (`blur(4px)` under `scale(2)` is 4 canvas pixels).
+  brightness, contrast, invert and opacity are tables of 256 bytes
+  (`display::Transfer`, as feComponentTransfer's): a line worked out in
+  single precision (1.3f × 10 is 13.0f; in double it truncated to 12, a
+  level off on a fifth of the channels), each value truncated; grayscale
+  (Rec. 709's coefficients), sepia, saturate and hue-rotate are matrices.
+  Measured on a picture of every byte value, every channel is the same.
+  A value Chromium drops (`blur(-1px)`, `wobble()`) leaves the filter as
+  it was; `url()`, lengths from the font (`em`) and a `drop-shadow()`
+  with no color stop the draw.
 - **CSS filters work on sRGB-encoded values** in Chromium, not linear
   light: a blur from red to green passes through (122, 133, 0), not
   (184, 191, 0). The effects pass (`effects.wgsl`) works on what the
@@ -1000,7 +1020,7 @@ are noise: look at `uptime` first.
 - On a `<canvas>`: `strokeText`, text in a font sized or weighted from
   the canvas element's (`em`, `%`, `larger`, `bolder`) or with
   small-caps, stretch, right to left; an SVG picture or an ImageBitmap
-  drawn on it (`drawImage`), patterns, shadows, filters,
+  drawn on it (`drawImage`), patterns, shadows, SVG filters (`url()`),
   `isPointInPath`, and `source-in`, `source-out` or `destination-atop`
   inside a `clip()`; all stop the render. Reading its pixels back can't
   be done. Chromium's decode cache keeps a picture's upload from frame to
