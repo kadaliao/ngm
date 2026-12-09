@@ -269,6 +269,22 @@ pub struct TextNode {
     /// The inline elements the spans are in (`Span::inline`).
     #[serde(default)]
     pub inlines: Vec<Inline>,
+    /// Vertical text set about its central baseline, with characters
+    /// upright (`text-orientation: mixed` or `upright`); none for
+    /// horizontal text and text all turned sideways.
+    #[serde(default)]
+    pub upright: Option<Upright>,
+}
+
+/// Which characters of vertical text stand upright.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Upright {
+    /// Those whose Vertical_Orientation isn't R (`text-orientation:
+    /// mixed`): CJK, kana, full-width forms; Latin letters and digits are
+    /// turned.
+    Mixed,
+    /// All of them (`text-orientation: upright`).
+    All,
 }
 
 /// An inline element text is in, as far as its box in the line goes:

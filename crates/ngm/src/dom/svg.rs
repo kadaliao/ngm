@@ -726,6 +726,7 @@ impl Lower<'_, '_> {
             indent: None,
             wrap: Default::default(),
             inlines: Vec::new(),
+            upright: None,
         };
         let mut text = self.text.borrow_mut();
         let Some((first, _)) = text.baselines(&node) else { return Ok(None) };

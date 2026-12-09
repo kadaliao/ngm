@@ -122,7 +122,7 @@ And for text drawn as Chromium draws it on macOS:
 
 [Parley](https://github.com/linebender/parley)'s shaping engine (MIT or
 Apache-2.0, see `parley_engine/LICENSE-MIT` and `LICENSE-APACHE`), as
-published on crates.io, with two changes (marked `ngm:`):
+published on crates.io, with three changes (marked `ngm:`):
 
 - Text is shaped in 64ths of a font unit (`shape::subunits_per_em`),
   not font units. harfrust rounds each scaled advance; in font units a
@@ -137,12 +137,22 @@ published on crates.io, with two changes (marked `ngm:`):
   the three (`ngm!` in reserved fields of `hhea`), and
   `FontMetrics::from_harfrust_font` adds it for marked fonts
   (`src/shape/shaped_text.rs`, `blink_raised`).
+- Vertical text, as Blink sets it (`src/shape/mod.rs`, `Vertical`). Two
+  marks among a run's font features, which never reach harfrust: `ngmU`
+  shapes the run upright, top to bottom (so `vert` applies), with
+  Blink's vertical metrics (`vmtx`, `VORG`; a font without them advances
+  each glyph by its ascent and descent, each rounded, its origin that
+  ascent down), each glyph placed from its vertical origin
+  (`ShapedRun::upright`); `ngmC` sets the run about the central
+  baseline: its ascent and descent are each half its height, unrounded
+  (`FontMetrics::central`), and its sideways glyphs are moved down to
+  their alphabetic baseline (`ShapedRun::shift`).
 
 ## parley 0.14.0
 
 [Parley](https://github.com/linebender/parley) (MIT or Apache-2.0, see
 `parley/LICENSE-MIT` and `LICENSE-APACHE`), as published on crates.io,
-with one change (marked `ngm:`):
+with two changes (marked `ngm:`):
 
 - Lines start where the lines above end, as in Blink, whose line boxes
   are in 1/64 px, also when quantizing (`src/layout/line_break.rs`).
@@ -150,3 +160,8 @@ with one change (marked `ngm:`):
   `line-height: 27.5px` text 1px off Chromium's wherever the text didn't
   start on a whole pixel. What is drawn puts the baseline on a whole
   pixel in the page.
+- Vertical text (see parley_engine above): metrics about the central
+  baseline aren't rounded again (`FontMetrics::central`, in
+  `layout/style_metrics.rs` and `style/mod.rs`), and a run says whether
+  it is set upright and how far its font's alphabetic baseline is from
+  the central one (`Run::upright`, `Run::shift`).

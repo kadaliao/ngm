@@ -48,6 +48,9 @@ pub struct FontMetrics {
     /// Distance from the baseline to the top of the lowercase "x" or
     /// similar character.
     pub x_height: Option<f32>,
+    /// ngm: about the central baseline (`central`): the ascent and descent
+    /// are as Blink has them, halves of whole pixels, not to be rounded.
+    pub central: bool,
 }
 
 impl FontMetrics {
@@ -66,6 +69,7 @@ impl FontMetrics {
             strikethrough_size: 0.,
             cap_height: None,
             x_height: None,
+            central: false,
         }
     }
 
@@ -110,7 +114,19 @@ impl FontMetrics {
             strikethrough_size,
             x_height: metrics.x_height(),
             cap_height: metrics.cap_height(),
+            central: false,
         }
+    }
+
+    /// ngm: the metrics about the central baseline (Blink's
+    /// `kCentralBaseline`): half the font's height (its ascent and descent
+    /// each rounded) each way, unrounded; and how far below it the
+    /// alphabetic baseline is. Measured: PingFang SC at 23.3px, 33px tall,
+    /// is centered 16.5px from the line's top.
+    pub(crate) fn central(self) -> (Self, f32) {
+        let (a, d) = (self.ascent.round(), self.descent.round());
+        let half = (a + d) / 2.0;
+        (Self { ascent: half, descent: half, central: true, ..self }, a - half)
     }
 }
 
@@ -332,6 +348,13 @@ impl ShapedText {
         let scale_factor = options.font_size / super::subunits_per_em(font_instance.units_per_em()) as f32;
         let raised = blink_raised(font.font.data.data(), font.font.index);
         let font_metrics = FontMetrics::from_harfrust_font(font_instance, options.font_size, raised);
+        // ngm: vertical text (`shape::UPRIGHT`, `shape::CENTRAL`).
+        let upright = super::marked(options.features, super::UPRIGHT);
+        let (font_metrics, shift) = if super::marked(options.features, super::CENTRAL) {
+            font_metrics.central()
+        } else {
+            (font_metrics, 0.0)
+        };
 
         // Push all characters.
         let characters_start = self.characters.len();
@@ -371,6 +394,8 @@ impl ShapedText {
             &self.characters,
             Range::from(characters_start..self.characters.len()),
             self.has_safe_to_concat_flags,
+            upright,
+            if upright { 0.0 } else { shift },
         );
 
         self.runs.push(ShapedRun {
@@ -386,6 +411,8 @@ impl ShapedText {
             script: segment.script,
             language: options.language,
             font_metrics,
+            upright,
+            shift,
         });
     }
 }
@@ -418,6 +445,13 @@ pub struct ShapedRun {
     pub language: Option<Language>,
     /// The font metrics of this run.
     pub font_metrics: FontMetrics,
+    /// ngm: set upright, top to bottom (`shape::UPRIGHT`): each glyph's
+    /// `x` is where its horizontal origin is down the line, its `y` across
+    /// it from the central baseline, and it is drawn turned back upright.
+    pub upright: bool,
+    /// ngm: how far below the central baseline its font's alphabetic one
+    /// is (`shape::CENTRAL`): its sideways glyphs are moved down by it.
+    pub shift: f32,
 }
 
 /// Append the clusters and glyphs of `glyph_buffer`.
@@ -430,6 +464,8 @@ pub(crate) fn push_glyph_buffer(
     characters: &[Character],
     characters_range: Range<usize>,
     produce_safe_to_concat_flags: bool,
+    upright: bool,
+    shift: f32,
 ) -> (Range<u32>, Range<usize>) {
     // `HarfRust` returns glyphs in visual order, so we need to process them as such while
     // maintaining logical ordering of clusters.
@@ -448,6 +484,8 @@ pub(crate) fn push_glyph_buffer(
             characters,
             characters_range,
             produce_safe_to_concat_flags,
+            upright,
+            shift,
         );
     } else {
         process_shaped_clusters(
@@ -459,6 +497,8 @@ pub(crate) fn push_glyph_buffer(
             characters,
             characters_range,
             produce_safe_to_concat_flags,
+            upright,
+            shift,
         );
         // Reverse each cluster's glyphs, such that they are in paint order.
         //
@@ -506,6 +546,8 @@ fn process_shaped_clusters<'a>(
     characters: &[Character],
     characters_range: Range<usize>,
     produce_safe_to_concat_flags: bool,
+    upright: bool,
+    shift: f32,
 ) {
     struct Cluster {
         id: u32,
@@ -618,12 +660,24 @@ fn process_shaped_clusters<'a>(
                 produce_safe_to_concat_flags && !glyph_info.unsafe_to_concat();
         }
 
-        let glyph = Glyph {
-            id: glyph_info.glyph_id,
-            x: (glyph_pos.x_offset as f32) * scale_factor,
-            // Convert from font space (Y-up) to layout space (Y-down)
-            y: -(glyph_pos.y_offset as f32) * scale_factor,
-            advance: (glyph_pos.x_advance as f32) * scale_factor,
+        let glyph = if upright {
+            // ngm: shaped top to bottom, the offsets put the glyph's
+            // horizontal origin from its vertical origin, which is where the
+            // pen is on the central baseline; the advance is down the page.
+            Glyph {
+                id: glyph_info.glyph_id,
+                x: -(glyph_pos.y_offset as f32) * scale_factor,
+                y: -(glyph_pos.x_offset as f32) * scale_factor,
+                advance: -(glyph_pos.y_advance as f32) * scale_factor,
+            }
+        } else {
+            Glyph {
+                id: glyph_info.glyph_id,
+                x: (glyph_pos.x_offset as f32) * scale_factor,
+                // Convert from font space (Y-up) to layout space (Y-down)
+                y: -(glyph_pos.y_offset as f32) * scale_factor + shift,
+                advance: (glyph_pos.x_advance as f32) * scale_factor,
+            }
         };
         if cluster.glyphs == 0 && glyph.x == 0. && glyph.y == 0. {
             // Defer this potential zero-offset, single glyph cluster
@@ -975,20 +1029,19 @@ pub(crate) mod tests {
 /// (`ngm!` in the first reserved fields of `hhea`) for Blink's extra
 /// ascent on macOS (`FontMetrics::from_harfrust_font`).
 pub(crate) fn blink_raised(data: &[u8], index: u32) -> bool {
+    table(data, index, b"hhea").is_some_and(|at| data.get(at + 24..at + 28) == Some(b"ngm!"))
+}
+
+/// ngm: where the table `tag` of the face at `index` in a font file
+/// starts, if it has one.
+pub(crate) fn table(data: &[u8], index: u32, tag: &[u8; 4]) -> Option<usize> {
     let u16_at = |i: usize| data.get(i..i + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
     let u32_at = |i: usize| data.get(i..i + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
-    let face = if data.starts_with(b"ttcf") {
-        match u32_at(12 + 4 * index as usize) {
-            Some(o) => o as usize,
-            None => return false,
-        }
-    } else {
-        0
-    };
-    let Some(tables) = u16_at(face + 4) else { return false };
+    let face = if data.starts_with(b"ttcf") { u32_at(12 + 4 * index as usize)? as usize } else { 0 };
+    let tables = u16_at(face + 4)?;
     (0..tables as usize)
         .map(|i| face + 12 + 16 * i)
-        .find(|&r| data.get(r..r + 4) == Some(b"hhea"))
+        .find(|&r| data.get(r..r + 4) == Some(&tag[..]))
         .and_then(|r| u32_at(r + 8))
-        .is_some_and(|at| data.get(at as usize + 24..at as usize + 28) == Some(b"ngm!"))
+        .map(|at| at as usize)
 }

@@ -1126,6 +1126,8 @@ impl Reshaper {
             characters,
             (chars.start as usize..chars.end as usize).into(),
             shaped.has_safe_to_concat_flags,
+            run.upright,
+            if run.upright { 0.0 } else { run.shift },
         );
 
         reshaped.runs.push(ReshapedRun {
@@ -1169,7 +1171,9 @@ impl Reshaper {
             )
             .build();
 
-        let direction = if run.bidi_level.is_rtl() {
+        let direction = if run.upright {
+            harfrust::Direction::TopToBottom
+        } else if run.bidi_level.is_rtl() {
             harfrust::Direction::RightToLeft
         } else {
             harfrust::Direction::LeftToRight
@@ -1206,8 +1210,13 @@ impl Reshaper {
         buffer.set_script(Some(hb_script));
         buffer.set_language(language);
 
+        let vertical = run
+            .upright
+            .then(|| super::Vertical::of(font.font.data.data(), font.font.index, &instance, run.font_size));
         harfrust::shape(
-            &harfrust::ShaperFont::new(&instance).with_scale(super::subunits_per_em(instance.units_per_em())),
+            &harfrust::ShaperFont::new(&instance)
+                .with_scale(super::subunits_per_em(instance.units_per_em()))
+                .with_font_funcs(vertical.as_ref().map(|v| v as &dyn harfrust::FontFuncs)),
             buffer,
             HarfShapeOptions::new()
                 .plan(Some(shaper_plan))

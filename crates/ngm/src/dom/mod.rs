@@ -964,6 +964,13 @@ impl<'d> Builder<'d, '_> {
         if inline_level && (style.writing != around.writing || (style.atomic && style.writing.vertical())) {
             return Err(format!("ngm can't set vertical text in a line of text yet (`writing-mode: {}` on {}); make it a block, or position it", style.get("writingMode").unwrap_or("vertical-rl"), describe(el)));
         }
+        if style.display == Show::Inline && style.writing.vertical() && style.orientation != around.orientation {
+            return Err(format!(
+                "ngm can't change `text-orientation` within a line of vertical text yet (`text-orientation: {}` on {})",
+                style.get("textOrientation").unwrap_or("mixed"),
+                describe(el)
+            ));
+        }
         if style.atomic || (style.display == Show::Inline && REPLACED.contains(&el.t.as_str())) {
             // A box of its own, standing in the line like a character.
             let a = self.element(el, style.clone(), Some(block))?;
@@ -1344,17 +1351,6 @@ impl<'d> Builder<'d, '_> {
             }
             if node.spans.iter().any(|s| !s.decorations.is_empty()) {
                 return cant("draw text decorations");
-            }
-            let text: String = node.spans.iter().map(|s| s.text.as_str()).collect();
-            let sideways = matches!(style.writing, style::Writing::SidewaysRl | style::Writing::SidewaysLr) || style.orientation == style::Orientation::Sideways;
-            if !sideways {
-                let upright = |ch: char| style.orientation == style::Orientation::Upright || !matches!(icu_properties::CodePointMapData::<icu_properties::props::VerticalOrientation>::new().get(ch), icu_properties::props::VerticalOrientation::Rotated);
-                if let Some(ch) = text.chars().find(|&ch| !ch.is_whitespace() && upright(ch)) {
-                    return Err(format!(
-                        "ngm can't set characters upright in vertical text yet (\"{ch}\" in `writing-mode: {mode}` on {}); `text-orientation: sideways` turns them as the rest",
-                        describe(el)
-                    ));
-                }
             }
             // As tall as the box, where that is known: the lines are as
             // long as it.
@@ -1857,6 +1853,11 @@ fn text_node(spans: Vec<display::Span>, inlines: Vec<display::Inline>, block: &C
         indent: block.indent.filter(|_| first),
         wrap: block.wrap_style,
         inlines,
+        upright: match (block.writing, block.orientation) {
+            (style::Writing::VerticalRl | style::Writing::VerticalLr, style::Orientation::Mixed) => Some(display::Upright::Mixed),
+            (style::Writing::VerticalRl | style::Writing::VerticalLr, style::Orientation::Upright) => Some(display::Upright::All),
+            _ => None,
+        },
     }
 }
 
@@ -2608,14 +2609,24 @@ mod tests {
             let assets = Assets::new(PathBuf::from("/nonexistent"));
             lower(&dom(json), &mut text, &assets, &Styles::default(), 400.0, 200.0).unwrap_err()
         };
-        assert!(fails(r##"[{"t":"div","s":{"writingMode":"vertical-rl"},"c":["漢字"]}]"##).contains("upright"));
-        assert!(fails(r##"[{"t":"div","s":{"writingMode":"vertical-rl","textOrientation":"upright"},"c":["ab"]}]"##).contains("upright"));
+        assert!(fails(r##"[{"t":"div","s":{"writingMode":"vertical-rl"},"c":["a",{"t":"span","s":{"textOrientation":"upright"},"c":["b"]}]}]"##).contains("text-orientation"));
         assert!(fails(r##"[{"t":"div","s":{"writingMode":"vertical-rl","display":"flex"},"c":["a"]}]"##).contains("flex"));
         assert!(fails(r##"[{"t":"div","s":{"writingMode":"vertical-rl"},"c":[{"t":"div","c":["a"]}]}]"##).contains("boxes"));
         assert!(fails(r##"[{"t":"div","c":["a ",{"t":"span","s":{"writingMode":"vertical-rl"},"c":["b"]}]}]"##).contains("line of text"));
         assert!(fails(r##"[{"t":"div","s":{"writingMode":"vertical-lr","height":40,"fontSize":20},"c":["one two three"]}]"##).contains("vertical-lr"));
         // Turned as the rest, those characters can be set.
         assert_eq!(at(r##"[{"t":"div","s":{"writingMode":"vertical-rl","textOrientation":"sideways"},"c":["漢字"]}]"##).0.len(), 1);
+        // Upright, each advances an em down the line (its vertical
+        // advance), and Latin letters stand too with `upright`.
+        let upright = |orientation: &str, text: &str| {
+            let (_, red) = at(&format!(
+                r##"[{{"t":"div","s":{{"position":"absolute","writingMode":"vertical-rl","textOrientation":"{orientation}","fontFamily":"PingFang SC","fontSize":20,"lineHeight":"30px","backgroundColor":"red"}},"c":["{text}"]}}]"##
+            ));
+            (red[0].width(), red[0].height())
+        };
+        assert_eq!(upright("mixed", "漢字。"), (30.0, 60.0));
+        assert_eq!(upright("upright", "漢AB"), (30.0, 60.0));
+        assert!(upright("mixed", "漢AB").1 < 50.0);
     }
 
     /// Each text node's first span, and where the text's box starts on the

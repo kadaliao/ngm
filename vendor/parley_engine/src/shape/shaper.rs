@@ -130,6 +130,7 @@ impl Shaper {
         font: FontInstanceRef<'_>,
         font_size: f32,
         variations: &[FontVariation],
+        features: &[FontFeature],
     ) -> FontMetrics {
         // Make sure to sync with `shape_segment`
         let base_font = self.shape_data_cache.entry(
@@ -154,7 +155,9 @@ impl Shaper {
             },
         );
         let raised = super::shaped_text::blink_raised(font.data.data(), font.index);
-        FontMetrics::from_harfrust_font(instance, font_size, raised)
+        let metrics = FontMetrics::from_harfrust_font(instance, font_size, raised);
+        // ngm: about the central baseline (`shape::CENTRAL`).
+        if super::marked(features, super::CENTRAL) { metrics.central().0 } else { metrics }
     }
 
     /// Shape text into glyphs, overwriting `shaped_text`.
@@ -313,7 +316,11 @@ fn shape_segment(
     let char_cluster = &mut scx.char_cluster;
 
     // Shaping inputs that are constant over the segment.
-    let direction = if segment.bidi_level.is_rtl() {
+    // ngm: upright vertical text is shaped top to bottom (`shape::UPRIGHT`).
+    let upright = super::marked(options.features, super::UPRIGHT);
+    let direction = if upright {
+        harfrust::Direction::TopToBottom
+    } else if segment.bidi_level.is_rtl() {
         harfrust::Direction::RightToLeft
     } else {
         harfrust::Direction::LeftToRight
@@ -394,8 +401,11 @@ fn shape_segment(
         buffer.set_script(Some(hb_script));
         buffer.set_language(language.clone());
 
+        let vertical = upright.then(|| super::Vertical::of(font.font.data.data(), font.font.index, instance, options.font_size));
         harfrust::shape(
-            &harfrust::ShaperFont::new(instance).with_scale(super::subunits_per_em(instance.units_per_em())),
+            &harfrust::ShaperFont::new(instance)
+                .with_scale(super::subunits_per_em(instance.units_per_em()))
+                .with_font_funcs(vertical.as_ref().map(|v| v as &dyn harfrust::FontFuncs)),
             buffer,
             HarfShapeOptions::new()
                 .plan(Some(shaper_plan))
@@ -507,7 +517,8 @@ pub(crate) fn language_to_harfrust(language: Option<&Language>) -> Option<harfru
 
 pub(crate) fn features_to_harfrust(features: &[FontFeature], out: &mut Vec<harfrust::Feature>) {
     out.clear();
-    out.extend(features.iter().map(|feature| {
+    // ngm: the marks for vertical text aren't the font's.
+    out.extend(features.iter().filter(|f| !f.tag.to_bytes().starts_with(b"ngm")).map(|feature| {
         harfrust::Feature::new(
             harfrust::Tag::new(&feature.tag.to_bytes()),
             feature.value as u32,

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use parley::{Alignment, AlignmentOptions, BreakReason, FontContext, FontFamily, FontFeatures, FontStyle, FontVariations, FontWeight, IndentOptions, InlineBox, Layout, LayoutContext, LineHeight, PositionedLayoutItem, TextStyle, VerticalAlign, YieldData};
 
-use crate::display::{Atomic, Breaks, Decoration, Leading, LineBreak, LineStyle, OverflowWrap, Thickness, VAlign, WordBreak, WrapStyle};
+use crate::display::{Atomic, Breaks, Decoration, Leading, LineBreak, LineStyle, OverflowWrap, Thickness, Upright, VAlign, WordBreak, WrapStyle};
 use vello::kurbo::{Affine, BezPath, Circle, Diagonal2, Join, PathEl, Point, Rect, Shape, Stroke};
 use vello::peniko::{Color, Fill, StyleRef};
 use vello::{FontEmbolden, Glyph, Scene};
@@ -56,6 +56,7 @@ struct Key {
     /// text-indent: pixels, fraction, each-line, hanging.
     indent: Option<(u32, u32, bool, bool)>,
     wrap: WrapStyle,
+    upright: Option<Upright>,
     /// The inline elements: size, weight, font, italic, vertical-align,
     /// line height, parent.
     inlines: Vec<(u32, u32, String, bool, Option<u32>, (u8, u32), (u8, u32), Option<u32>)>,
@@ -183,6 +184,32 @@ fn runs(node: &TextNode) -> Vec<Run> {
         .collect()
 }
 
+/// The font features of a style, with ngm's marks for vertical text
+/// first (parley_engine's `shape::CENTRAL`, `UPRIGHT`): set about the
+/// central baseline, and upright.
+fn marks(node: &TextNode, upright: bool, given: Option<&str>) -> FontFeatures<'static> {
+    let mark = match node.upright {
+        None => None,
+        Some(_) if upright => Some("\"ngmC\" 1, \"ngmU\" 1"),
+        Some(_) => Some("\"ngmC\" 1"),
+    };
+    match (mark, given) {
+        (None, None) => FontFeatures::empty(),
+        (None, Some(f)) => FontFeatures::Source(Cow::Owned(f.to_string())),
+        (Some(m), None) => FontFeatures::Source(Cow::Borrowed(m)),
+        (Some(m), Some(f)) => FontFeatures::Source(Cow::Owned(format!("{m}, {f}"))),
+    }
+}
+
+/// Whether a character of vertical text stands upright: all do with
+/// `text-orientation: upright`; with `mixed`, those whose
+/// Vertical_Orientation isn't R (Blink's `IsUprightInMixedVertical`).
+/// A box in the line doesn't.
+fn stands(ch: char, upright: Upright) -> bool {
+    use icu_properties::{CodePointMapData, props::VerticalOrientation};
+    ch != BOX && (upright == Upright::All || CodePointMapData::<VerticalOrientation>::new().get(ch) != VerticalOrientation::Rotated)
+}
+
 /// Lays out runs as one paragraph, within `max_width`: the layout, and
 /// where each run is in its text.
 fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run], node: &TextNode, max_width: Option<f32>, align: u8) -> (Layout<u32>, Vec<Range<usize>>) {
@@ -233,6 +260,7 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
         font_size: node.size,
         font_weight: FontWeight::new(node.weight),
         font_width: parley::FontWidth::from_ratio(node.stretch.unwrap_or(1.0)),
+        font_features: marks(node, false, None),
         line_height,
         brush: u32::MAX,
         ..TextStyle::default()
@@ -255,6 +283,7 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
             font_style: if e.italic { FontStyle::Italic } else { FontStyle::Normal },
             line_height: leading(e.leading, e.size),
             vertical_align: vertical(e.valign),
+            font_features: marks(node, false, None),
             brush: u32::MAX,
             ..TextStyle::default()
         };
@@ -286,7 +315,7 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
                 Some(v) => format!("\"opsz\" {}, {v}", r.size),
                 None => format!("\"opsz\" {}", r.size),
             })),
-            font_features: r.features.as_ref().map_or(FontFeatures::empty(), |f| FontFeatures::Source(Cow::Owned(f.clone()))),
+            font_features: marks(node, false, r.features.as_deref()),
             letter_spacing: r.spacing,
             word_spacing: r.word_spacing,
             line_height: r.leading.map_or(line_height, |l| leading(l, r.size)),
@@ -312,8 +341,30 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
             brush: i as u32,
             ..TextStyle::default()
         };
-        let index = builder.push_style(style, parent);
-        builder.push_style_run(index, ranges[i].clone());
+        let Some(upright) = node.upright else {
+            let index = builder.push_style(style, parent);
+            builder.push_style_run(index, ranges[i].clone());
+            continue;
+        };
+        // Vertical text: the characters that stand upright are a style
+        // run of their own, set upright.
+        let mut styles: [Option<u16>; 2] = [None, None];
+        let mut push = |range: Range<usize>, up: bool, builder: &mut parley::StyleRunBuilder<'_, u32>| {
+            let index = *styles[up as usize]
+                .get_or_insert_with(|| builder.push_style(TextStyle { font_features: marks(node, up, r.features.as_deref()), ..style.clone() }, parent));
+            builder.push_style_run(index, range);
+        };
+        let range = ranges[i].clone();
+        let (mut start, mut current) = (range.start, None);
+        for (at, ch) in text[range.clone()].char_indices() {
+            let up = stands(ch, upright);
+            if current.is_some_and(|c| c != up) {
+                push(start..range.start + at, !up, &mut builder);
+                start = range.start + at;
+            }
+            current = Some(up);
+        }
+        push(start..range.end, current.unwrap_or(false), &mut builder);
     }
     let mut layout = builder.build(&text);
     let alignment = match align {
@@ -951,6 +1002,7 @@ impl Text {
             ellipsis: node.ellipsis.map(f32::to_bits),
             indent: node.indent.map(|i| (i.px.to_bits(), i.fraction.to_bits(), i.each_line, i.hanging)),
             wrap: node.wrap,
+            upright: node.upright,
             inlines: node.inlines.iter().map(|e| (e.size.to_bits(), e.weight.to_bits(), e.font.clone(), e.italic, e.stretch.map(f32::to_bits), valign_key(e.valign), leading_key(e.leading), e.parent.map(|p| p as u32))).collect(),
         };
         if self.cache.len() >= CACHE_LIMIT && !self.cache.contains_key(&key) {
@@ -1222,7 +1274,14 @@ impl Text {
                 let stroke = span.and_then(|s| s.stroke.as_ref()).map_or(0.0, |st| 2.0 * st.width as f64);
                 for g in run.positioned_glyphs() {
                     let (gx, gy) = (g.x as f64, g.y as f64);
-                    out = out.union(Rect::new(gx + bbox.0, gy - bbox.3, gx + bbox.2, gy - bbox.1).inflate(stroke, stroke));
+                    // Set upright, a glyph is turned a quarter about its
+                    // origin.
+                    let b = if r.upright() {
+                        Rect::new(gx - bbox.3, gy - bbox.2, gx - bbox.1, gy - bbox.0)
+                    } else {
+                        Rect::new(gx + bbox.0, gy - bbox.3, gx + bbox.2, gy - bbox.1)
+                    };
+                    out = out.union(b.inflate(stroke, stroke));
                 }
                 if let Some(span) = span.filter(|s| !s.decorations.is_empty()) {
                     let at = Decorated { line_baseline: lm.baseline as f64, end, snap: None, fonts: &fonts, starts: &starts, opacity: 1.0 };
@@ -1266,6 +1325,7 @@ impl Text {
             indent: None,
             wrap: WrapStyle::Auto,
             inlines: Vec::new(),
+            upright: None,
         };
         let layout = self.layout(&node);
         let m = layout
@@ -1298,6 +1358,33 @@ impl Text {
             if !fonts.contains_key(&d.id) {
                 let m = self.box_metrics(d);
                 fonts.insert(d.id, m);
+            }
+        }
+        // Vertical text about the central baseline: how far below it each
+        // span's own font (its first available) has its alphabetic
+        // baseline, its ascent less half its height (each rounded).
+        let mut primary: HashMap<usize, f64> = HashMap::new();
+        if node.upright.is_some() {
+            for (i, s) in spans.iter().enumerate() {
+                let probe = TextNode {
+                    text: "x".into(),
+                    spans: Vec::new(),
+                    size: s.size.unwrap_or(node.size),
+                    weight: s.weight.unwrap_or(node.weight),
+                    font: s.font.clone().or_else(|| node.font.clone()),
+                    italic: s.italic.unwrap_or(node.italic),
+                    stretch: s.stretch.or(node.stretch),
+                    max_width: None,
+                    clamp: None,
+                    ellipsis: None,
+                    indent: None,
+                    inlines: Vec::new(),
+                    upright: None,
+                    ..node.clone()
+                };
+                if let Some((a, d, _)) = self.font_metrics(&probe) {
+                    primary.insert(i, a.round() - (a.round() + d.round()) / 2.0);
+                }
             }
         }
         let (x, y, _, _) = self.origin(node);
@@ -1358,14 +1445,30 @@ impl Text {
                 // at x + 0.125 is drawn at x + 0.25. Larger glyphs, filled
                 // as paths, only have their baseline put on whole pixels,
                 // where the text is only moved.
-                let k = transform.as_coeffs();
-                let moved = k[0] == 1.0 && k[1] == 0.0 && k[2] == 0.0 && k[3] == 1.0;
+                // A run set upright in vertical text: each glyph turned
+                // back a quarter about its origin (in the glyph's own
+                // space, y up), so it stands as the page does; it is
+                // rasterized and placed as such.
+                let turn = r.upright().then(|| Affine::new([0.0, 1.0, -1.0, 0.0, 0.0, 0.0]));
+                let k = match turn {
+                    Some(_) => (transform * Affine::new([0.0, -1.0, 1.0, 0.0, 0.0, 0.0])).as_coeffs(),
+                    None => transform.as_coeffs(),
+                };
+                let moved = turn.is_none() && k[0] == 1.0 && k[1] == 0.0 && k[2] == 0.0 && k[3] == 1.0;
                 let level = k[1] == 0.0 && k[2] == 0.0;
                 // Turned a quarter (vertical text): the line runs down the
                 // page, so the quarter pixels are down it, the baseline on
                 // whole pixels across. (A turn of 180° on top leaves cos
                 // and sin a hair off 0.)
                 let upended = k[0].abs() < 1e-9 && k[3].abs() < 1e-9;
+                // Blink draws a span's text from its own font's alphabetic
+                // baseline (below the central one by that font's ascent
+                // less half its height); glyphs of another font, set
+                // upright, are centered by theirs, sideways ones stay on
+                // it. Measured: CJK in PingFang SC (43px ascent, 57px tall)
+                // in Arial text at 41px (37, 46) is centered half a pixel
+                // over the line's center.
+                let shifted = primary.get(&i).map_or(0.0, |p| p - r.shift() as f64);
                 let raster = Raster::of(r.font_size() as f64, &k);
                 let quarter = |v: f64| (v * 4.0 + 0.5).floor() / 4.0;
                 let whole = |v: f64| (v + 0.5).floor();
@@ -1373,7 +1476,7 @@ impl Text {
                 let glyphs: Vec<Glyph> = run
                     .positioned_glyphs()
                     .map(|g| {
-                        let at = Point::new(g.x as f64, g.y as f64);
+                        let at = Point::new(g.x as f64, g.y as f64 + shifted);
                         let p = if raster.masked && transform.determinant() != 0.0 {
                             let d = transform * at;
                             let d = if level {
@@ -1398,6 +1501,7 @@ impl Text {
                         .draw_glyphs(r.font())
                         .font_size(r.font_size())
                         .transform(transform)
+                        .glyph_transform(turn)
                         .normalized_coords(&coords)
                         .font_embolden(if fill { raster.embolden } else { FontEmbolden::default() })
                         .coverage(raster.coverage(brush, fill, node.blurred))

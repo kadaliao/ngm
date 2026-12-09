@@ -112,6 +112,20 @@ impl<'a, B: Brush> Run<'a, B> {
             .unwrap_or(&[])
     }
 
+    /// ngm: whether the run is set upright, top to bottom: each glyph is
+    /// drawn turned back a quarter about where it is (see
+    /// `parley_engine::ShapedRun::upright`).
+    pub fn upright(&self) -> bool {
+        self.shaped.upright
+    }
+
+    /// ngm: in vertical text about the central baseline, how far below it
+    /// the run's font's alphabetic baseline is (its ascent less half its
+    /// height); its sideways glyphs are already moved down by it.
+    pub fn shift(&self) -> f32 {
+        self.shaped.shift
+    }
+
     /// Returns metrics for the run.
     pub fn font_metrics(&self) -> &'a FontMetrics {
         &self.shaped.font_metrics

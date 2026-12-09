@@ -120,7 +120,10 @@ impl LineHeight {
             Self::Absolute(value) => value,
             Self::FontSizeRelative(value) => value * font_size,
             Self::MetricsRelative(value) if quantize => {
-                (metrics.ascent.round() + metrics.descent.round() + metrics.leading.round()) * value
+                // ngm: metrics about the central baseline are already
+                // Blink's, halves of a whole height.
+                let (a, d) = if metrics.central { (metrics.ascent, metrics.descent) } else { (metrics.ascent.round(), metrics.descent.round()) };
+                (a + d + metrics.leading.round()) * value
             }
             Self::MetricsRelative(value) => {
                 (metrics.ascent + metrics.descent + metrics.leading) * value

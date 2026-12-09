@@ -119,7 +119,8 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
         let font_metrics = first_available_font(&mut query, rcx, style)
             .map(|font| {
                 let variations = rcx.variations(style.font_variations).unwrap_or(&[]);
-                shaper.font_metrics(font.as_ref(), style.font_size, variations)
+                let features = rcx.features(style.font_features).unwrap_or(&[]);
+                shaper.font_metrics(font.as_ref(), style.font_size, variations, features)
             })
             .unwrap_or_else(|| FontMetrics::fallback(style.font_size));
 
@@ -197,7 +198,8 @@ impl BoxMetrics {
     /// are rounded to whole pixels and the leading above the baseline is floored, mirroring how
     /// text runs are placed.
     pub(crate) fn from_font(font: &FontMetrics, line_height: f32, quantize: bool) -> Self {
-        let (ascent, descent) = if quantize {
+        // ngm: metrics about the central baseline are already Blink's.
+        let (ascent, descent) = if quantize && !font.central {
             (font.ascent.round(), font.descent.round())
         } else {
             (font.ascent, font.descent)

@@ -185,6 +185,7 @@ until explained:
 | Vectors | bench/remotion | 30 | 0.16 |
 | Lists | bench/remotion | 0 | 0.15 |
 | Patterns | bench/remotion | 0 | 0.16 |
+| Vertical | bench/remotion | 0 | 0.20 |
 
 The largest left are Decorations and Perspective. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -834,11 +835,29 @@ are noise: look at `uptime` first.
   orthogonal flow's fallback); its width how far the lines stack, at
   their narrowest too (Chromium's min- and max-content widths of it are
   the same). In a block it is as wide as that (`fit-content`), not as the
-  block. What would be set otherwise stops: characters that stand upright
-  (Vertical_Orientation other than R; `text-orientation: upright`),
-  boxes, flex or grid inside, decorations, more than one line of
-  vertical-lr (its lines stack the other way), an inline element of
-  another writing mode (an inline-block, by CSS).
+  block. What would be set otherwise stops: boxes, flex or grid inside,
+  decorations, more than one line of vertical-lr (its lines stack the
+  other way), an inline element of another writing mode (an
+  inline-block, by CSS) or another `text-orientation`.
+- **Characters stand upright in vertical text as Blink sets them**,
+  measured (`text.rs` `stands`, `marks`; parley_engine's `Vertical`).
+  With `text-orientation: mixed` those whose Vertical_Orientation isn't
+  R (CJK, kana, full-width forms) stand, with `upright` all; each run of
+  them is shaped top to bottom (so the font's `vert` forms are used),
+  advancing by its vertical advance, unrounded (`vmtx`; 20 characters
+  of PingFang SC at 23.3px are 466px), placed from its vertical origin
+  (`VORG`, else the top side bearing above its box) and turned back
+  upright when drawn. A font without vertical metrics advances each by
+  its ascent and descent, each rounded (Helvetica upright at 40px: 46,
+  with Blink's extra ascent), its origin that ascent down. The line is
+  about the central baseline (`dominant-baseline` is `central` there):
+  every font's ascent and descent are half its height (each rounded,
+  added), unrounded (a 33px font is centered 16.5px in). Blink draws a
+  span from its own font's alphabetic baseline: sideways glyphs sit on
+  it, and upright glyphs of a font are centered by that font's ascent
+  less half its height, so CJK falling back from Arial is centered half
+  a pixel off the line's middle (`shifted`). Glyphs upright are on
+  quarter pixels across and whole ones down, as horizontal text is.
 - **A transformed box starts on a whole pixel** when its transform is
   more than a move: Chromium drops the fraction of its place, which the
   transform couldn't carry, and turns it about its own size's origin
