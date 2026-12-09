@@ -33,21 +33,21 @@ Remotion 跑两种设置：**默认设置**，以及**调优后**的设置：在
 
 | | 编码器 | cards | dense |
 |---|---|---:|---:|
-| **ngm，渲染 Remotion 项目** | x264 veryfast，CRF 18 | **7.6 秒** | **8.7 秒** |
-|  | VideoToolbox，8 Mbit/s | **7.4 秒** | **8.5 秒** |
-|  | hybrid（两者同时） | **7.5 秒** | **8.6 秒** |
-| ngm，用绘图 API | x264 veryfast，CRF 18 | 3.7 秒 | 4.7 秒 |
-|  | VideoToolbox，8 Mbit/s | 3.5 秒 | 4.3 秒 |
-|  | hybrid（两者同时） | 3.6 秒 | 4.5 秒 |
+| **ngm，渲染 Remotion 项目** | x264 veryfast，CRF 18 | **4.3 秒** | **5.7 秒** |
+|  | VideoToolbox，8 Mbit/s | **4.0 秒** | **5.3 秒** |
+|  | hybrid（两者同时） | **4.2 秒** | **5.5 秒** |
+| ngm，用绘图 API | x264 veryfast，CRF 18 | 3.2 秒 | 4.1 秒 |
+|  | VideoToolbox，8 Mbit/s | 3.2 秒 | 3.9 秒 |
+|  | hybrid（两者同时） | 3.1 秒 | 4.0 秒 |
 | Remotion（调优） | x264 veryfast，CRF 18 | 8.1 秒 | 11.3 秒 |
 |  | VideoToolbox，8 Mbit/s | 7.1 秒 | 10.8 秒 |
 | Remotion（默认） | x264 medium，CRF 18 | 14.8 秒 | 34.9 秒 |
 
-用同一个编码器渲染同一个 Remotion 项目，用 x264 时 ngm 的速度是调优后 Remotion 的 1.1 倍和 1.3 倍（cards、dense），用 VideoToolbox 时是 1.0 倍和 1.3 倍。和 Remotion 的默认设置比，是 2.0 倍和 4.0 倍。用 ngm 绘图 API 写的场景，速度是调优后 Remotion 的 2.2 倍和 2.4 倍。
+用同一个编码器渲染同一个 Remotion 项目，用 x264 时 ngm 的速度是调优后 Remotion 的 1.9 倍和 2.0 倍（cards、dense），用 VideoToolbox 时是 1.8 倍和 2.0 倍。和 Remotion 的默认设置比，是 3.5 倍和 6.1 倍。用 ngm 绘图 API 写的场景，速度是调优后 Remotion 的 2.6 倍和 2.8 倍。
 
 Remotion 的每个耗时里都有一笔固定开销：启动（打开浏览器和标签页）要 2.2 秒，这是渲染单独一帧测得的；ngm 约 0.1 秒。视频越长，倍数越接近按每秒帧数算的倍数。
 
-ngm 的时间花在哪：渲染 React 项目时，画帧线程大部分时间在等 GPU（在这台机器上，1080p 每帧约 12 毫秒的 GPU 工作）；运行 React 和排版只要几毫秒。绘图 API 只需要大约一半的 GPU 时间。ngm 接下来要提速的就是这部分 GPU 工作。
+以上是 ngm 的默认设置。加上 `--exact` 时，颜色滤镜和渐变完全照 Chromium 的画法画（不加时这些地方差一个色阶左右，满分 255，见[画面](#画面)），用 VideoToolbox 渲染 Remotion 项目要 6.4 秒和 7.6 秒，默认是 4.0 秒和 5.3 秒。两个场景都在整帧上加了颜色滤镜，这正是精确模式最费时间的地方。
 
 ## CPU 和内存
 
@@ -55,17 +55,17 @@ ngm 的时间花在哪：渲染 React 项目时，画帧线程大部分时间在
 
 | | 编码器 | CPU 时间 | 内存峰值 |
 |---|---|---:|---:|
-| **ngm，渲染 Remotion 项目** | x264 | 24.4 秒 | 1.0 GB |
-|  | VideoToolbox | 9.2 秒 | 0.7 GB |
-| ngm，用绘图 API | x264 | 19.4 秒 | 1.1 GB |
-|  | VideoToolbox | 2.9 秒 | 0.8 GB |
+| **ngm，渲染 Remotion 项目** | x264 | 26.4 秒 | 1.0 GB |
+|  | VideoToolbox | 10.1 秒 | 0.7 GB |
+| ngm，用绘图 API | x264 | 19.2 秒 | 1.1 GB |
+|  | VideoToolbox | 3.0 秒 | 0.8 GB |
 | Remotion（调优） | x264 | 47.8 秒 | 3.5 GB |
 |  | VideoToolbox | 30.1 秒 | 3.3 GB |
 | Remotion（默认） | x264 | 149.7 秒 | 2.8 GB |
 
-cards 场景上渲染 Remotion 项目：ngm 的 CPU 时间是 11.5 秒和 3.5 秒（x264、VideoToolbox），调优后的 Remotion 是 29.2 秒和 22.8 秒；内存峰值 1.0 GB 和 0.6 GB，Remotion 是 2.4 GB 和 2.0 GB。
+cards 场景上渲染 Remotion 项目：ngm 的 CPU 时间是 11.3 秒和 3.1 秒（x264、VideoToolbox），调优后的 Remotion 是 29.2 秒和 22.8 秒；内存峰值 1.0 GB 和 0.6 GB，Remotion 是 2.4 GB 和 2.0 GB。
 
-- **CPU。** 绘制、特效和颜色转换都在 GPU 上做，帧不经拷贝直接交给编码器；用硬件编码器时，留给 CPU 的主要是 React 和页面排版。在重场景上大约只占八个核心里的一个，渲染的同时可以照常干别的，也可以同时渲染好几个视频。
+- **CPU。** 绘制、特效和颜色转换都在 GPU 上做，帧不经拷贝直接交给编码器；用硬件编码器时，留给 CPU 的主要是 React 和页面排版。在重场景上大约只占八个核心里的两个，渲染的同时可以照常干别的，也可以同时渲染好几个视频。
 - **内存**是 `phys_footprint` 的峰值，在 Apple 芯片上包含 GPU 内存。ngm 的内存大部分是固定开销：每个画帧线程的 Vello 渲染器不论场景都预留约 165 MB 缓冲区。
 
 ## 文件大小和画质
@@ -74,12 +74,12 @@ cards 场景上渲染 Remotion 项目：ngm 的 CPU 时间是 11.5 秒和 3.5 �
 
 | | 编码器 | cards | dense |
 |---|---|---:|---:|
-| ngm，渲染 Remotion 项目 | x264 veryfast，CRF 18 | 2.2 MB, 53.6 dB | 11.6 MB, 47.4 dB |
-|  | VideoToolbox，8 Mbit/s | 8.8 MB, 55.9 dB | 19.0 MB, 48.6 dB |
-|  | hybrid | 6.6 MB, 54.7 dB | 16.5 MB, 48.1 dB |
-| ngm，用绘图 API | x264 veryfast，CRF 18 | 2.2 MB, 53.4 dB | 11.5 MB, 47.2 dB |
-|  | VideoToolbox，8 Mbit/s | 8.7 MB, 55.8 dB | 19.0 MB, 48.3 dB |
-|  | hybrid | 6.5 MB, 54.6 dB | 16.5 MB, 47.8 dB |
+| ngm，渲染 Remotion 项目 | x264 veryfast，CRF 18 | 1.8 MB, 54.8 dB | 11.4 MB, 47.5 dB |
+|  | VideoToolbox，8 Mbit/s | 5.4 MB, 57.7 dB | 19.0 MB, 49.0 dB |
+|  | hybrid | 4.1 MB, 56.3 dB | 16.5 MB, 48.4 dB |
+| ngm，用绘图 API | x264 veryfast，CRF 18 | 2.0 MB, 54.5 dB | 11.6 MB, 47.3 dB |
+|  | VideoToolbox，8 Mbit/s | 6.2 MB, 57.5 dB | 19.0 MB, 48.4 dB |
+|  | hybrid | 4.2 MB, 55.7 dB | 15.6 MB, 47.8 dB |
 | Remotion（调优） | x264 veryfast，CRF 18 | 1.9 MB, 52.5 dB | 11.5 MB, 46.8 dB |
 |  | VideoToolbox，8 Mbit/s | 14.1 MB, 55.6 dB | 19.9 MB, 48.1 dB |
 | Remotion（默认） | x264 medium，CRF 18 | 2.4 MB, 49.7 dB | 11.1 MB, 47.2 dB |
@@ -98,14 +98,14 @@ Remotion 有而 ngm 没有的：完整的 Web 平台（全部 CSS、需要 DOM �
 
 ## 画面
 
-ngm 逐帧对照 Remotion 自带的 Chromium 检查：34 个测试合成，每个专门画一类内容（文字、边框、混合模式、3D、画布、视频……），逐种情况画出，两边各渲染一遍，再逐像素比较。所有合成的平均差都在 0.8/255 以内，多数在 0.3 以内。每个合成当前的数字在 [DEVELOPING.md 里的表](DEVELOPING.md#checking-against-remotion)里（这张表只有英文版），哪个数字一变就会更新；哪个测试覆盖什么，见[支持范围](support.zh-CN.md#测试)。
+ngm 逐帧对照 Remotion 自带的 Chromium 检查：34 个测试合成，每个专门画一类内容（文字、边框、混合模式、3D、画布、视频……），逐种情况画出，两边各渲染一遍，再逐像素比较。所有合成的平均差都在 1/255 以内（用 `--exact` 时在 0.8 以内），多数在 0.3 以内。每个合成当前的数字在 [DEVELOPING.md 里的表](DEVELOPING.md#checking-against-remotion)里（这张表只有英文版），哪个数字一变就会更新；哪个测试覆盖什么，见[支持范围](support.zh-CN.md#测试)。
 
-两个测速场景本身：ngm 渲染 Cards 项目和 Remotion 的平均差是 0.38/255，Dense 是 0.58/255。
+两个测速场景本身：ngm 渲染 Cards 项目和 Remotion 的平均差是 0.79/255，Dense 是 1.00/255；用 `--exact` 时是 0.38 和 0.58。
 
 ## 测法
 
 - 计的是整条命令从启动到写完 MP4 的实际耗时，取 5 次运行的中位数；各配置交替运行，机器忙的时候对所有配置的影响一样。
-- 测试时机器并不空闲，还有别的任务在跑（结束时负载最高到 15）。这对两个渲染器都有影响；同一配置各次运行之间相差在 35% 以内。
+- 测试时机器并不空闲，还有别的任务在跑（结束时负载最高到 9）。这对两个渲染器都有影响；同一配置各次运行之间相差在 35% 以内。
 - PSNR 是拿每个输出和同一渲染器的近无损渲染（CRF 1；Remotion 用 PNG 截帧）比较：ngm 和 Chromium 的文字抗锯齿方式不同，两边的像素不能直接拿来比编码画质。Remotion 默认设置在 cards 上得分较低，主要是因为用了 JPEG 截帧。
 - 两行硬件编码都向 VideoToolbox 要 8 Mbit/s；比较时要把文件大小和 PSNR 放在一起看。
 - 内存峰值是整个进程树 `phys_footprint` 总和的最大值（Remotion 的进程树包括 Node、所有 Chromium 进程和 ffmpeg），在 Apple 芯片上它包含 GPU 内存；CPU 时间是整个进程树的总和。两者都是每 30 毫秒采样一次，所以是下限。

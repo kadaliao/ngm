@@ -84,6 +84,7 @@ Options take `--name value` or `--name=value`.
 | `--props JSON\|FILE` | all | input props, over the composition's `defaultProps` |
 | `-o PATH` | render, still | where the video or picture goes |
 | `--frame N`, `--time SECONDS` | still | which frame (default 0) |
+| `--exact` | all | draw as Chromium does wherever ngm knows how, at a cost in speed (below) |
 | `--encoder hybrid\|hardware\|x264` | render | who encodes: both at once (default), VideoToolbox, or x264 |
 | `--crf N` | render | x264 quality (default 18; lower is better) |
 | `--preset NAME` | render | x264 speed (default `veryfast`) |
@@ -104,6 +105,15 @@ keyframe; the hardware encoder and x264 take whole chunks as they free up,
 and the MP4 writer puts them back in order. It is usually the fastest.
 `hardware` leaves the CPU nearly idle; `x264` gives the smallest file for
 its quality.
+
+`--exact` draws two things the slower way Chromium does. An element with a
+color filter (`filter: contrast(1.1)`, `saturate()`, `brightness()` and the
+like) is drawn into an 8-bit layer of its own and filtered there, and
+gradients are dithered. By default ngm multiplies a color filter into the
+colors the element draws, and leaves gradients smooth: a level or so of 255
+off where those are, nothing moved or missing, and much faster where a
+filter covers the whole frame ([Benchmark](benchmark.md#speed)). Use it
+when a frame must match Remotion's to the last level.
 
 ### Preview
 

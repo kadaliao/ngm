@@ -50,32 +50,32 @@ Wall time for 20 s of 1080p (600 frames), median of 5 runs:
 
 | | encoder | cards | dense |
 |---|---|---:|---:|
-| **ngm, the Remotion project** | x264 veryfast, CRF 18 | **7.6 s** | **8.7 s** |
-|  | VideoToolbox, 8 Mbit/s | **7.4 s** | **8.5 s** |
-|  | hybrid (both at once) | **7.5 s** | **8.6 s** |
-| ngm, its drawing API | x264 veryfast, CRF 18 | 3.7 s | 4.7 s |
-|  | VideoToolbox, 8 Mbit/s | 3.5 s | 4.3 s |
-|  | hybrid (both at once) | 3.6 s | 4.5 s |
+| **ngm, the Remotion project** | x264 veryfast, CRF 18 | **4.3 s** | **5.7 s** |
+|  | VideoToolbox, 8 Mbit/s | **4.0 s** | **5.3 s** |
+|  | hybrid (both at once) | **4.2 s** | **5.5 s** |
+| ngm, its drawing API | x264 veryfast, CRF 18 | 3.2 s | 4.1 s |
+|  | VideoToolbox, 8 Mbit/s | 3.2 s | 3.9 s |
+|  | hybrid (both at once) | 3.1 s | 4.0 s |
 | Remotion, tuned | x264 veryfast, CRF 18 | 8.1 s | 11.3 s |
 |  | VideoToolbox, 8 Mbit/s | 7.1 s | 10.8 s |
 | Remotion, defaults | x264 medium, CRF 18 | 14.8 s | 34.9 s |
 
 Rendering the same Remotion project with the same encoder, ngm is
-1.1× and 1.3× as fast as tuned Remotion with x264 (cards, dense), and
-1.0× and 1.3× with VideoToolbox. Against Remotion's defaults it is
-2.0× and 4.0× as fast. Scenes written with ngm's drawing API render
-2.2× and 2.4× as fast as tuned Remotion.
+1.9× and 2.0× as fast as tuned Remotion with x264 (cards, dense), and
+1.8× and 2.0× with VideoToolbox. Against Remotion's defaults it is
+3.5× and 6.1× as fast. Scenes written with ngm's drawing API render
+2.6× and 2.8× as fast as tuned Remotion.
 
 Part of every Remotion time is a fixed cost: starting it (the browser and its
 tabs) took 2.2 s, measured by rendering a single frame, against about
 0.1 s for ngm. On long videos, expect the ratios to move toward the
 frames-per-second ones.
 
-Where ngm's time goes: rendering the React project, its drawing threads
-spend most of each frame waiting for the GPU (about 12 ms of GPU work a
-frame at 1080p on this machine); running React and laying out the page
-take a few milliseconds. The drawing API needs about half the GPU time.
-That GPU work is where ngm will get faster.
+These are ngm's defaults. With `--exact`, which draws color filters and
+gradients exactly as Chromium does (each a level or so of 255 apart
+otherwise; see [The picture](#the-picture)), the Remotion project took
+6.4 s and 7.6 s with VideoToolbox, against 4.0 s and 5.3 s: both
+scenes put a color filter over the whole frame, which is where it costs most.
 
 ## CPU and memory
 
@@ -83,22 +83,22 @@ Measured with [`bench/resources.py`](../bench/resources.py) on the dense scene, 
 
 | | encoder | CPU time | peak memory |
 |---|---|---:|---:|
-| **ngm, the Remotion project** | x264 | 24.4 s | 1.0 GB |
-|  | VideoToolbox | 9.2 s | 0.7 GB |
-| ngm, its drawing API | x264 | 19.4 s | 1.1 GB |
-|  | VideoToolbox | 2.9 s | 0.8 GB |
+| **ngm, the Remotion project** | x264 | 26.4 s | 1.0 GB |
+|  | VideoToolbox | 10.1 s | 0.7 GB |
+| ngm, its drawing API | x264 | 19.2 s | 1.1 GB |
+|  | VideoToolbox | 3.0 s | 0.8 GB |
 | Remotion, tuned | x264 | 47.8 s | 3.5 GB |
 |  | VideoToolbox | 30.1 s | 3.3 GB |
 | Remotion, defaults | x264 | 149.7 s | 2.8 GB |
 
-On cards, the Remotion project: CPU time 11.5 s and 3.5 s against
+On cards, the Remotion project: CPU time 11.3 s and 3.1 s against
 29.2 s and 22.8 s for tuned Remotion; peak memory 1.0 GB and 0.6 GB against
 2.4 GB and 2.0 GB.
 
 - **CPU.** Drawing, effects and color conversion run on the GPU, and frames
   go to the encoder without copies; with the hardware encoder, what is left
   for the CPU is mostly React and the page's layout. On the heavy scene that
-  keeps about one of the eight cores busy, so you can keep working while it
+  keeps about two of the eight cores busy, so you can keep working while it
   renders, or render several videos at once.
 - **Memory** is peak `phys_footprint`, which on Apple silicon includes GPU
   memory. Most of ngm's is fixed: each drawing thread's Vello renderer
@@ -110,12 +110,12 @@ File size and PSNR (against a near-lossless render from the same renderer, see [
 
 | | encoder | cards | dense |
 |---|---|---:|---:|
-| ngm, the Remotion project | x264 veryfast, CRF 18 | 2.2 MB, 53.6 dB | 11.6 MB, 47.4 dB |
-|  | VideoToolbox, 8 Mbit/s | 8.8 MB, 55.9 dB | 19.0 MB, 48.6 dB |
-|  | hybrid | 6.6 MB, 54.7 dB | 16.5 MB, 48.1 dB |
-| ngm, its drawing API | x264 veryfast, CRF 18 | 2.2 MB, 53.4 dB | 11.5 MB, 47.2 dB |
-|  | VideoToolbox, 8 Mbit/s | 8.7 MB, 55.8 dB | 19.0 MB, 48.3 dB |
-|  | hybrid | 6.5 MB, 54.6 dB | 16.5 MB, 47.8 dB |
+| ngm, the Remotion project | x264 veryfast, CRF 18 | 1.8 MB, 54.8 dB | 11.4 MB, 47.5 dB |
+|  | VideoToolbox, 8 Mbit/s | 5.4 MB, 57.7 dB | 19.0 MB, 49.0 dB |
+|  | hybrid | 4.1 MB, 56.3 dB | 16.5 MB, 48.4 dB |
+| ngm, its drawing API | x264 veryfast, CRF 18 | 2.0 MB, 54.5 dB | 11.6 MB, 47.3 dB |
+|  | VideoToolbox, 8 Mbit/s | 6.2 MB, 57.5 dB | 19.0 MB, 48.4 dB |
+|  | hybrid | 4.2 MB, 55.7 dB | 15.6 MB, 47.8 dB |
 | Remotion, tuned | x264 veryfast, CRF 18 | 1.9 MB, 52.5 dB | 11.5 MB, 46.8 dB |
 |  | VideoToolbox, 8 Mbit/s | 14.1 MB, 55.6 dB | 19.9 MB, 48.1 dB |
 | Remotion, defaults | x264 medium, CRF 18 | 2.4 MB, 49.7 dB | 11.1 MB, 47.2 dB |
@@ -142,12 +142,13 @@ an error at anything else.
 ngm is checked against Remotion's own Chromium frame by frame: 34 test
 compositions, each drawing one area (text, borders, blend modes, 3D, canvas,
 video…) case by case, rendered by both and compared pixel by pixel. All are
-within 0.8/255 on average; most within 0.3. The current number for each is in
+within 1/255 on average (0.8 with `--exact`), most within 0.3. The current
+number for each is in
 [the table in DEVELOPING.md](DEVELOPING.md#checking-against-remotion), which
 is updated with every change that moves one; [What's supported](support.md#tests)
 says which test covers what.
 
-The two speed scenes themselves: ngm's render of the Cards project is within 0.38/255 of Remotion's on average, Dense within 0.58/255.
+The two speed scenes themselves: ngm's render of the Cards project is within 0.79/255 of Remotion's on average, Dense within 1.00/255; with `--exact`, 0.38 and 0.58.
 
 ## How it was measured
 
@@ -155,7 +156,7 @@ The two speed scenes themselves: ngm's render of the Cards project is within 0.3
   5 runs, the configurations interleaved so that a busy moment falls on
   all of them alike.
 - The machine was not idle: other work ran during the runs (load average up
-  to 15 at the end). That affects both renderers; runs of one
+  to 9 at the end). That affects both renderers; runs of one
   configuration were within 35% of each other.
 - PSNR compares each output with a near-lossless render (CRF 1; PNG frames
   for Remotion) from the same renderer: ngm and Chromium anti-alias text

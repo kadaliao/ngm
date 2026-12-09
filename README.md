@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>Render your Remotion project on the GPU. No browser.</b><br>
-  The same React code and the same picture, with a fraction of the CPU and memory, from one 25 MB file.
+  The same React code and the same picture, about twice as fast as Remotion at its fastest, from one 25 MB file.
 </p>
 
 <p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
@@ -20,22 +20,23 @@ ngm render MyComp            # instead of: npx remotion render MyComp
 
 ## Why ngm
 
+- **Fast.** Whole videos render about twice as fast as Remotion tuned to its
+  fastest settings, and 3 to 6× as fast as its defaults; scenes written with
+  ngm's own drawing API, 2.6 to 2.8×. A frame to PNG takes 0.4 s, where
+  Remotion needs 2.2 s to start its browser.
 - **The same picture.** Checked against Remotion's own Chromium on 34 test
-  compositions: every one within 0.8/255 on average, most within 0.3. Text,
+  compositions: every one within 1/255 on average, most within 0.3. Text,
   fonts, gradients, filters and video colors are measured from Chromium and
-  matched.
+  matched; `--exact` matches color filters and gradients to the last level
+  too, at some cost in speed.
 - **Your project as it is.** React 19, Tailwind 3 and 4, CSS files and
   modules, npm packages, web fonts and Google Fonts, video and audio, SVG,
   `<canvas>`. `import { … } from "remotion"` keeps working.
 - **Light on the machine.** Drawing, effects and color conversion run on the
   GPU, and frames go to the hardware encoder without copies. With that
-  encoder, 20 s of 1080p costs 3.5 to 9 s of CPU time where tuned Remotion
+  encoder, 20 s of 1080p costs 3 to 10 s of CPU time where tuned Remotion
   takes 23 to 30 s, and a third to a fifth of the memory: keep working while
   it renders, or render several videos at once.
-- **Quick.** A frame to PNG in 0.4 s; Remotion needs 2.2 s to start its
-  browser. Whole videos render 2 to 4× as fast as Remotion's defaults and up
-  to 1.3× as fast as Remotion tuned to its fastest settings; scenes written
-  with ngm's own drawing API, 2.2 to 2.4×.
 - **One file.** A 25 MB executable, against over 700 MB of `node_modules`
   with a browser in it.
 - **Never quietly wrong.** What ngm can't draw yet stops the render with an
@@ -46,14 +47,14 @@ ngm render MyComp            # instead of: npx remotion render MyComp
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-dark.svg">
-    <img src="docs/images/speed.svg" alt="Time to render 20 seconds of 1080p video with x264. Light scene: ngm rendering the Remotion project 7.6 s, ngm's drawing API 3.7 s, Remotion tuned 8.1 s, Remotion defaults 14.8 s. Heavy scene: 8.7 s, 4.7 s, 11.3 s and 34.9 s." width="760">
+    <img src="docs/images/speed.svg" alt="Time to render 20 seconds of 1080p video with x264. Light scene: ngm rendering the Remotion project 4.3 s, ngm's drawing API 3.2 s, Remotion tuned 8.1 s, Remotion defaults 14.8 s. Heavy scene: 5.7 s, 4.1 s, 11.3 s and 34.9 s." width="760">
   </picture>
 </p>
 
 | Heavy scene, 20 s of 1080p | ngm | Remotion, tuned |
 |---|---:|---:|
-| Render time, x264 | **8.7 s** | 11.3 s |
-| CPU time, hardware encoder | **9.2 s** | 30.1 s |
+| Render time, x264 | **5.7 s** | 11.3 s |
+| CPU time, hardware encoder | **10.1 s** | 30.1 s |
 | Peak memory, hardware encoder | **0.7 GB** | 3.3 GB |
 | One frame | **0.4 s** | 2.2 s |
 | What it installs | **one 25 MB file** | over 700 MB |
@@ -131,6 +132,7 @@ shows errors with the lines of code they came from.
 | `--workers N` | drawing threads (default 2) |
 | `--chunk N` | frames per chunk, each starting on a keyframe (default 60) |
 | `--props JSON\|FILE` | input props, over the composition's `defaultProps` |
+| `--exact` | draw color filters and gradients exactly as Chromium does, at a cost in speed (see below) |
 | `-o PATH` | where the video or picture goes |
 
 </details>

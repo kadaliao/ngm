@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>用 GPU 渲染你的 Remotion 项目，不开浏览器。</b><br>
-  React 代码不用改，画面和 Remotion 一样，CPU 和内存只用一小部分，只需一个 25 MB 的可执行文件。
+  React 代码不用改，画面和 Remotion 一样，速度约是调到最快的 Remotion 的两倍，只需一个 25 MB 的可执行文件。
 </p>
 
 <p align="center"><a href="README.md">English</a> · <b>简体中文</b></p>
@@ -19,10 +19,10 @@ ngm render MyComp            # 原来是：npx remotion render MyComp
 
 ## 为什么用 ngm
 
-- **画面一样。** 用 34 个测试合成和 Remotion 自带的 Chromium 逐像素对比：每个的平均差都在 0.8/255 以内，多数在 0.3 以内。文字、字体、渐变、滤镜、视频颜色都照着 Chromium 实测过、对齐过。
+- **快。** 整段视频的渲染速度约是调到最快的 Remotion 的两倍，是 Remotion 默认设置的 3 到 6 倍；用 ngm 自己的绘图 API 写的场景是 2.6 到 2.8 倍。一帧存成 PNG 只要 0.4 秒，而 Remotion 光启动浏览器就要 2.2 秒。
+- **画面一样。** 用 34 个测试合成和 Remotion 自带的 Chromium 逐像素对比：每个的平均差都在 1/255 以内，多数在 0.3 以内。文字、字体、渐变、滤镜、视频颜色都照着 Chromium 实测过、对齐过；加上 `--exact`，颜色滤镜和渐变也能对齐到最后一个色阶，只是会慢一些。
 - **项目原样能用。** React 19，Tailwind 3 和 4，CSS 文件和 CSS Modules，npm 包，Web 字体和 Google Fonts，视频和音频，SVG，`<canvas>`。`import { … } from "remotion"` 照常写。
-- **省机器。** 绘制、特效和颜色转换都在 GPU 上做，帧不经拷贝直接交给硬件编码器。用硬件编码器渲染 20 秒 1080p 只花 3.5 到 9 秒 CPU 时间，同样设置下调优后的 Remotion 要 23 到 30 秒；内存只要它的三分之一到五分之一。渲染时可以照常干活，也可以同时渲染好几个视频。
-- **快。** 一帧存成 PNG 只要 0.4 秒，而 Remotion 光启动浏览器就要 2.2 秒。整段视频的渲染速度是 Remotion 默认设置的 2 到 4 倍，最高是调到最快的 Remotion 的 1.3 倍；用 ngm 自己的绘图 API 写的场景是 2.2 到 2.4 倍。
+- **省机器。** 绘制、特效和颜色转换都在 GPU 上做，帧不经拷贝直接交给硬件编码器。用硬件编码器渲染 20 秒 1080p 只花 3 到 10 秒 CPU 时间，同样设置下调优后的 Remotion 要 23 到 30 秒；内存只要它的三分之一到五分之一。渲染时可以照常干活，也可以同时渲染好几个视频。
 - **一个文件。** 一个 25 MB 的可执行文件，Remotion 则要 700 多 MB 的 `node_modules`，里面带着一个浏览器。
 - **不会悄悄画错。** 暂时画不了的东西，渲染会停下并报错，指出是哪个属性、哪个值、哪个元素。字体拿不到就报错，不会换成别的字体凑合。
 - **开源。** MIT 或 Apache-2.0，谁都能用。
@@ -30,14 +30,14 @@ ngm render MyComp            # 原来是：npx remotion render MyComp
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-dark.zh-CN.svg">
-    <img src="docs/images/speed.zh-CN.svg" alt="用 x264 渲染 20 秒 1080p 视频的耗时。轻场景：ngm 渲染 Remotion 项目 7.6 秒，ngm 绘图 API 3.7 秒，调优后的 Remotion 8.1 秒，默认设置的 Remotion 14.8 秒。重场景：分别是 8.7、4.7、11.3 和 34.9 秒。" width="760">
+    <img src="docs/images/speed.zh-CN.svg" alt="用 x264 渲染 20 秒 1080p 视频的耗时。轻场景：ngm 渲染 Remotion 项目 4.3 秒，ngm 绘图 API 3.2 秒，调优后的 Remotion 8.1 秒，默认设置的 Remotion 14.8 秒。重场景：分别是 5.7、4.1、11.3 和 34.9 秒。" width="760">
   </picture>
 </p>
 
 | 重场景，20 秒 1080p | ngm | Remotion（调优） |
 |---|---:|---:|
-| 渲染耗时，x264 | **8.7 秒** | 11.3 秒 |
-| CPU 时间，硬件编码 | **9.2 秒** | 30.1 秒 |
+| 渲染耗时，x264 | **5.7 秒** | 11.3 秒 |
+| CPU 时间，硬件编码 | **10.1 秒** | 30.1 秒 |
 | 内存峰值，硬件编码 | **0.7 GB** | 3.3 GB |
 | 单独一帧 | **0.4 秒** | 2.2 秒 |
 | 安装内容 | **一个 25 MB 的文件** | 700 多 MB |
@@ -107,6 +107,7 @@ ngm 找入口文件的方式和 Remotion 一样（`package.json` 的 scripts、`
 | `--workers N` | 画帧线程数（默认 2） |
 | `--chunk N` | 每段多少帧，每段从关键帧开始（默认 60） |
 | `--props JSON\|FILE` | 输入的 props，覆盖合成的 `defaultProps` |
+| `--exact` | 颜色滤镜和渐变完全照 Chromium 的画法画，速度会慢一些（见下文） |
 | `-o PATH` | 视频或图片输出到哪里 |
 
 </details>

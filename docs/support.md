@@ -9,7 +9,7 @@ Each area has a test: a composition in [`bench/`](../bench) that draws
 every case, rendered by both ngm and Remotion and compared pixel by pixel
 (`python3 bench/compare.py <Composition>`). The current difference for each
 is in [the table in DEVELOPING.md](DEVELOPING.md#checking-against-remotion);
-all 34 are within 0.8/255 on average.
+all 34 are within 1/255 on average, 0.8 with `--exact`.
 
 - [Styles and the cascade](#styles-and-the-cascade)
 - [Layout](#layout)
