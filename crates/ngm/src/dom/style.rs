@@ -956,7 +956,10 @@ fn defaults(tag: &str) -> &'static [(&'static str, &'static str)] {
         "a" => &[("display", "inline"), ("color", "#0000ee"), ("textDecorationLine", "underline")],
         "style" | "script" | "head" | "title" | "meta" | "link" | "template" | "noscript" | "base" | "audio" => &[("display", "none")],
         // Pictures stand in lines of text as boxes (`Computed::atomic`).
-        "img" | "svg" | "canvas" | "video" | "iframe" => &[("display", "inline-block")],
+        "img" | "svg" | "canvas" | "iframe" => &[("display", "inline-block")],
+        // A video is letterboxed in its box (Chromium's sheet; Remotion's
+        // <OffthreadVideo> measures the same).
+        "video" => &[("display", "inline-block"), ("objectFit", "contain")],
         // Chromium's own button: it takes nothing of the text around it.
         "button" => &[
             ("display", "inline-block"), ("fontSize", "13.3333px"), ("fontFamily", "Arial"), ("fontWeight", "normal"),

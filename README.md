@@ -288,9 +288,12 @@ Inside an `<svg>`, `<textPath>`, a `<tspan>` placed on its own,
 (`feTurbulence`, `feMorphology`, lighting…) or combines differently, and
 SVG's own animations (`<animate>`) stop the render, naming the element.
 
-Video and sound: `<Video>` and `<OffthreadVideo>` (the same thing in ngm)
-draw the file's frame at the time the frame calls for, laid out like an
-`<img>` (`object-fit` and the rest apply); `<Audio>` and the videos' sound
+Video and sound: `<Video>` and `<OffthreadVideo>` draw the file's frame
+at the time the frame calls for, laid out like an `<img>` (`object-fit`
+and the rest apply), letterboxed unless told otherwise, as in a browser.
+`<OffthreadVideo>`'s frames have the colors Remotion's own process gives
+them, pixel for pixel (8-bit 4:2:0 video: H.264, HEVC, VP9); `<Video>`
+and other videos come close to Chromium's. `<Audio>` and the videos' sound
 are mixed into an AAC track. `trimBefore`/`trimAfter` (and the older
 `startFrom`/`endAt`), `playbackRate`, `loop`, `muted` and `volume` (a number
 or a function of the frame) work as Remotion documents them. Files come from

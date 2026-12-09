@@ -17,6 +17,8 @@ use objc2::{class, msg_send, Encode, Encoding, RefEncode};
 use objc2_foundation::{NSError, NSString};
 use serde::Deserialize;
 
+use crate::yuv;
+
 /// The soundtrack's sample rate; samples are stereo, interleaved.
 pub const RATE: u32 = 48_000;
 
@@ -33,6 +35,38 @@ pub struct Info {
     ffmpeg: Option<FfInfo>,
     /// Quarter turns clockwise to show it upright.
     turns: u8,
+    samples: Samples,
+}
+
+/// How a video's samples are stored, as far as making them RGB goes.
+#[derive(Clone, Copy, Debug, Default)]
+struct Samples {
+    /// The YCbCr matrix the stream is tagged with.
+    matrix: Option<yuv::Matrix>,
+    /// Full range (0 to 255), as tagged; limited if not.
+    full: bool,
+    /// 8-bit 4:2:0 with no alpha: what `yuv` makes RGB as Remotion does.
+    plain: bool,
+}
+
+/// Whose decoding a video's frames are to look like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Decode {
+    /// Remotion's `<OffthreadVideo>`: frames made RGB by ffmpeg's swscale
+    /// (`yuv`), in Remotion's process.
+    Offthread,
+    /// Chromium's `<video>` (Remotion's `<Html5Video>`).
+    Browser,
+}
+
+impl Info {
+    /// How frames are made RGB for `decode`, where `yuv` does it: an
+    /// 8-bit 4:2:0 video for `<OffthreadVideo>`.
+    fn colors(&self, decode: Decode) -> Option<yuv::Colors> {
+        // The stream's own height, before it is turned upright.
+        let rows = if self.turns % 2 == 1 { self.width } else { self.height };
+        (decode == Decode::Offthread && self.samples.plain).then(|| yuv::Colors::remotion(self.samples.matrix, self.samples.full, rows))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -103,6 +137,7 @@ pub struct Frame {
 pub struct VideoReader {
     path: PathBuf,
     info: Info,
+    decode: Decode,
     inner: Option<Inner>,
     /// The frame shown last, by its time.
     shown: Option<(f64, Frame)>,
@@ -117,12 +152,12 @@ enum Inner {
 const SEEK_AHEAD: f64 = 2.0;
 
 impl VideoReader {
-    pub fn open(path: &Path) -> Result<VideoReader, String> {
+    pub fn open(path: &Path, decode: Decode) -> Result<VideoReader, String> {
         let info = info(path)?;
         if !info.video {
             return Err(format!("{}: no video track", path.display()));
         }
-        Ok(VideoReader { path: path.to_path_buf(), info, inner: None, shown: None })
+        Ok(VideoReader { path: path.to_path_buf(), info, decode, inner: None, shown: None })
     }
 
     pub fn info(&self) -> &Info {
@@ -155,10 +190,11 @@ impl VideoReader {
         };
         if restart {
             self.inner = None;
+            let colors = self.info.colors(self.decode);
             self.inner = Some(if self.info.ffmpeg.is_none() {
-                Inner::Av(av::Reader::video(&self.path, t, self.info.turns)?)
+                Inner::Av(av::Reader::video(&self.path, t, self.info.turns, colors)?)
             } else {
-                Inner::Ff(ff::Reader::video(&self.path, &self.info, t)?)
+                Inner::Ff(ff::Reader::video(&self.path, &self.info, t, colors)?)
             });
         }
         let inner = self.inner.as_mut().unwrap();
@@ -197,12 +233,12 @@ pub fn pcm(path: &Path) -> Result<Arc<Vec<f32>>, String> {
     Ok(samples)
 }
 
-/// BGRA rows to RGBA, turned `turns` quarter turns clockwise.
-fn to_rgba(src: &[u8], stride: usize, w: usize, h: usize, turns: u8) -> (Vec<u8>, u32, u32) {
+/// A `w` by `h` picture as RGBA, from what `pixel` gives for each place,
+/// turned `turns` quarter turns clockwise.
+fn turned(w: usize, h: usize, turns: u8, pixel: impl Fn(usize, usize) -> [u8; 4]) -> (Vec<u8>, u32, u32) {
     let (ow, oh) = if turns % 2 == 1 { (h, w) } else { (w, h) };
     let mut out = vec![0u8; ow * oh * 4];
     for y in 0..h {
-        let row = &src[y * stride..y * stride + w * 4];
         for x in 0..w {
             let (dx, dy) = match turns % 4 {
                 0 => (x, y),
@@ -210,15 +246,27 @@ fn to_rgba(src: &[u8], stride: usize, w: usize, h: usize, turns: u8) -> (Vec<u8>
                 2 => (w - 1 - x, h - 1 - y),
                 _ => (y, w - 1 - x),
             };
-            let s = &row[x * 4..x * 4 + 4];
-            let d = &mut out[(dy * ow + dx) * 4..][..4];
-            d[0] = s[2];
-            d[1] = s[1];
-            d[2] = s[0];
-            d[3] = s[3];
+            out[(dy * ow + dx) * 4..][..4].copy_from_slice(&pixel(x, y));
         }
     }
     (out, ow as u32, oh as u32)
+}
+
+/// BGRA rows to RGBA, turned `turns` quarter turns clockwise.
+fn to_rgba(src: &[u8], stride: usize, w: usize, h: usize, turns: u8) -> (Vec<u8>, u32, u32) {
+    turned(w, h, turns, |x, y| {
+        let s = &src[y * stride + x * 4..][..4];
+        [s[2], s[1], s[0], s[3]]
+    })
+}
+
+/// A 4:2:0 frame's samples as RGBA, as `tables` make them.
+fn yuv_to_rgba(planes: &yuv::Planes, tables: &yuv::Tables, w: usize, h: usize, turns: u8) -> (Vec<u8>, u32, u32) {
+    turned(w, h, turns, |x, y| {
+        let (l, cb, cr) = planes.at(x, y);
+        let [r, g, b] = tables.rgb(l, cb, cr);
+        [r, g, b, 255]
+    })
 }
 
 // ---------------------------------------------------------------- MP3 gapless
@@ -377,6 +425,10 @@ mod av {
         fn CVPixelBufferGetBytesPerRow(b: *mut c_void) -> usize;
         fn CVPixelBufferGetWidth(b: *mut c_void) -> usize;
         fn CVPixelBufferGetHeight(b: *mut c_void) -> usize;
+        fn CVPixelBufferGetPixelFormatType(b: *mut c_void) -> u32;
+        fn CVPixelBufferGetBaseAddressOfPlane(b: *mut c_void, plane: usize) -> *const u8;
+        fn CVPixelBufferGetBytesPerRowOfPlane(b: *mut c_void, plane: usize) -> usize;
+        fn CVPixelBufferGetHeightOfPlane(b: *mut c_void, plane: usize) -> usize;
     }
     #[link(name = "CoreMedia", kind = "framework")]
     unsafe extern "C" {
@@ -386,6 +438,8 @@ mod av {
         fn CMBlockBufferGetDataLength(b: *mut c_void) -> usize;
         fn CMBlockBufferCopyDataBytes(b: *mut c_void, offset: usize, len: usize, dest: *mut c_void) -> i32;
         fn CMAudioFormatDescriptionGetStreamBasicDescription(d: *const c_void) -> *const [u32; 10];
+        fn CMFormatDescriptionGetExtension(d: *const c_void, key: &NSString) -> *const AnyObject;
+        fn CMFormatDescriptionGetMediaSubType(d: *const c_void) -> u32;
     }
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
@@ -440,6 +494,45 @@ mod av {
         }
     }
 
+    /// How the track's samples are stored, from its format description: the
+    /// matrix it is tagged with (`ITU_R_709_2`, or H.273's number), its
+    /// range, and whether it is 8-bit 4:2:0 with no alpha (H.264 or HEVC,
+    /// 24 bits a pixel, 8 a component where it says).
+    unsafe fn samples(track: &AnyObject) -> Samples {
+        unsafe {
+            let descriptions: Retained<AnyObject> = msg_send![track, formatDescriptions];
+            let Some(first): Option<Retained<AnyObject>> = msg_send![&*descriptions, firstObject] else { return Samples::default() };
+            let d = Retained::as_ptr(&first) as *const c_void;
+            let get = |key: &str| CMFormatDescriptionGetExtension(d, &NSString::from_str(key)).as_ref();
+            let text = |key: &str| {
+                get(key).map(|v| {
+                    let t: Retained<NSString> = msg_send![v, description];
+                    t.to_string()
+                })
+            };
+            let number = |key: &str| {
+                get(key).map(|v| {
+                    let n: i64 = msg_send![v, longLongValue];
+                    n
+                })
+            };
+            let matrix = text("CVImageBufferYCbCrMatrix").and_then(|m| match m.as_str() {
+                "ITU_R_709_2" | "YCbCrMatrix#1" => Some(yuv::Matrix::Bt709),
+                "ITU_R_601_4" | "YCbCrMatrix#5" | "YCbCrMatrix#6" => Some(yuv::Matrix::Bt601),
+                "YCbCrMatrix#4" => Some(yuv::Matrix::Fcc),
+                "SMPTE_240M_1995" | "YCbCrMatrix#7" => Some(yuv::Matrix::Smpte240),
+                "ITU_R_2020" | "YCbCrMatrix#9" | "YCbCrMatrix#10" => Some(yuv::Matrix::Bt2020),
+                _ => None,
+            });
+            let codec = CMFormatDescriptionGetMediaSubType(d).to_be_bytes();
+            let plain = matches!(&codec, b"avc1" | b"avc3" | b"hvc1" | b"hev1")
+                && number("Depth").is_none_or(|n| n == 24)
+                && number("BitsPerComponent").is_none_or(|n| n == 8)
+                && number("ContainsAlphaChannel").is_none_or(|n| n == 0);
+            Samples { matrix, full: number("FullRangeVideo") == Some(1), plain }
+        }
+    }
+
     pub fn info(path: &Path) -> Result<Info, String> {
         autoreleasepool(|_| unsafe {
             let asset = asset(path);
@@ -449,8 +542,9 @@ mod av {
             if video.is_none() && audio.is_none() {
                 return Err("AVFoundation can't read it".to_string());
             }
-            let (mut width, mut height, mut fps, mut q) = (0, 0, 0.0, 0);
+            let (mut width, mut height, mut fps, mut q, mut kept) = (0, 0, 0.0, 0, Samples::default());
             if let Some(v) = &video {
+                kept = samples(v);
                 let size: CGSize = msg_send![&**v, naturalSize];
                 let t: CGAffineTransform = msg_send![&**v, preferredTransform];
                 let rate: f32 = msg_send![&**v, nominalFrameRate];
@@ -467,7 +561,7 @@ mod av {
                     seconds = n as f64 / rate as f64;
                 }
             }
-            Ok(Info { duration: seconds, width, height, fps, video: video.is_some(), audio: audio.is_some(), ffmpeg: None, turns: q })
+            Ok(Info { duration: seconds, width, height, fps, video: video.is_some(), audio: audio.is_some(), ffmpeg: None, turns: q, samples: kept })
         })
     }
 
@@ -513,6 +607,9 @@ mod av {
     pub struct Reader {
         track: Track,
         turns: u8,
+        /// For frames read as their 4:2:0 samples (`420v`, `420f`), made
+        /// RGB here; BGRA from AVFoundation if none.
+        tables: Option<yuv::Tables>,
         /// The frame at or before the last time asked, and the one after it.
         held: Option<(f64, SampleBuffer)>,
         ahead: Option<(f64, SampleBuffer)>,
@@ -535,10 +632,15 @@ mod av {
     }
 
     impl Reader {
-        pub fn video(path: &Path, from: f64, turns: u8) -> Result<Reader, String> {
-            let settings = dictionary(&[(unsafe { kCVPixelBufferPixelFormatTypeKey }, number_u32(u32::from_be_bytes(*b"BGRA")))]);
+        pub fn video(path: &Path, from: f64, turns: u8, colors: Option<yuv::Colors>) -> Result<Reader, String> {
+            let format = match colors {
+                Some(c) if c.full => *b"420f",
+                Some(_) => *b"420v",
+                None => *b"BGRA",
+            };
+            let settings = dictionary(&[(unsafe { kCVPixelBufferPixelFormatTypeKey }, number_u32(u32::from_be_bytes(format)))]);
             let track = open(path, unsafe { AVMediaTypeVideo }, settings, from)?;
-            Ok(Reader { track, turns, held: None, ahead: None, done: false, converted: None, from })
+            Ok(Reader { track, turns, tables: colors.map(yuv::Tables::new), held: None, ahead: None, done: false, converted: None, from })
         }
 
         /// Where the reader is: the time of the frame it holds.
@@ -593,11 +695,27 @@ mod av {
             let frame = unsafe {
                 let img = CMSampleBufferGetImageBuffer(s);
                 CVPixelBufferLockBaseAddress(img, 1);
-                let (w, h, stride) = (CVPixelBufferGetWidth(img), CVPixelBufferGetHeight(img), CVPixelBufferGetBytesPerRow(img));
-                let base = CVPixelBufferGetBaseAddress(img);
-                let src = std::slice::from_raw_parts(base, stride * h);
-                let (rgba, ow, oh) = to_rgba(src, stride, w, h, self.turns);
+                let (w, h) = (CVPixelBufferGetWidth(img), CVPixelBufferGetHeight(img));
+                let format = CVPixelBufferGetPixelFormatType(img).to_be_bytes();
+                let made = match (&self.tables, &format) {
+                    (Some(tables), b"420v" | b"420f") => {
+                        let plane = |i: usize| {
+                            let stride = CVPixelBufferGetBytesPerRowOfPlane(img, i);
+                            (std::slice::from_raw_parts(CVPixelBufferGetBaseAddressOfPlane(img, i), stride * CVPixelBufferGetHeightOfPlane(img, i)), stride)
+                        };
+                        let ((luma, luma_stride), (cbcr, stride)) = (plane(0), plane(1));
+                        let planes = yuv::Planes { luma, luma_stride, chroma: yuv::Chroma::Interleaved { cbcr, stride } };
+                        Ok(yuv_to_rgba(&planes, tables, w, h, self.turns))
+                    }
+                    (None, b"BGRA") => {
+                        let stride = CVPixelBufferGetBytesPerRow(img);
+                        let src = std::slice::from_raw_parts(CVPixelBufferGetBaseAddress(img), stride * h);
+                        Ok(to_rgba(src, stride, w, h, self.turns))
+                    }
+                    _ => Err(format!("AVFoundation gave frames as {}", String::from_utf8_lossy(&format))),
+                };
                 CVPixelBufferUnlockBaseAddress(img, 1);
+                let (rgba, ow, oh) = made?;
                 Frame { rgba: Arc::new(rgba), width: ow, height: oh }
             };
             self.converted = Some((ht, frame.clone()));
@@ -730,6 +848,12 @@ mod ff {
         #[serde(default)]
         codec_name: String,
         #[serde(default)]
+        pix_fmt: String,
+        #[serde(default)]
+        color_space: String,
+        #[serde(default)]
+        color_range: String,
+        #[serde(default)]
         width: u32,
         #[serde(default)]
         height: u32,
@@ -778,9 +902,14 @@ mod ff {
             .or_else(|| video.and_then(|v| v.duration.as_deref()))
             .and_then(|d| d.parse().ok())
             .unwrap_or(0.0);
-        let (mut width, mut height, mut fps, mut turns, mut decoder) = (0, 0, 0.0, 0, None);
+        let (mut width, mut height, mut fps, mut turns, mut decoder, mut samples) = (0, 0, 0.0, 0, None, Samples::default());
         if let Some(v) = video {
             (width, height) = (v.width, v.height);
+            samples = Samples {
+                matrix: yuv::Matrix::from_ffprobe(&v.color_space),
+                full: v.color_range == "pc" || v.pix_fmt == "yuvj420p",
+                plain: matches!(v.pix_fmt.as_str(), "yuv420p" | "yuvj420p"),
+            };
             fps = rate(&v.avg_frame_rate);
             if fps <= 0.0 {
                 fps = rate(&v.r_frame_rate);
@@ -796,7 +925,7 @@ mod ff {
                 (width, height) = (height, width);
             }
         }
-        Ok(Info { duration, width, height, fps, video: video.is_some(), audio, ffmpeg: Some(FfInfo { decoder }), turns })
+        Ok(Info { duration, width, height, fps, video: video.is_some(), audio, ffmpeg: Some(FfInfo { decoder }), turns, samples })
     }
 
     /// Frames from an ffmpeg process, at the video's own rate from a time on.
@@ -819,7 +948,9 @@ mod ff {
     }
 
     impl Reader {
-        pub fn video(path: &Path, info: &Info, from: f64) -> Result<Reader, String> {
+        /// Made RGB as `colors` say by swscale as Remotion has it (nearest
+        /// chroma, accurate rounding: `yuv`), or as ffmpeg does by default.
+        pub fn video(path: &Path, info: &Info, from: f64, colors: Option<yuv::Colors>) -> Result<Reader, String> {
             let fps = if info.fps > 0.0 { info.fps } else { 30.0 };
             let mut cmd = Command::new(program("ffmpeg")?);
             cmd.args(["-v", "error", "-nostdin"]);
@@ -827,7 +958,12 @@ mod ff {
                 cmd.args(["-c:v", d]);
             }
             cmd.args(["-ss", &format!("{from:.6}")]).arg("-i").arg(path);
-            cmd.args(["-an", "-sn", "-r", &format!("{fps}"), "-f", "rawvideo", "-pix_fmt", "rgba", "-"]);
+            cmd.args(["-an", "-sn", "-r", &format!("{fps}")]);
+            if let Some(c) = colors {
+                let range = if c.full { "pc" } else { "tv" };
+                cmd.args(["-vf", &format!("scale=in_color_matrix={}:in_range={range}:flags=neighbor+accurate_rnd,format=rgba", c.matrix.ffmpeg())]);
+            }
+            cmd.args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"]);
             let child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("ffmpeg: {e}"))?;
             Ok(Reader { child, from, fps, size: (info.width, info.height), read: 0, held: None, done: false })
         }

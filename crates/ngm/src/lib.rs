@@ -12,3 +12,4 @@ pub mod gpu;
 pub mod render;
 pub mod script;
 pub mod text;
+pub mod yuv;

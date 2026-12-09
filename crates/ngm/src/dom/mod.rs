@@ -1127,8 +1127,11 @@ impl<'d> Builder<'d, '_> {
                 let path = crate::media::resolve(&src, &self.assets.public)?;
                 let info = crate::media::info(&path)?;
                 let time = el.attr("data-ngm-time").and_then(|t| t.parse::<f64>().ok()).unwrap_or(0.0);
+                // Whose decoding its frames look like: Remotion's
+                // <OffthreadVideo>, or Chromium's <video>.
+                let decode = if el.attr("data-ngm-decode").as_deref() == Some("offthread") { "offthread" } else { "browser" };
                 let (w, h) = (info.width, info.height);
-                (Kind::Image(el, format!("ngm-video:{time}|{}", path.display()), (w, h)), Some(Measure::Natural(w as f32, h as f32)))
+                (Kind::Image(el, format!("ngm-video:{time}|{decode}|{}", path.display()), (w, h)), Some(Measure::Natural(w as f32, h as f32)))
             }
             "svg" => {
                 let (w, h) = svg::natural_size(el);

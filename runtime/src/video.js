@@ -182,7 +182,13 @@ export function Video(props) {
   return m && h("video", { ...own(props), ...m });
 }
 
-export const OffthreadVideo = Video;
+/** As <Video>, its frames made RGB as Remotion's own process makes them
+ * (Chromium's <video> does it differently). */
+export function OffthreadVideo(props) {
+  const m = useMedia("OffthreadVideo", props);
+  return m && h("video", { ...own(props), ...m, "data-ngm-decode": "offthread" });
+}
+
 export const Html5Video = Video;
 export const Html5Audio = Audio;
 

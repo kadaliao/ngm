@@ -525,15 +525,17 @@ impl Painter {
     /// A picture file, decoded the first time a frame shows it.
     fn image(&mut self, src: &str) -> Result<ImageBrush, String> {
         if let Some(rest) = src.strip_prefix("ngm-video:") {
-            let (time, path) = rest.split_once('|').ok_or("a video source without a time")?;
+            let (time, rest) = rest.split_once('|').ok_or("a video source without a time")?;
+            let (decode, path) = rest.split_once('|').ok_or("a video source without its decoding")?;
             let time: f64 = time.parse().map_err(|_| format!("video time {time:?}"))?;
-            let readers = self.videos.entry(path.to_string()).or_default();
+            let decode = if decode == "offthread" { crate::media::Decode::Offthread } else { crate::media::Decode::Browser };
+            let readers = self.videos.entry(rest.to_string()).or_default();
             // The reader that gets there by reading on; or a new one; past a
             // few, the one used longest ago seeks.
             let i = match readers.iter().position(|(r, _)| r.reaches(time)) {
                 Some(i) => i,
                 None if readers.len() < 4 => {
-                    readers.push((crate::media::VideoReader::open(std::path::Path::new(path))?, None));
+                    readers.push((crate::media::VideoReader::open(std::path::Path::new(path), decode)?, None));
                     readers.len() - 1
                 }
                 None => 0,

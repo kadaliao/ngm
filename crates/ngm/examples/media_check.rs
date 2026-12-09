@@ -14,7 +14,7 @@ fn main() {
                 continue;
             }
         }
-        if let Ok(mut r) = ngm::media::VideoReader::open(path) {
+        if let Ok(mut r) = ngm::media::VideoReader::open(path, ngm::media::Decode::Offthread) {
             let mut n = 0;
             for k in 0..60 {
                 let f = r.frame_at(k as f64 / 30.0).unwrap();

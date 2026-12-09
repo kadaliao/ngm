@@ -80,6 +80,8 @@ crates/ngm/src/
                      Chromium's macOS font metric quirks
   fonts.rs google.rs fetch.rs   @font-face, Google Fonts, downloads (curl)
   media.rs           video/audio decoding: AVFoundation (objc2), ffmpeg
+  yuv.rs             video samples to RGB as Remotion's process makes them
+                     (swscale's tables)
   render/            Vello painter, effect layers (compute), output (YUV)
   encode/            pipeline.rs (threads, chunks, hybrid VT+x264,
                      Preview), vt.rs, x264.rs, mp4.rs (mux), audio.rs (mix),
@@ -161,7 +163,7 @@ until explained:
 | Showcase | bench/tailwind (v4) | 60 | 0.41 |
 | Showcase | bench/tailwind3 | 60 | 0.40 |
 | Type | bench/fonts | 60 | 0.29 |
-| Media | bench/media | 60 | 4.45 |
+| Media | bench/media | 60 | 0.49 |
 | Chart | bench/data | 80 | 0.05 |
 | Families | bench/data | 0 | 0.23 |
 | Compositing | bench/remotion | 30 | 0.18 |
@@ -184,11 +186,7 @@ until explained:
 | Lists | bench/remotion | 0 | 0.15 |
 | Patterns | bench/remotion | 0 | 0.16 |
 
-The largest left is Media: ngm's frames of its video are a level or two
-brighter than those Remotion extracts. It rose from 3.82 to 4.45 when
-its faded video became one draw, as Chromium draws a faded picture
-(measured with a scaled picture: 76% of pixels exact through a layer,
-88% as one draw). `bench/media` needs its files
+The largest left are Decorations and Dense. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
 (Remotion tuned: `--concurrency=8 --gl=angle`). Timings on a busy machine
 are noise: look at `uptime` first.
@@ -775,6 +773,22 @@ are noise: look at `uptime` first.
   by their font's bounding box, decorations, strokes; the layout box
   cut the tops of faded text whose line height was smaller than its
   glyphs).
+- **`<OffthreadVideo>`'s frames are swscale's**, measured: Remotion's
+  process makes them RGB as ffmpeg's swscale does with nearest chroma and
+  accurate rounding (`flags=neighbor+accurate_rnd`), and Chromium draws
+  them as pictures. `yuv.rs` makes swscale's tables (a luma ramp; chroma
+  moves the index by whole steps, so white is 253) and is checked against
+  ffmpeg on all 16.7M samples, for each matrix and range (an ignored
+  test). The matrix and range are the stream's tags; with no matrix,
+  BT.709 from 720 rows up, BT.601 below. AVFoundation hands over its
+  4:2:0 planes (`420v`, `420f`) untouched; ffmpeg is given the same scale
+  filter. Every pixel of every probe matched (H.264, HEVC, VP9, tagged or
+  not, either range). Videos with more bits, other chroma or alpha, and
+  `<Video>` (Chromium's own decoding, chroma interpolated) are made RGB by
+  AVFoundation or ffmpeg as before. A video is letterboxed in its box
+  (`object-fit: contain`, Chromium's sheet), `<OffthreadVideo>` too:
+  stretched to fill, the clip in Media was 8/255 off. Media went from
+  4.45 to 0.49.
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma
