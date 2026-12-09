@@ -6,7 +6,8 @@ import { AbsoluteFill } from "remotion";
 // radial gradients with two radii, shadows blurred far (alone in their
 // layer, so drawn smaller), numbers as JavaScript writes them (1.2e-16),
 // an <svg> that glows through its own style, a spaced title of letters
-// each in its own box, a terminal's line of spans with white space kept.
+// each in its own box, a terminal's line of spans with white space kept
+// and a cursor 1ch wide.
 
 const tile: React.CSSProperties = { position: "absolute", width: 600, height: 330 };
 const card: React.CSSProperties = { position: "absolute", width: 380, height: 250, background: "#f4efe6", borderRadius: 24 };
@@ -71,6 +72,7 @@ export const Motifs: React.FC = () => (
         <span style={{ color: "#1d4ed8" }}>~/app</span>
         <span> % </span>
         <span>ls</span>
+        <span style={{ width: "1ch", height: 26, flexShrink: 0, marginLeft: "0.5ex", background: "#123" }} />
       </div>
       <div style={{ position: "absolute", left: 330, top: 236, fontFamily: "Arial", fontSize: 24, color: "#123", background: "#fde68a" }}>
         one

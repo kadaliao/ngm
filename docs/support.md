@@ -34,6 +34,10 @@ pixel. The current difference for each is in
   (against the video's size), `@supports`, `@import`, `@property`.
 - Colors: names, hex, `rgb()`, `hsl()`, `oklch()`, `color-mix()` and the
   rest; `calc()`, `min()`, `max()`, `clamp()`; custom properties and `var()`.
+- Lengths in `px`, `em`, `rem`, `%`, the viewport's units (`vw`, `vh`,
+  `vmin`, `vmax`, and their `s`, `l` and `d` forms), `pt`, `pc`, `in`,
+  `cm`, `mm`, `Q`, and the font's `ch` and `ex` as Chromium measures them.
+  The others (`lh`, `cap`, `ic`, `cqw`…) stop the render.
 - CSS that Chromium drops (a misspelled value, an unknown function) is
   dropped the same way; which values Chromium takes is checked against
   Chromium itself.

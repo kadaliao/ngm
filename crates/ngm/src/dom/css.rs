@@ -57,16 +57,22 @@ impl Expr {
                 "px" => *v,
                 "em" => v * u.font_size as f64,
                 "rem" => v * u.root_font_size as f64,
-                "vw" => v / 100.0 * u.viewport.0 as f64,
-                "vh" => v / 100.0 * u.viewport.1 as f64,
-                "vmin" => v / 100.0 * u.viewport.0.min(u.viewport.1) as f64,
-                "vmax" => v / 100.0 * u.viewport.0.max(u.viewport.1) as f64,
+                // A video's viewport is one size: the small, large and
+                // dynamic ones are it.
+                "vw" | "svw" | "lvw" | "dvw" => v / 100.0 * u.viewport.0 as f64,
+                "vh" | "svh" | "lvh" | "dvh" => v / 100.0 * u.viewport.1 as f64,
+                "vmin" | "svmin" | "lvmin" | "dvmin" => v / 100.0 * u.viewport.0.min(u.viewport.1) as f64,
+                "vmax" | "svmax" | "lvmax" | "dvmax" => v / 100.0 * u.viewport.0.max(u.viewport.1) as f64,
+                // Where the font isn't known (a media query): CSS's
+                // fallback. In a style they are px by now (`style.rs`,
+                // `font_relative`).
                 "ch" | "ex" => v * 0.5 * u.font_size as f64,
                 "pt" => v * 4.0 / 3.0,
                 "pc" => v * 16.0,
                 "in" => v * 96.0,
                 "cm" => v * 96.0 / 2.54,
                 "mm" => v * 96.0 / 25.4,
+                "q" => v * 96.0 / 101.6,
                 "deg" => v.to_radians(),
                 "rad" => *v,
                 "grad" => v * std::f64::consts::PI / 200.0,
@@ -402,26 +408,31 @@ pub fn length(s: &str) -> Option<Length> {
     if is_math(s) {
         return expr(s).map(|e| Length::Calc(Arc::new(e)));
     }
-    if let Some(v) = s.strip_suffix("px") {
-        return number(v).map(Length::Px);
-    }
     if let Some(v) = s.strip_suffix('%') {
         return number(v).map(Length::Percent);
     }
-    if let Some(v) = s.strip_suffix("rem") {
-        return number(v).map(Length::Rem);
-    }
-    if let Some(v) = s.strip_suffix("em") {
-        return number(v).map(Length::Em);
-    }
-    if let Some(v) = s.strip_suffix("vw") {
-        return number(v).map(Length::Vw);
-    }
-    if let Some(v) = s.strip_suffix("vh") {
-        return number(v).map(Length::Vh);
-    }
-    if let Some(v) = s.strip_suffix("pt") {
-        return number(v).map(|v| Length::Px(v * 4.0 / 3.0));
+    // A number and its unit. `ch` and `ex` are px by the time a style is
+    // read (`style.rs`, `font_relative`); a video's viewport is one
+    // size, so its small, large and dynamic units are the plain ones.
+    let i = s.len() - s.bytes().rev().take_while(u8::is_ascii_alphabetic).count();
+    if i > 0 && i < s.len() {
+        let (v, unit) = (number(&s[..i])?, s[i..].to_ascii_lowercase());
+        return match unit.as_str() {
+            "px" => Some(Length::Px(v)),
+            "em" => Some(Length::Em(v)),
+            "rem" => Some(Length::Rem(v)),
+            "vw" | "svw" | "lvw" | "dvw" => Some(Length::Vw(v)),
+            "vh" | "svh" | "lvh" | "dvh" => Some(Length::Vh(v)),
+            "vmin" | "svmin" | "lvmin" | "dvmin" => Some(Length::Calc(Arc::new(Expr::Dim(v as f64, "vmin".into())))),
+            "vmax" | "svmax" | "lvmax" | "dvmax" => Some(Length::Calc(Arc::new(Expr::Dim(v as f64, "vmax".into())))),
+            "pt" => Some(Length::Px(v * 4.0 / 3.0)),
+            "pc" => Some(Length::Px(v * 16.0)),
+            "in" => Some(Length::Px(v * 96.0)),
+            "cm" => Some(Length::Px(v * 96.0 / 2.54)),
+            "mm" => Some(Length::Px(v * 96.0 / 25.4)),
+            "q" => Some(Length::Px(v * 96.0 / 101.6)),
+            _ => None,
+        };
     }
     number(s).filter(|v| *v == 0.0 || !s.is_empty()).map(Length::Px)
 }
@@ -1227,6 +1238,26 @@ mod tests {
         // Tailwind v4's blue-500.
         assert!(close(color("oklch(62.3% 0.214 259.815)").unwrap(), [0.169, 0.498, 1.0, 1.0]), "{:?}", color("oklch(62.3% 0.214 259.815)"));
         assert_eq!(color("nonsense"), None);
+    }
+
+    #[test]
+    fn length_units() {
+        let u = Units { font_size: 20.0, root_font_size: 16.0, viewport: (1000.0, 500.0) };
+        let px = |v: &str| length(v).and_then(|l| l.px(&u, 200.0));
+        assert_eq!(px("10vmin"), Some(50.0));
+        assert_eq!(px("10vmax"), Some(100.0));
+        assert_eq!(px("10dvh"), Some(50.0));
+        assert_eq!(px("10svw"), Some(100.0));
+        assert_eq!(px("1in"), Some(96.0));
+        assert_eq!(px("2pc"), Some(32.0));
+        assert_eq!(px("2.54cm"), Some(96.0));
+        assert_eq!(px("25.4MM"), Some(96.0));
+        assert_eq!(px("-1in"), Some(-96.0));
+        assert_eq!(px("1e1px"), Some(10.0));
+        assert_eq!(px("10"), Some(10.0));
+        assert_eq!(px("10furlongs"), None);
+        assert_eq!(px("in"), None);
+        assert_eq!(px("calc(10vmin + 1in)"), Some(146.0));
     }
 
     #[test]

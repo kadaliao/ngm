@@ -1365,6 +1365,11 @@ impl Computed {
 
     /// An element's style, from its parent's, its tag and its declarations.
     pub fn of(parent: &Computed, tag: &str, own: &[(String, String)], viewport: (f32, f32)) -> Computed {
+        Computed::made(parent, tag, own, viewport, false)
+    }
+
+    /// `of`; `font_only`: for the font alone, of its font properties.
+    fn made(parent: &Computed, tag: &str, own: &[(String, String)], viewport: (f32, f32), font_only: bool) -> Computed {
         // Custom properties first: other values refer to them.
         let registry = &parent.registry;
         let mut vars = parent.vars.clone();
@@ -1417,6 +1422,27 @@ impl Computed {
                     Some(false) if v.contains("var(") => expand(k, "unset", &mut decls),
                     Some(false) => {}
                     _ => expand(k, &sub, &mut decls),
+                }
+            }
+        }
+
+        // `ch` and `ex` are of the element's font, made px here, where
+        // the font is known: its font properties alone give it (the
+        // font size's own are of its parent's font).
+        if decls.values().any(|v| has_font_units(v)) {
+            if let Some(v) = decls.get("fontSize").filter(|v| has_font_units(v)) {
+                let (ch, ex) = font_units(parent);
+                if let Some(px) = font_relative(v, ch, ex) {
+                    decls.insert("fontSize".into(), px);
+                }
+            }
+            if !font_only {
+                let fonts: Vec<(String, String)> = own.iter().filter(|(k, _)| k.starts_with("--") || k.starts_with("font")).cloned().collect();
+                let (ch, ex) = font_units(&Computed::made(parent, tag, &fonts, viewport, true));
+                for v in decls.values_mut() {
+                    if let Some(px) = Some(&*v).filter(|v| has_font_units(v)).and_then(|v| font_relative(v, ch, ex)) {
+                        *v = px;
+                    }
                 }
             }
         }
@@ -1923,6 +1949,130 @@ fn relative_size(v: &str) -> Option<f32> {
     p.trim().strip_suffix('%').and_then(css::number).map(|n| n / 100.0)
 }
 
+/// A font at a size, as `ch` and `ex` depend on it.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct FontKey {
+    pub family: Rc<str>,
+    pub italic: bool,
+    /// The weight, stretch and size, as bits.
+    pub weight: u32,
+    pub stretch: u32,
+    pub size: u32,
+}
+
+thread_local! {
+    /// What `ch` and `ex` are in the fonts met so far, in px, and the
+    /// fonts they were wanted in and not known.
+    static FONT_UNITS: std::cell::RefCell<(HashMap<FontKey, (f32, f32)>, Vec<FontKey>)> = Default::default();
+}
+
+/// `ch` and `ex` in a style's font, in px. The text engine has them, and
+/// styles are made without it: a font not asked about before is noted
+/// (`wanted_fonts`) and CSS's fallback given, half the size, for
+/// `dom::lower` to measure it and lower the page again.
+fn font_units(c: &Computed) -> (f32, f32) {
+    let key = FontKey { family: c.font_family.clone(), italic: c.italic, weight: c.font_weight.to_bits(), stretch: c.font_stretch.to_bits(), size: c.font_size.to_bits() };
+    FONT_UNITS.with(|f| {
+        let (known, wanted) = &mut *f.borrow_mut();
+        known.get(&key).copied().unwrap_or_else(|| {
+            if !wanted.contains(&key) {
+                wanted.push(key);
+            }
+            (c.font_size / 2.0, c.font_size / 2.0)
+        })
+    })
+}
+
+/// The fonts whose `ch` and `ex` styles wanted and didn't have.
+pub fn wanted_fonts() -> Vec<FontKey> {
+    FONT_UNITS.with(|f| std::mem::take(&mut f.borrow_mut().1))
+}
+
+/// A font's `ch` and `ex`, in px, for the styles made from here on.
+pub fn learn_font(key: FontKey, units: (f32, f32)) {
+    FONT_UNITS.with(|f| f.borrow_mut().0.insert(key, units));
+}
+
+/// Whether a value may hold a length in `ch` or `ex`: a quick look,
+/// `font_relative` decides.
+fn has_font_units(v: &str) -> bool {
+    v.as_bytes().windows(3).any(|w| (w[0].is_ascii_digit() || w[0] == b'.') && matches!([w[1].to_ascii_lowercase(), w[2].to_ascii_lowercase()], [b'c', b'h'] | [b'e', b'x']))
+}
+
+/// A value with its `ch` and `ex` lengths in px; None if it has none.
+/// Strings, url() and names are passed over (`col1ch` is a name).
+fn font_relative(v: &str, ch: f32, ex: f32) -> Option<String> {
+    let b = v.as_bytes();
+    let name = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'-' || c >= 0x80;
+    let digit = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
+    let (mut out, mut copied, mut i) = (String::new(), 0, 0);
+    while i < b.len() {
+        match b[i] {
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                while i < b.len() && b[i] != q {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            c if c.is_ascii_alphabetic() || c == b'_' || c == b'#' || c >= 0x80 || (c == b'-' && b.get(i + 1).is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, b'-' | b'_'))) => {
+                let start = i;
+                i += 1;
+                while i < b.len() && name(b[i]) {
+                    i += 1;
+                }
+                if v[start..i].eq_ignore_ascii_case("url") && b.get(i) == Some(&b'(') {
+                    while i < b.len() && b[i] != b')' {
+                        i += 1;
+                    }
+                }
+            }
+            c if c.is_ascii_digit() || (c == b'.' && digit(i + 1)) => {
+                let start = i;
+                while digit(i) {
+                    i += 1;
+                }
+                if b.get(i) == Some(&b'.') && digit(i + 1) {
+                    i += 1;
+                    while digit(i) {
+                        i += 1;
+                    }
+                }
+                if matches!(b.get(i), Some(b'e' | b'E')) {
+                    let signed = if matches!(b.get(i + 1), Some(b'+' | b'-')) { i + 2 } else { i + 1 };
+                    if digit(signed) {
+                        i = signed;
+                        while digit(i) {
+                            i += 1;
+                        }
+                    }
+                }
+                let number = i;
+                while i < b.len() && name(b[i]) {
+                    i += 1;
+                }
+                let unit = &v[number..i];
+                let one = if unit.eq_ignore_ascii_case("ch") {
+                    ch
+                } else if unit.eq_ignore_ascii_case("ex") {
+                    ex
+                } else {
+                    continue;
+                };
+                let Ok(n) = v[start..number].parse::<f64>() else { continue };
+                out.push_str(&v[copied..start]);
+                out.push_str(&format!("{}px", n * one as f64));
+                copied = i;
+            }
+            _ => i += 1,
+        }
+    }
+    (copied > 0).then(|| {
+        out.push_str(&v[copied..]);
+        out
+    })
+}
+
 fn font_size(v: &str, parent: f32, root: f32, viewport: (f32, f32)) -> Option<f32> {
     match v {
         "smaller" => return Some(parent / 1.2),
@@ -1969,6 +2119,42 @@ pub(crate) fn font_family(v: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ch_and_ex_become_px() {
+        let px = |v: &str| font_relative(v, 10.0, 5.0);
+        assert_eq!(px("2ch").as_deref(), Some("20px"));
+        assert_eq!(px("-1.5ex").as_deref(), Some("-7.5px"));
+        assert_eq!(px(".5CH").as_deref(), Some("5px"));
+        assert_eq!(px("calc(100% - 3ch)").as_deref(), Some("calc(100% - 30px)"));
+        assert_eq!(px("1ch 2px 3ex").as_deref(), Some("10px 2px 15px"));
+        assert_eq!(px("1e1ch").as_deref(), Some("100px"));
+        // Names, strings, url() and other units are left alone.
+        for v in ["col1ch", "\"2ch\"", "url(a/2ch)", "#1ec", "2chx", "10px", "ex-height 0.5", "--w2ch"] {
+            assert!(!has_font_units(v) || px(v).is_none(), "{v}: {:?}", px(v));
+        }
+        assert_eq!(px("\"1ch\" 1ch").as_deref(), Some("\"1ch\" 10px"));
+    }
+
+    #[test]
+    fn a_style_reads_ch_in_its_own_font() {
+        let root = Computed::root();
+        let own = |list: &[(&str, &str)]| list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+        let key = |family: &str, size: f32| FontKey { family: family.into(), italic: false, weight: 400f32.to_bits(), stretch: 1f32.to_bits(), size: size.to_bits() };
+        wanted_fonts();
+        // Not known yet: CSS's fallback, and the font is asked for.
+        let first = Computed::of(&root, "div", &own(&[("fontFamily", "Test Mono"), ("fontSize", "20px"), ("width", "10ch")]), (100.0, 100.0));
+        assert_eq!(first.get("width"), Some("100px"));
+        assert_eq!(wanted_fonts(), vec![key("Test Mono", 20.0)]);
+        // Once measured, it is the font's; the element's own font, at its size.
+        learn_font(key("Test Mono", 20.0), (12.0, 9.0));
+        let again = Computed::of(&root, "div", &own(&[("fontFamily", "Test Mono"), ("fontSize", "20px"), ("width", "10ch"), ("height", "calc(2ex + 1px)")]), (100.0, 100.0));
+        assert_eq!((again.get("width"), again.get("height")), (Some("120px"), Some("calc(18px + 1px)")));
+        assert!(wanted_fonts().is_empty());
+        // A font size in ch is of the parent's font.
+        let child = Computed::of(&again, "span", &own(&[("fontSize", "2ch")]), (100.0, 100.0));
+        assert_eq!(child.font_size, 24.0);
+    }
 
     #[test]
     fn spacing_trim_values() {

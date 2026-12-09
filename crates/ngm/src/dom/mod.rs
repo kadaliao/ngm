@@ -1788,6 +1788,26 @@ impl Memo {
 /// Lays out one frame's elements in a `width` by `height` viewport and
 /// turns them into drawing nodes.
 pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles, width: f32, height: f32) -> Result<Vec<Node>, String> {
+    // Lengths in `ch` and `ex` are of a font, which the text engine
+    // knows and styles are made without: the fonts they were wanted in
+    // (`style::wanted_fonts`) are measured, and the page lowered again.
+    // Once for each such font and size in a render.
+    for _ in 0..8 {
+        let out = lower_once(dom, text, assets, styles, width, height);
+        let wanted = style::wanted_fonts();
+        if wanted.is_empty() {
+            return out;
+        }
+        for key in wanted {
+            let units = text.font_units(&key.family, f32::from_bits(key.size), f32::from_bits(key.weight), key.italic, f32::from_bits(key.stretch));
+            style::learn_font(key, units);
+        }
+        MEMO.with(|m| *m.borrow_mut() = Memo::default());
+    }
+    lower_once(dom, text, assets, styles, width, height)
+}
+
+fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles, width: f32, height: f32) -> Result<Vec<Node>, String> {
     let env = Env { viewport: (width, height) };
     // <style> elements add to the page's sheets.
     let mut inline_sheets = Vec::new();

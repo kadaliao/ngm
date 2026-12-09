@@ -258,6 +258,9 @@ pub fn check(name: &str, value: &str, cx: &Context) -> Result<(), String> {
     if lower.contains("attr(") && name != "content" {
         return cant("attr() isn't substituted");
     }
+    if let Some(unit) = unit_not_done(&lower) {
+        return cant(&format!("lengths in `{unit}` aren't worked out; use px, em or a viewport unit"));
+    }
     let words: Vec<&str> = lower.split_whitespace().collect();
     // The list-item counter numbers list items' markers.
     if matches!(name, "counterReset" | "counterIncrement" | "counterSet") {
@@ -766,6 +769,36 @@ fn split_unit(s: &str) -> (&str, &str) {
     (&s[..end], &s[end..])
 }
 
+/// The length unit in a value that ngm doesn't work out, if it has one:
+/// those of the line height, the root's font, the font's capitals and
+/// ideographs, the writing direction and containers. The rest are read
+/// (`css::length`; `ch` and `ex` in `style.rs`).
+fn unit_not_done(lower: &str) -> Option<&'static str> {
+    const NOT_DONE: &[&str] = &[
+        "lh", "rlh", "rex", "rch", "cap", "rcap", "ic", "ric", "vi", "vb", "svi", "svb", "lvi", "lvb", "dvi", "dvb", "cqw",
+        "cqh", "cqi", "cqb", "cqmin", "cqmax",
+    ];
+    // Not a digit before a letter anywhere: no length with a unit.
+    if !lower.as_bytes().windows(2).any(|w| w[0].is_ascii_digit() && w[1].is_ascii_lowercase()) {
+        return None;
+    }
+    let mut quote = None;
+    let mut outside = |c: char| {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => return false,
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None => return true,
+        }
+        false
+    };
+    let bare: String = lower.chars().map(|c| (c, outside(c))).map(|(c, out)| if out { c } else { ' ' }).collect();
+    bare.split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')' | '/' | '*')).find_map(|token| {
+        let (number, unit) = split_unit(token);
+        NOT_DONE.iter().find(|u| !number.is_empty() && **u == unit).copied()
+    })
+}
+
 /// One quoted string.
 fn is_string(s: &str) -> bool {
     strings(s).is_some_and(|ss| ss.len() == 1)
@@ -1198,6 +1231,21 @@ mod tests {
 
     fn base() -> Context<'static> {
         Context { keyframes: &|n| n == "spin", page: false, fixed: (false, false) }
+    }
+
+    #[test]
+    fn lengths_in_units_not_worked_out_stop() {
+        let cx = base();
+        assert_eq!(check("height", "2lh", &cx).unwrap_err(), "ngm can't do `height: 2lh` yet (lengths in `lh` aren't worked out; use px, em or a viewport unit)");
+        assert!(check("width", "calc(50cqw - 1px)", &cx).is_err());
+        assert!(check("padding", "1px 2ic", &cx).is_err());
+        assert!(check("width", "10ch", &cx).is_ok());
+        assert!(check("width", "50vmin", &cx).is_ok());
+        assert!(check("width", "100dvh", &cx).is_ok());
+        // Not lengths: a string, a name, a time.
+        assert!(check("content", "\"2lh 3ic\"", &cx).is_ok());
+        assert!(check("gridArea", "a1lh", &cx).is_ok());
+        assert!(check("lineHeight", "1.5", &cx).is_ok());
     }
 
     #[test]

@@ -24,6 +24,7 @@
 - 样式表来源：CSS 文件、CSS modules、`<style>` 元素、Tailwind 3 和 4、内联样式。
 - 选择器：`:is`、`:where`、`:not`、`:has`、`:nth-child`、属性选择器、组合符；优先级、`@layer`、`!important`、嵌套、`@media`（按视频尺寸判断）、`@supports`、`@import`、`@property`。
 - 颜色：颜色名、十六进制、`rgb()`、`hsl()`、`oklch()`、`color-mix()` 等；`calc()`、`min()`、`max()`、`clamp()`；自定义属性和 `var()`。
+- 长度单位：`px`、`em`、`rem`、`%`、视口单位（`vw`、`vh`、`vmin`、`vmax`，以及带 `s`、`l`、`d` 前缀的写法）、`pt`、`pc`、`in`、`cm`、`mm`、`Q`，还有跟字体走的 `ch` 和 `ex`，数值和 Chromium 量出来的一致。其余单位（`lh`、`cap`、`ic`、`cqw` 等）会让渲染停下。
 - Chromium 会丢弃的 CSS（拼错的值、不认识的函数），ngm 也同样丢弃；Chromium 接受哪些值，是拿 Chromium 本身核对过的。
 
 ## 布局

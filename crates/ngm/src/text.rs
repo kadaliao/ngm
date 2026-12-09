@@ -1262,6 +1262,48 @@ impl Text {
         Ok(LineMetrics { width: lm.advance as f64, ink, ascent, descent, em_ascent: em.0, em_descent: em.1, baseline })
     }
 
+    /// What `ch` and `ex` are in a font at a size, in px, as Chromium has
+    /// them on macOS (measured): the advance of the font's 0, unrounded,
+    /// half the size where it has none; how far its x's outline rises,
+    /// else its x-height, else 0.56 of its ascent. The font is the first
+    /// of the families that there is (the one a space is in).
+    pub fn font_units(&mut self, family: &str, size: f32, weight: f32, italic: bool, stretch: f32) -> (f32, f32) {
+        use skrifa::MetadataProvider;
+        use skrifa::raw::TableProvider;
+        let fallback = (size / 2.0, size / 2.0);
+        let spec = serde_json::json!({ "text": " ", "font": family, "size": size, "weight": weight, "italic": italic, "stretch": stretch });
+        let Ok(node) = serde_json::from_value::<TextNode>(spec) else { return fallback };
+        let layout = self.layout(&node);
+        let run = layout.lines().next().and_then(|line| {
+            line.items().find_map(|i| match i {
+                PositionedLayoutItem::GlyphRun(r) => Some(r),
+                _ => None,
+            })
+        });
+        let Some(run) = run else { return fallback };
+        let r = run.run();
+        let data = r.font();
+        let Ok(font) = skrifa::FontRef::from_index(data.data.as_ref(), data.index) else { return fallback };
+        let Ok(head) = font.head() else { return fallback };
+        let k = r.font_size() / head.units_per_em() as f32;
+        // The glyphs as the font has them: not shaped (the system font's
+        // tracking isn't in its 0's advance), not emboldened.
+        let outlines = Outlines { synthesis: Default::default(), ..Outlines::new(r, None) };
+        let location = skrifa::instance::LocationRef::new(&outlines.coords);
+        let map = font.charmap();
+        let ch = map.map('0').and_then(|g| font.glyph_metrics(skrifa::instance::Size::unscaled(), location).advance_width(g)).map_or(size / 2.0, |a| a * k);
+        let m = r.font_metrics();
+        let ex = map
+            .map('x')
+            .and_then(|g| outlines.get(g.to_u32()))
+            .filter(|p| !p.elements().is_empty())
+            .map(|p| p.bounding_box().y1 as f32 * k)
+            .filter(|x| *x > 0.0)
+            .or(m.x_height.filter(|x| *x > 0.0))
+            .unwrap_or(m.ascent * 0.56);
+        (ch, ex)
+    }
+
     /// The ascent, descent and x-height of the font of the text's first
     /// glyphs, unrounded.
     pub fn font_metrics(&mut self, node: &TextNode) -> Option<(f64, f64, Option<f64>)> {

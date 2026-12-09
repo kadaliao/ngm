@@ -569,6 +569,24 @@ machine are noise: look at `uptime` first.
   a flex or grid box it is nothing, as CSS has it, but a `<br>` there is
   text: it breaks the text around it, in one item, and alone it is an
   item a line tall.
+- **`ch` and `ex`, measured from Chromium** (`style.rs` `font_relative`,
+  `text.rs` `font_units`): `ch` is the advance of the 0 of the element's
+  first font that there is, unrounded and unshaped (the system font's
+  tracking isn't in it; at its optical size, so it isn't a multiple of
+  the size), half the size without one; `ex` is how far that font's x
+  rises (its outline's top, not emboldened), else its x-height, else
+  0.56 of its ascent. 119 of 120 probed (12 fonts; sizes, bold, italic)
+  come out to the pixel over ten of them; Monaco made bold gets 0.56 of
+  its ascent in Chromium. A style is made without the text engine, so
+  its `ch` and `ex` lengths are made px when it is computed
+  (`Computed::made`, from the font its font properties alone give), from
+  what is known of fonts (`FONT_UNITS`); a font not met before is noted,
+  and `dom::lower` has the text engine measure it and lowers the page
+  again, once per font and size in a render. Until then both were half
+  the size inside `calc()`, and outside it the declaration was dropped
+  without a word, as were `vmin`, `vmax`, `in`, `cm`, `mm` and `pc`: a
+  terminal's cursor `1ch` wide wasn't there. Units still not worked out
+  (`lh`, `cap`, `ic`, `cqw`…) stop the render (`support::unit_not_done`).
 - **An inline element's background is as tall as its own text**: the
   ascent and descent of the fonts of the spans directly in it, of its
   size (`Text::fragments`, `inline_boxes`), whatever the line's height
