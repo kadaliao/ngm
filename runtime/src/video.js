@@ -40,32 +40,141 @@ const fill = {
   flexDirection: "column",
 };
 
-/** A box covering its parent, laying its children out in a column. */
-export function AbsoluteFill({ style, children, ...rest }) {
-  return h("div", { ...rest, style: { ...fill, ...style } }, children);
+const Fill = ({ style, children, ...rest }) => h("div", { ...rest, style: { ...fill, ...style } }, children);
+
+// A Sequence's box is an AbsoluteFill without its direction (measured:
+// two boxes straight in a <Sequence> stand side by side, and
+// `justifyContent` moves them across): a flex row.
+const { flexDirection: _column, ...across } = fill;
+const Across = ({ style, children, ...rest }) => h("div", { ...rest, style: { ...across, ...style } }, children);
+
+/** A box covering its parent, laying its children out in a column. It
+ * takes the timing props, as a Sequence does. */
+export function AbsoluteFill(props) {
+  const [timing, crop, { style, children, ...rest }] = split(props);
+  const wrap = useTimed(timing, null, "<AbsoluteFill>");
+  return wrap && wrap(h(Fill, { ...rest, style: cropped(style, crop) }, children));
 }
 
 // ---------------------------------------------------------------- time
 
-function shifted(timeline, from, durationInFrames) {
-  return {
-    ...timeline,
-    frame: timeline.frame - from,
-    config: durationInFrames === Infinity ? timeline.config : { ...timeline.config, durationInFrames },
-  };
+// The timing props every component on the timeline takes, and those that
+// are only for Remotion's Studio (taken, and nothing done with them).
+const TIMING = ["from", "durationInFrames", "trimBefore", "playbackRate", "loop", "freeze", "hidden"];
+const STUDIO = ["name", "showInTimeline", "premountFor", "postmountFor", "styleWhilePremounted", "styleWhilePostmounted", "stack", "refForOutline", "outlineRef"];
+const CROP = ["cropLeft", "cropRight", "cropTop", "cropBottom"];
+
+/** Props as [timing, crop, the rest]. */
+function split(props) {
+  const [timing, crop, rest] = [{}, {}, {}];
+  for (const k in props) {
+    if (TIMING.includes(k)) timing[k] = props[k];
+    else if (CROP.includes(k)) crop[k] = props[k];
+    else if (!STUDIO.includes(k)) rest[k] = props[k];
+  }
+  return [timing, crop, rest];
+}
+
+/**
+ * What the children of something with timing props see: null when it
+ * isn't shown at this frame. Their frame is
+ * trimBefore + (frame - from) * playbackRate, within durationInFrames of
+ * their own frames (again and again with `loop`), or `freeze`.
+ */
+function timed(timeline, timing, size, who) {
+  const { from = 0, durationInFrames = Infinity, trimBefore = 0, playbackRate = 1, loop = false, freeze, hidden = false } = timing;
+  if (hidden) return null;
+  for (const [key, value] of [["from", from], ["trimBefore", trimBefore]]) {
+    if (typeof value !== "number" || !Number.isFinite(value)) throw new Error(`${who}: ${key} must be a number, not ${String(value)}`);
+  }
+  if (typeof durationInFrames !== "number" || !(durationInFrames > 0)) throw new Error(`${who}: durationInFrames must be a number above 0, not ${String(durationInFrames)}`);
+  if (typeof playbackRate !== "number" || !(playbackRate > 0) || !Number.isFinite(playbackRate)) throw new Error(`${who}: playbackRate must be a number above 0, not ${String(playbackRate)}`);
+  if (loop && durationInFrames === Infinity) throw new Error(`${who}: loop needs durationInFrames, the length that repeats`);
+  const local = timeline.frame - from;
+  if (local < 0) return null;
+  let played = local * playbackRate;
+  if (loop) played %= durationInFrames;
+  else if (played >= durationInFrames) return null;
+  const frozen = freeze !== null && freeze !== undefined;
+  const sized = size && (size.width !== undefined || size.height !== undefined);
+  if (from === 0 && durationInFrames === Infinity && trimBefore === 0 && playbackRate === 1 && !frozen && !sized) return timeline;
+  const config = { ...timeline.config };
+  if (durationInFrames !== Infinity) config.durationInFrames = durationInFrames;
+  if (sized && size.width !== undefined) config.width = size.width;
+  if (sized && size.height !== undefined) config.height = size.height;
+  // Measured: a freeze holds the frame around the element (kept within
+  // the composition's, see `held`), and the children's follows from it.
+  const frame = frozen ? trimBefore + (held(timeline, from + (freeze - trimBefore) / playbackRate) - from) * playbackRate : trimBefore + played;
+  return { ...timeline, frame, rate: (timeline.rate ?? 1) * playbackRate, config };
+}
+
+/**
+ * A frame to freeze at, as Remotion takes it: no earlier than the
+ * composition's first frame and no later than its last, counted where the
+ * freeze is (in a 60-frame video `freeze={70}` is 59, and 49 on a
+ * sequence starting at 10, whatever sequences are around it).
+ */
+const held = (timeline, frame) => Math.min(Math.max(frame, 0), timeline.last ?? Infinity);
+
+/**
+ * `timed` for a component: null when it isn't shown at this frame, else
+ * what wraps its element so that its children see their own frames.
+ * Outside a composition only what has no timing props can be.
+ */
+function useTimed(timing, size, who) {
+  const timeline = useContext(TimelineContext);
+  let any = size && (size.width !== undefined || size.height !== undefined);
+  for (const _ in timing) any = true;
+  if (!any) return same;
+  if (!timeline) throw new Error(`${who} with timing props works only inside a composition`);
+  const inner = timed(timeline, timing, size, who);
+  if (!inner) return null;
+  return inner === timeline ? same : (element) => h(TimelineContext.Provider, { value: inner }, element);
+}
+
+const same = (element) => element;
+
+/**
+ * A style cut by the crop props, each a share of the box from its edge
+ * (0 to 1; two that overlap meet halfway), with the style's own corner
+ * radii.
+ */
+function cropped(style, crop) {
+  let [l, r, t, b] = CROP.map((k) => Math.min(1, Math.max(0, Number(crop[k]) || 0)));
+  if (!l && !r && !t && !b) return style;
+  if (l + r > 1) [l, r] = [(l + 1 - r) / 2, (r + 1 - l) / 2];
+  if (t + b > 1) [t, b] = [(t + 1 - b) / 2, (b + 1 - t) / 2];
+  const px = (v) => (typeof v === "number" ? `${v}px` : v);
+  const corners = ["borderTopLeftRadius", "borderTopRightRadius", "borderBottomRightRadius", "borderBottomLeftRadius"].map((k) => style?.[k]);
+  let round = "";
+  if (corners.some((c) => c !== undefined)) round = ` round ${corners.map((c) => px(c ?? style?.borderRadius ?? 0)).join(" ")}`;
+  else if (style?.borderRadius !== undefined) round = ` round ${px(style.borderRadius)}`;
+  return { ...style, clipPath: `inset(${t * 100}% ${r * 100}% ${b * 100}% ${l * 100}%${round})` };
 }
 
 /**
  * Children from frame `from` for `durationInFrames` frames, seeing their
- * own frames counted from 0. Laid out over the whole parent unless
- * `layout` is "none".
+ * own frames counted from 0 (or `trimBefore`, at `playbackRate`). Laid out
+ * over the whole parent unless `layout` is "none".
  */
-export function Sequence({ from = 0, durationInFrames = Infinity, layout = "absolute-fill", style, children, name: _name, ...rest }) {
-  const timeline = useTimeline();
-  const local = timeline.frame - from;
-  if (local < 0 || local >= durationInFrames) return null;
-  const inner = h(TimelineContext.Provider, { value: shifted(timeline, from, durationInFrames) }, children);
-  return layout === "none" ? inner : h(AbsoluteFill, { ...rest, style }, inner);
+export function Sequence(props) {
+  const [timing, crop, { layout = "absolute-fill", width, height, style, children, ...rest }] = split(props);
+  const wrap = useTimed(timing, { width, height }, "<Sequence>");
+  if (!wrap) return null;
+  if (layout === "none") return wrap(children);
+  const sized = width === undefined && height === undefined ? style : { ...(width !== undefined && { width }), ...(height !== undefined && { height }), ...style };
+  return h(Across, { ...rest, style: cropped(sized, crop) }, wrap(children));
+}
+
+/**
+ * Children on one row of Remotion's Studio's timeline: no element of its
+ * own. It takes the timing props; `width` and `height` are what
+ * useVideoConfig() gives inside.
+ */
+export function Track(props) {
+  const [timing, , { width, height, children }] = split(props);
+  const wrap = useTimed(timing, { width, height }, "<Track>");
+  return wrap && wrap(children);
 }
 
 /** Children shown one after another, each for its `durationInFrames`. */
@@ -108,7 +217,8 @@ export function Freeze({ frame, active = true, children }) {
   const timeline = useTimeline();
   const on = typeof active === "function" ? active(timeline.frame) : active;
   if (!on) return children;
-  return h(TimelineContext.Provider, { value: { ...timeline, frame } }, children);
+  if (typeof frame !== "number" || !Number.isFinite(frame)) throw new Error(`<Freeze>: frame must be a number, not ${String(frame)}`);
+  return h(TimelineContext.Provider, { value: { ...timeline, frame: held(timeline, frame) } }, children);
 }
 
 // ---------------------------------------------------------------- media
@@ -116,9 +226,97 @@ export function Freeze({ frame, active = true, children }) {
 /** A file in the project's public/ folder. */
 export const staticFile = (path) => "ngm-static:" + String(path).replace(/^\/+/, "");
 
-export function Img({ src, style, ...rest }) {
+export function Img(props) {
+  const [timing, crop, { src, style, ...rest }] = split(props);
   if (!src) throw new Error("<Img> needs src");
-  return h("img", { ...rest, src, style });
+  const wrap = useTimed(timing, null, "<Img>");
+  return wrap && wrap(h("img", { ...rest, src, style: cropped(style, crop) }));
+}
+
+// ---------------------------------------------------------------- interactive
+
+const HTML = ["a", "article", "aside", "button", "code", "div", "em", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "label", "li", "main", "nav",
+  "ol", "p", "pre", "section", "small", "span", "strong", "ul"];
+const SVG = ["circle", "ellipse", "g", "line", "path", "rect", "svg", "text"];
+
+// A schema is what Remotion's Studio shows controls for; ngm renders, so
+// the fragments only name their fields.
+const fields = (type, ...keys) => Object.fromEntries(keys.map((k) => [k, { type }]));
+const timingFields = { ...fields("number", "durationInFrames", "from", "trimBefore", "playbackRate", "freeze"), ...fields("boolean", "hidden", "showInTimeline"), ...fields("string", "name") };
+const transformFields = { "style.transformOrigin": { type: "transform-origin" }, "style.translate": { type: "translate" }, "style.scale": { type: "scale" }, "style.rotate": { type: "rotation-css" }, "style.opacity": { type: "number" } };
+const cropFields = fields("number", ...CROP);
+const backgroundFields = fields("color", "style.backgroundColor");
+const borderFields = { ...fields("number", "style.borderWidth"), ...fields("string", "style.borderStyle"), ...fields("color", "style.borderColor") };
+const radiusFields = fields("number", "style.borderRadius", "style.borderTopLeftRadius", "style.borderTopRightRadius", "style.borderBottomRightRadius", "style.borderBottomLeftRadius");
+
+/**
+ * Remotion's `Interactive`: HTML and SVG elements (`Interactive.Div`,
+ * `Interactive.Path`…) and components (`Interactive.create()`) that its
+ * Studio can edit. Rendered, each is the element or component itself,
+ * with the timing and crop props.
+ */
+export const Interactive = {
+  baseSchema: timingFields,
+  transformSchema: transformFields,
+  cropSchema: cropFields,
+  textSchema: {
+    ...fields("color", "style.color"), ...fields("font-family", "style.fontFamily"), ...fields("number", "style.fontSize", "style.lineHeight", "style.letterSpacing"),
+    ...fields("font-weight", "style.fontWeight"), ...fields("string", "style.fontStyle", "style.textAlign"),
+  },
+  childrenSchema: { children: { type: "string", default: "" } },
+  backgroundSchema: backgroundFields,
+  borderSchema: borderFields,
+  borderRadiusSchema: radiusFields,
+  svgPaintSchema: { ...fields("color", "fill", "stroke", "color"), ...fields("number", "strokeWidth") },
+  svgStrokeSchema: { ...fields("color", "stroke", "color"), ...fields("number", "strokeWidth") },
+  premountSchema: fields("number", "premountFor", "postmountFor"),
+  sequenceSchema: { ...timingFields, ...fields("string", "layout"), ...cropFields, ...transformFields, ...backgroundFields, ...borderFields, ...radiusFields },
+  captionsSchema: { captions: { type: "remotion-captions" } },
+
+  /**
+   * A component with the timing and crop props. With layout "none" its
+   * `style` (cut by the crop) goes to the component, which puts it on its
+   * root; with "absolute-fill" it is in a box over the whole parent that
+   * clips (a Sequence's box: a flex row), and the style is the box's.
+   */
+  create(options) {
+    const { Component, componentName, layout = "none" } = options ?? {};
+    if (typeof Component !== "function" && (typeof Component !== "object" || Component === null)) throw new Error("Interactive.create() takes { Component }: the component to wrap");
+    if (layout !== "none" && layout !== "absolute-fill") throw new Error(`Interactive.create(): layout is "none" or "absolute-fill", not ${JSON.stringify(layout)}`);
+    const name = componentName ?? (String(Component.displayName ?? Component.name ?? "").replace(/Inner$/, "") || "Component");
+    const Created = (props) => {
+      const [timing, crop, own] = split(props);
+      if (layout === "none") {
+        const wrap = useTimed(timing, null, `<${name}>`);
+        const style = cropped(own.style, crop);
+        return wrap && wrap(h(Component, style === own.style ? own : { ...own, style }));
+      }
+      // Measured: the box takes style, width and height (which are the
+      // config's inside); everything else is the component's, className too.
+      const { style, width, height, ref, ...inner } = own;
+      const wrap = useTimed(timing, { width, height }, `<${name}>`);
+      const sized = { overflow: "hidden", ...(width !== undefined && { width }), ...(height !== undefined && { height }), ...style };
+      return wrap && h(Across, { ref, style: cropped(sized, crop) }, wrap(h(Component, inner)));
+    };
+    Created.displayName = name;
+    return Created;
+  },
+
+  withSchema() {
+    throw new Error("Interactive.withSchema() is deprecated in Remotion and ngm doesn't have it: use Interactive.create({ Component, schema })");
+  },
+};
+
+for (const tag of [...HTML, ...SVG]) {
+  const name = tag[0].toUpperCase() + tag.slice(1);
+  const Element = (props) => {
+    const [timing, crop, { style, children, ...rest }] = split(props);
+    const wrap = useTimed(timing, null, `<Interactive.${name}>`);
+    const cut = cropped(style, crop);
+    return wrap && wrap(h(tag, cut === undefined ? rest : { ...rest, style: cut }, children));
+  };
+  Element.displayName = `Interactive.${name}`;
+  Interactive[name] = Element;
 }
 
 // ---------------------------------------------------------------- media
@@ -138,8 +336,9 @@ export const getMediaInfo = (src) => {
 // Where in the file a media element is at this frame, and how loud: the
 // host draws a video's frame at that time and mixes the sound from it.
 function useMedia(kind, props) {
-  const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
+  const timeline = useTimeline();
+  const frame = timeline.frame;
+  const { fps } = timeline.config;
   const { src, volume = 1, playbackRate = 1, muted = false, loop = false, loopVolumeCurveBehavior = "repeat" } = props;
   if (!src) throw new Error(`<${kind}> needs src`);
   if (frame < 0) return null;
@@ -157,7 +356,9 @@ function useMedia(kind, props) {
   const time = (start + f * playbackRate) / fps;
   const at = loop && loopVolumeCurveBehavior === "repeat" ? f : frame;
   const v = muted ? 0 : typeof volume === "function" ? volume(at) : volume;
-  return { src, "data-ngm-time": time, "data-ngm-volume": Math.max(0, Number(v) || 0), "data-ngm-rate": playbackRate };
+  // A sequence around it that plays faster plays its sound faster too.
+  const rate = playbackRate * (timeline.rate ?? 1);
+  return { src, "data-ngm-time": time, "data-ngm-volume": Math.max(0, Number(v) || 0), "data-ngm-rate": rate };
 }
 
 const MEDIA_PROPS = ["src", "volume", "playbackRate", "muted", "loop", "loopVolumeCurveBehavior", "trimBefore", "trimAfter", "startFrom", "endAt",
@@ -260,50 +461,170 @@ export const pendingRenders = () => {
 
 // ---------------------------------------------------------------- interpolation
 
-function extrapolate(value, edge, mode, inputEdge) {
-  switch (mode) {
-    case "clamp":
-      return { done: true, value: edge };
-    case "identity":
-      return { done: true, value: inputEdge };
-    default:
-      return { done: false, value };
+const ANGLES = ["deg", "rad", "grad", "turn"];
+const ORIGIN_X = { left: 0, center: 50, right: 100 };
+const ORIGIN_Y = { top: 0, center: 50, bottom: 100 };
+const FONT_WEIGHTS = { normal: 400, bold: 700 };
+
+/**
+ * A CSS value of a kind interpolate() blends (`scale`, `translate`,
+ * `rotate`, `transform-origin`: up to three numbers with units, or the
+ * origin's keywords) as { kind, parts: [[number, unit]…] }; null for any
+ * other string.
+ */
+function cssValue(value, type) {
+  const words = value.trim().split(/\s+/);
+  if (words.length < 1 || words.length > 3 || words[0] === "") return null;
+  const keyed = words.some((w) => w.toLowerCase() in ORIGIN_X || w.toLowerCase() in ORIGIN_Y);
+  if (keyed || type === "transform-origin") {
+    // Keywords name their axis; `top left` is `left top`.
+    const lower = words.map((w) => w.toLowerCase());
+    if (lower.length >= 2 && (lower[0] in ORIGIN_Y && lower[0] !== "center") && !(lower[1] in ORIGIN_Y && lower[1] !== "center")) [lower[0], lower[1]] = [lower[1], lower[0]];
+    const parts = [];
+    for (let i = 0; i < lower.length; i++) {
+      const table = i === 0 ? ORIGIN_X : i === 1 ? ORIGIN_Y : {};
+      if (lower[i] in table) parts.push([table[lower[i]], "%"]);
+      else {
+        const m = lower[i].match(/^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(%|[a-z]+)$/);
+        if (!m || (i === 2 && m[2] === "%")) return null;
+        parts.push([Number(m[1]), m[2]]);
+      }
+    }
+    return { kind: "transform-origin", parts };
   }
+  const parts = [];
+  for (const w of words) {
+    const m = w.match(/^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(%|[a-zA-Z]*)$/);
+    if (!m) return null;
+    parts.push([Number(m[1]), m[2].toLowerCase()]);
+  }
+  const units = parts.map((p) => p[1]);
+  const kind = units.every((u) => u === "") ? "scale" : units.every((u) => ANGLES.includes(u)) ? "rotate" : units.every((u) => u !== "" && !ANGLES.includes(u)) ? "translate" : null;
+  return kind && { kind, parts };
+}
+
+/**
+ * The output range as rows of numbers to blend, and how a blended row is
+ * written back: numbers, tuples of numbers, CSS values (strings), or
+ * `discrete` values that can only be held (other strings, booleans).
+ */
+function outputs(range, type) {
+  const what = (v) => (typeof v === "string" ? JSON.stringify(v) : String(v));
+  if (type !== undefined && !["font-weight", "scale", "translate", "rotate", "transform-origin"].includes(type)) {
+    throw new Error(`interpolate: outputType is "font-weight", "scale", "translate", "rotate" or "transform-origin", not ${what(type)}`);
+  }
+  if (type === "font-weight") {
+    const rows = range.map((v) => {
+      const n = typeof v === "string" && v.toLowerCase() in FONT_WEIGHTS ? FONT_WEIGHTS[v.toLowerCase()] : Number(v);
+      if (!Number.isFinite(n)) throw new Error(`interpolate: ${what(v)} is no font weight`);
+      return [n];
+    });
+    return { rows, write: (r) => r[0] };
+  }
+  if (range.every((v) => typeof v === "number")) {
+    if (type !== undefined && type !== "scale") throw new Error(`interpolate: outputType "${type}" takes strings with units (${what(range[0])} is a number)`);
+    return { rows: range.map((v) => [v]), write: (r) => r[0], scale: true };
+  }
+  if (range.every((v) => Array.isArray(v) && v.every((n) => typeof n === "number"))) {
+    if (range.some((v) => v.length !== range[0].length)) throw new Error("interpolate: the tuples in outputRange differ in length");
+    return { rows: range, write: (r) => r };
+  }
+  if (range.every((v) => typeof v === "boolean")) return { discrete: true };
+  if (!range.every((v) => typeof v === "string")) {
+    throw new Error(`interpolate: outputRange holds numbers, strings, booleans or tuples of numbers, all of one kind (it has ${range.map(what).join(", ")})`);
+  }
+  const values = range.map((v) => cssValue(v, type));
+  if (values.some((v) => !v)) {
+    if (type !== undefined) throw new Error(`interpolate: ${what(range[values.findIndex((v) => !v)])} is no "${type}" value`);
+    return { discrete: true };
+  }
+  const kind = type ?? values[0].kind;
+  if (values.some((v) => v.kind !== kind && !(kind === "transform-origin" && v.kind === "translate"))) {
+    throw new Error(`interpolate: the values in outputRange are of different kinds (${range.map(what).join(", ")})`);
+  }
+  // Missing parts are CSS's: a scale of one number is that number both
+  // ways, a translation's y and z are 0, an origin's are 50% and 0.
+  const count = Math.max(...values.map((v) => v.parts.length));
+  const units = [];
+  for (let i = 0; i < count; i++) {
+    const given = values.map((v) => v.parts[i]).filter(Boolean);
+    const unit = given.find((p) => p[0] !== 0 || p[1] !== "")?.[1] ?? given[0][1];
+    for (const p of given) {
+      if (p[1] !== unit && !(p[0] === 0 && p[1] === "")) throw new Error(`interpolate: the units in outputRange differ (${range.map(what).join(", ")})`);
+    }
+    units.push(unit);
+  }
+  const missing = (v, i) => (kind === "scale" ? (i === 2 ? 1 : v.parts[0][0]) : kind === "transform-origin" && i < 2 ? 50 : 0);
+  const rows = values.map((v) => units.map((_, i) => (v.parts[i] ? v.parts[i][0] : missing(v, i))));
+  for (let i = 0; i < count; i++) if (units[i] === "" && kind !== "scale") units[i] = kind === "rotate" ? "deg" : kind === "transform-origin" && i < 2 ? "%" : "px";
+  return { rows, write: (r) => r.map((n, i) => `${n}${units[i]}`).join(" "), scale: kind === "scale" };
 }
 
 /**
  * Maps `input` through `inputRange` (increasing) onto `outputRange`, piece
- * by piece. Past the ends it extends the nearest piece, unless
- * extrapolateLeft / extrapolateRight say "clamp", "identity" or "wrap".
+ * by piece: numbers, tuples of numbers, or CSS `scale`, `translate`,
+ * `rotate` and `transform-origin` values. Past the ends it extends the
+ * nearest piece, unless extrapolateLeft / extrapolateRight say "clamp",
+ * "identity" or "wrap". `easing` shapes each piece (one function, or one a
+ * piece); `output: "perceptual-scale"` blends the squares, so a scale's
+ * area changes evenly; `posterize: n` holds the input for n at a time.
+ * Strings that can't be blended, and booleans, are held until the next
+ * point (with `Easing.step1`).
  */
 export function interpolate(input, inputRange, outputRange, options = {}) {
+  if (!Array.isArray(inputRange) || !Array.isArray(outputRange)) throw new Error("interpolate: inputRange and outputRange are arrays");
   if (inputRange.length !== outputRange.length) throw new Error("interpolate: inputRange and outputRange differ in length");
-  if (inputRange.length < 2) throw new Error("interpolate: give at least two points");
+  if (inputRange.length < 1) throw new Error("interpolate: give at least one point");
+  if (typeof input !== "number" || Number.isNaN(input)) throw new Error(`interpolate: the input must be a number, not ${String(input)}`);
   for (let i = 1; i < inputRange.length; i++) {
     if (!(inputRange[i] > inputRange[i - 1])) throw new Error("interpolate: inputRange must be strictly increasing");
   }
-  const { easing = (u) => u, extrapolateLeft = "extend", extrapolateRight = "extend" } = options;
+  const { easing, extrapolateLeft = "extend", extrapolateRight = "extend", output = "linear", outputType, posterize } = options;
+  if (output !== "linear" && output !== "perceptual-scale") throw new Error(`interpolate: output is "linear" or "perceptual-scale", not ${JSON.stringify(output)}`);
+  const pieces = inputRange.length - 1;
+  if (Array.isArray(easing) && easing.length !== pieces) throw new Error(`interpolate: ${easing.length} easings for ${pieces} pieces (one between each two points)`);
+  const easingOf = (i) => (Array.isArray(easing) ? easing[i] : easing);
+  const out = outputs(outputRange, outputType);
+  if (out.discrete) {
+    for (let i = 0; i < pieces; i++) {
+      if (easingOf(i) !== Easing.step1) throw new Error(`interpolate: ${JSON.stringify(outputRange[i])} and ${JSON.stringify(outputRange[i + 1])} can't be blended; hold each until the next with easing: Easing.step1`);
+    }
+  }
+  if (output === "perceptual-scale" && out.discrete) throw new Error('interpolate: output: "perceptual-scale" is for numbers');
+  if (pieces === 0) return outputRange[0];
   let x = input;
+  if (posterize !== undefined) {
+    if (typeof posterize !== "number" || !(posterize > 0) || !Number.isFinite(posterize)) throw new Error(`interpolate: posterize must be a number above 0, not ${String(posterize)}`);
+    x = Math.floor(x / posterize) * posterize;
+  }
   const first = inputRange[0];
-  const last = inputRange[inputRange.length - 1];
+  const last = inputRange[pieces];
   if (extrapolateLeft === "wrap" && x < first) x = first + ((((x - first) % (last - first)) + (last - first)) % (last - first));
   if (extrapolateRight === "wrap" && x > last) x = first + ((x - first) % (last - first));
+  const outside = x < first ? extrapolateLeft : x > last ? extrapolateRight : null;
+  if (outside === "identity") {
+    if (out.discrete || !out.scale || out.rows[0].length !== 1 || typeof outputRange[0] !== "number") throw new Error('interpolate: "identity" gives the input back, a number; the output range isn\'t numbers');
+    return x;
+  }
+  if (outside === "clamp") return out.discrete ? outputRange[x < first ? 0 : pieces] : out.write(out.rows[x < first ? 0 : pieces].slice());
   let i = 1;
-  while (i < inputRange.length - 1 && x > inputRange[i]) i++;
-  const [a, b] = [inputRange[i - 1], inputRange[i]];
-  const [va, vb] = [outputRange[i - 1], outputRange[i]];
-  if (x < first) {
-    const e = extrapolate(x, outputRange[0], extrapolateLeft, x);
-    if (e.done) return e.value;
-  }
-  if (x > last) {
-    const e = extrapolate(x, outputRange[outputRange.length - 1], extrapolateRight, x);
-    if (e.done) return e.value;
-  }
-  let u = (x - a) / (b - a);
-  // Easing applies within the range; past it the piece extends linearly.
-  if (u >= 0 && u <= 1) u = easing(u);
-  return va + (vb - va) * u;
+  while (i < pieces && x > inputRange[i]) i++;
+  let u = (x - inputRange[i - 1]) / (inputRange[i] - inputRange[i - 1]);
+  const ease = easingOf(i - 1);
+  if (ease !== undefined && typeof ease !== "function") throw new Error("interpolate: easing is a function, or an array of one a piece");
+  if (ease?.allowTail) throw new Error("ngm's interpolate() doesn't carry a spring's tail past its piece yet (Easing.spring({allowTail: true})); leave allowTail out");
+  // Past the ends too, as Remotion has it (measured): an extended cubic
+  // goes on as a cubic, a bezier or a spring stays at its end.
+  if (ease) u = ease(u);
+  if (out.discrete) return outputRange[u >= 1 ? i : i - 1];
+  const [from, to] = [out.rows[i - 1], out.rows[i]];
+  const area = (v) => Math.sign(v) * v * v;
+  const mix = (a, b) => {
+    if (output !== "perceptual-scale") return a + (b - a) * u;
+    const mixed = area(a) + (area(b) - area(a)) * u;
+    return Math.sign(mixed) * Math.sqrt(Math.abs(mixed));
+  };
+  return out.write(from.map((a, k) => mix(a, to[k])));
 }
 
 // Colors for interpolateColors: hex, rgb(), rgba(), hsl(), hsla() and names.
@@ -403,6 +724,22 @@ export const Easing = {
     return 7.5625 * (t -= 2.625 / 2.75) * t + 0.984375;
   },
   bezier,
+  /**
+   * A spring as a curve from 0 to 1 over a piece of interpolate(): the
+   * spring() of `config` (damping, mass, stiffness, overshootClamping)
+   * made to take the piece, to within `durationRestThreshold` of its end.
+   */
+  spring: (config = {}) => {
+    const { durationRestThreshold, allowTail = false, ...rest } = config;
+    for (const key in rest) {
+      if (!["damping", "mass", "stiffness", "overshootClamping"].includes(key)) throw new Error(`Easing.spring: it takes damping, mass, stiffness, overshootClamping, durationRestThreshold and allowTail, not ${key}`);
+    }
+    // It ends at 1 (measured against Remotion's), where the spring itself
+    // is still the threshold short.
+    const curve = (t) => (t >= 1 ? 1 : spring({ frame: t * 30, fps: 30, config: rest, durationInFrames: 30, durationRestThreshold }));
+    curve.allowTail = Boolean(allowTail);
+    return curve;
+  },
   in: (easing) => easing,
   out: (easing) => (t) => 1 - easing(1 - t),
   inOut: (easing) => (t) => (t < 0.5 ? easing(t * 2) / 2 : 1 - easing((1 - t) * 2) / 2),
@@ -457,6 +794,9 @@ export function spring({ frame, fps, config = {}, from = 0, to = 1, durationInFr
     scale = natural / durationInFrames;
   }
   if (reverse) f = (durationInFrames ?? measureSpring({ fps, config: c, threshold: durationRestThreshold })) - f;
+  // Given a length, it is at its end from there on (measured: Remotion's
+  // is exactly `to` a frame past it, the spring still a little short).
+  if (durationInFrames !== undefined && f > durationInFrames) return to;
   let u = springAt((f * scale) / fps, c);
   if (c.overshootClamping) u = Math.min(u, 1);
   return from + (to - from) * u;

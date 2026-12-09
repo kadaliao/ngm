@@ -27,8 +27,10 @@ pixel. The current difference for each is in
 
 ## Styles and the cascade
 
-- Sheets from CSS files, CSS modules, `<style>` elements, Tailwind 3 and 4,
-  and inline styles.
+- Sheets from CSS files, CSS modules, `<style>` elements, `<link
+  rel="stylesheet">` (in a component, or added to `document.head` by code),
+  Tailwind 3 and 4, and inline styles. A sheet that is linked or imported
+  and can't be had stops the render.
 - Selectors: `:is`, `:where`, `:not`, `:has`, `:nth-child`, attributes,
   combinators; specificity, `@layer`, `!important`, nesting, `@media`
   (against the video's size), `@supports`, `@import`, `@property`.
@@ -228,8 +230,15 @@ planned; none is drawn wrong instead.
 
 - What needs the page laid out: `getBoundingClientRect`, `offsetWidth`,
   `getBBox`, `getTotalLength`; `element.animate()`; scrolling.
-- `@remotion/*` packages other than `@remotion/google-fonts` and
-  `@remotion/fonts`.
+- `@remotion/*` packages other than `@remotion/transitions`,
+  `@remotion/google-fonts` and `@remotion/fonts`; of the transitions, a
+  presentation other than fade, slide, wipe, flip, clock-wipe, iris and
+  none (write it as a custom one), and `motionBlur`.
+- Elements that code adds to `document.body` or `document.head`, other
+  than style sheets (`<style>`, `<link>`): they aren't part of the
+  composition. A `<script>` added that way isn't run.
+- `Easing.spring({ allowTail: true })`, `Interactive.withSchema()`
+  (deprecated in Remotion; use `Interactive.create()`).
 
 ## Tests
 
@@ -237,6 +246,7 @@ planned; none is drawn wrong instead.
 |---|---|
 | CSS features, one tile each | [`Features.tsx`](../bench/remotion/src/Features.tsx) |
 | Tailwind 4 and 3, lucide-react, clsx, tailwind-merge | [`bench/tailwind`](../bench/tailwind), [`bench/tailwind3`](../bench/tailwind3) |
+| Transitions, timing props, `Interactive`, `interpolate()` between CSS values | [`Scenes.tsx`](../bench/remotion/src/Scenes.tsx) |
 | Web fonts, Google Fonts, `@remotion/fonts` | [`bench/fonts`](../bench/fonts) |
 | Font families, fallback, synthesized bold and italic | [`Families.tsx`](../bench/data/src/Families.tsx), [`Fallback.tsx`](../bench/remotion/src/Fallback.tsx) |
 | Text: weight, size, spacing | [`Typography.tsx`](../bench/remotion/src/Typography.tsx) |

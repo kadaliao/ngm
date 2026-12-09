@@ -6,7 +6,7 @@
 import { createContext } from "react";
 import Reconciler from "react-reconciler";
 import { CanvasElement, ImageElement } from "./canvas.js";
-import { Element } from "./element.js";
+import { Element, body, head, roots } from "./element.js";
 import { DefaultEventPriority, LegacyRoot } from "react-reconciler/constants";
 
 const remove = (list, item) => {
@@ -124,6 +124,7 @@ const raise = () => {
 /** A place to render into, kept across frames like a browser tab. */
 export function createRoot() {
   const container = { children: [] };
+  roots.push(container);
   const root = reconciler.createContainer(container, LegacyRoot, null, false, null, "", uncaught, caught, recoverable, null);
   // Updates made since (a state set in an effect, or when data arrived),
   // committed. React schedules them with the scheduler, which runs on
@@ -185,9 +186,15 @@ function serializeNode(node, out) {
   out.push(element);
 }
 
-/** The committed tree under `container`, as JSON. */
+/**
+ * The committed tree under `container`, as JSON, after the sheets code
+ * put in the document's head or body.
+ */
 export function serialize(container) {
   const out = [];
+  for (const place of [head, body]) {
+    for (const child of place.children) if (child.type === "style" || child.type === "link") serializeNode(child, out);
+  }
   for (const child of container.children) serializeNode(child, out);
   return JSON.stringify(out);
 }

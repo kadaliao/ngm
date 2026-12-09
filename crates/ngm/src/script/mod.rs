@@ -15,7 +15,7 @@
 //!   see `styles`), and pictures, fonts and JSON.
 
 mod npm;
-mod styles;
+pub(crate) mod styles;
 mod tailwind;
 
 use std::collections::HashMap;
@@ -41,8 +41,8 @@ const REACT_EXPORTS: &str = include_str!("react-exports.txt");
 
 /// What "ngm" (and "remotion") export.
 const API: &[&str] = &[
-    "AbsoluteFill", "Audio", "Composition", "Easing", "Folder", "Freeze", "Html5Audio", "Html5Video", "Img", "Loop", "OffthreadVideo", "Sequence",
-    "Series", "Still", "Video", "cancelRender", "composition", "continueRender", "delayRender", "getInputProps",
+    "AbsoluteFill", "Audio", "Composition", "Easing", "Folder", "Freeze", "Html5Audio", "Html5Video", "Img", "Interactive", "Loop", "OffthreadVideo",
+    "Sequence", "Series", "Still", "Track", "Video", "cancelRender", "composition", "continueRender", "delayRender", "getInputProps",
     "getMediaInfo", "getRemotionEnvironment", "interpolate", "interpolateColors", "measureSpring", "prefetch", "random",
     "registerRoot", "spring", "staticFile", "useCurrentFrame", "useCurrentScale", "useDelayRender", "useRemotionEnvironment",
     "useVideoConfig",
@@ -76,6 +76,11 @@ fn builtin(name: &str) -> Option<String> {
         EMPTY => "export default {};".to_string(),
         "@remotion/fonts" => "import { loadFontFile } from \"ngm:runtime\";\nexport const loadFont = loadFontFile;".to_string(),
         "@remotion/google-fonts" => "export { getAvailableFonts } from \"ngm:runtime\";".to_string(),
+        "@remotion/transitions" => format!("import {{ transitions }} from \"ngm:runtime\";\nexport const {{ {} }} = transitions;", TRANSITIONS.join(", ")),
+        _ if name.starts_with("@remotion/transitions/") => {
+            let (_, export) = PRESENTATIONS.iter().find(|(path, _)| name.ends_with(&format!("/{path}")))?;
+            format!("import {{ transitions }} from \"ngm:runtime\";\nexport const {{ {export} }} = transitions;")
+        }
         _ => {
             let family = name.strip_prefix("@remotion/google-fonts/")?;
             format!(
@@ -87,12 +92,25 @@ fn builtin(name: &str) -> Option<String> {
 }
 
 /// The Remotion packages ngm has its own version of, besides "remotion".
-const REMOTION_PACKAGES: &[&str] = &["@remotion/fonts", "@remotion/google-fonts"];
+const REMOTION_PACKAGES: &[&str] = &["@remotion/fonts", "@remotion/google-fonts", "@remotion/transitions"];
+
+/// What "@remotion/transitions" exports.
+const TRANSITIONS: &[&str] = &["TransitionSeries", "linearTiming", "springTiming", "useTransitionProgress"];
+
+/// The presentations, each a module of its own ("@remotion/transitions/fade")
+/// and what it exports.
+const PRESENTATIONS: &[(&str, &str)] =
+    &[("fade", "fade"), ("slide", "slide"), ("wipe", "wipe"), ("flip", "flip"), ("clock-wipe", "clockWipe"), ("iris", "iris"), ("none", "none")];
 
 /// The names a builtin can be imported by.
 fn builtin_name(name: &str) -> Option<String> {
     if REMOTION_PACKAGES.contains(&name) {
         return Some(name.to_string());
+    }
+    if let Some(presentation) = name.strip_prefix("@remotion/transitions/") {
+        if PRESENTATIONS.iter().any(|(path, _)| *path == presentation) {
+            return Some(name.to_string());
+        }
     }
     if let Some(family) = name.strip_prefix("@remotion/google-fonts/") {
         if !family.is_empty() && family.chars().all(|c| c.is_ascii_alphanumeric()) {
@@ -171,6 +189,13 @@ fn find_name(base: &str, name: &str, kind: npm::Kind) -> Result<String, String> 
             Some(npm::Swap::Module(m)) if m != name => return find_name(base, &m, kind),
             _ => {}
         }
+    }
+    if let Some(presentation) = name.strip_prefix("@remotion/transitions/") {
+        return Err(format!(
+            "{name}: ngm's own @remotion/transitions has no \"{presentation}\" presentation yet. It has {}; any other can be written as a custom one: \
+             presentation={{{{ component, props }}}}, the component given presentationProgress and presentationDirection",
+            PRESENTATIONS.iter().map(|(path, _)| *path).collect::<Vec<_>>().join(", ")
+        ));
     }
     if is_remotion(name) {
         return Err(format!(
@@ -1151,6 +1176,303 @@ mod tests {
         let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
         let text = serde_json::to_string(&dom).unwrap();
         assert!(text.contains("0.264 0.845 0.845 0.340 0.702 0.669 23 28"), "{text}");
+    }
+
+    /// The text of each element of `tag` in a frame, in document order.
+    fn texts(dom: &impl serde::Serialize, tag: &str) -> Vec<String> {
+        fn gather(v: &serde_json::Value, text: &mut String) {
+            match v {
+                serde_json::Value::String(s) => text.push_str(s),
+                serde_json::Value::Number(n) => text.push_str(&n.to_string()),
+                serde_json::Value::Array(a) => a.iter().for_each(|c| gather(c, text)),
+                serde_json::Value::Object(o) => o.get("c").into_iter().chain(o.get("x")).for_each(|c| gather(c, text)),
+                _ => {}
+            }
+        }
+        fn walk(v: &serde_json::Value, tag: &str, out: &mut Vec<String>) {
+            match v {
+                serde_json::Value::Array(a) => a.iter().for_each(|c| walk(c, tag, out)),
+                serde_json::Value::Object(o) if o.get("t").and_then(|t| t.as_str()) == Some(tag) => {
+                    let mut text = String::new();
+                    o.get("c").into_iter().for_each(|c| gather(c, &mut text));
+                    out.push(text);
+                }
+                serde_json::Value::Object(o) => o.values().for_each(|c| walk(c, tag, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        walk(&serde_json::to_value(dom).unwrap(), tag, &mut out);
+        out
+    }
+
+    #[test]
+    fn interpolate_blends_what_remotions_does() {
+        // The docs' examples, and values read off Remotion's render (each
+        // as the color of a cell).
+        let dir = temp("interpolate");
+        let path = write(
+            &dir,
+            "I.tsx",
+            r##"import { Composition, Easing, interpolate, registerRoot, spring } from "remotion";
+            const fps = 30;
+            const n = (v: number) => v.toFixed(3);
+            const C = () => <div>{[
+              interpolate(0.5, [0, 1], ["2", "4 3"]),
+              interpolate(0.5, [0, 1], ["0px 0px", "100px 50px"]),
+              interpolate(0.5, [0, 1], ["0deg", "90deg"]),
+              interpolate(0.5, [0, 1], ["left top", "right bottom"]),
+              interpolate(0.25, [0, 1], ["0%", "200%"]),
+              n(interpolate(0.5, [0, 1], [0, 1], { output: "perceptual-scale" })),
+              n(interpolate(35, [0, 10, 30], [0, 100, 200], { extrapolateRight: "wrap" })),
+              n(interpolate(40, [10, 30], [0, 1], { easing: Easing.cubic })),
+              n(interpolate(2, [0, 40], [0, 1], { posterize: 3 })),
+              n(interpolate(15, [0, 20, 40], [0, 1, 0.25], { easing: [Easing.linear, Easing.cubic] })),
+              String(interpolate(19, [0, 20, 40], [false, true, false], { easing: Easing.step1 })),
+              String(interpolate(20, [0, 20, 40], [false, true, false], { easing: Easing.step1 })),
+              interpolate(30, [0, 20, 40], ["a", "b", "c"], { easing: Easing.step1 }),
+              interpolate(20, [5, 35], [[0, 1], [1, 0.5]]).map(n).join(","),
+              n(interpolate(7, [3], [9])),
+              n(Easing.spring({ damping: 200 })(1)),
+              n(spring({ frame: 20, fps, config: { damping: 12 }, durationInFrames: 20 })),
+              n(spring({ frame: 21, fps, config: { damping: 12 }, durationInFrames: 20 })),
+              interpolate(0.5, [0, 1], ["normal", "bold"], { outputType: "font-weight" }),
+            ].join(" | ")}</div>;
+            const Mixed = () => <div>{interpolate(0, [0, 1], ["10px", "5deg"])}</div>;
+            const Held = () => <div>{interpolate(0, [0, 1], ["solid", "dashed"])}</div>;
+            registerRoot(() => <>
+              <Composition id="I" component={C} width={16} height={16} fps={fps} durationInFrames={1} />
+              <Composition id="Mixed" component={Mixed} width={16} height={16} fps={fps} durationInFrames={1} />
+              <Composition id="Held" component={Held} width={16} height={16} fps={fps} durationInFrames={1} />
+            </>);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let frame = |id: &str| {
+            let instance = Instance::new(&script).unwrap();
+            instance.meta(Some(id), None).unwrap();
+            instance.frame(0).map(|f| match f {
+                Frame::Dom(dom) => serde_json::to_string(&dom).unwrap(),
+                _ => panic!(),
+            })
+        };
+        let text = frame("I").unwrap();
+        let want = "3 2.5 | 50px 25px | 45deg | 50% 50% | 50% | 0.707 | 50.000 | 3.375 | 0.000 | 0.750 | false | true | b | 0.500,0.750 | 9.000 | 1.000 | 0.996 | 1.000 | 550";
+        assert!(text.contains(want), "{text}");
+        assert!(frame("Mixed").unwrap_err().contains("different kinds"));
+        assert!(frame("Held").unwrap_err().contains("Easing.step1"));
+    }
+
+    #[test]
+    fn timing_props_place_children_in_time() {
+        // Each child's frame (or its config's length or width) at frame 37,
+        // and what a created component is given, as Remotion's render
+        // showed them.
+        let dir = temp("timing");
+        let path = write(
+            &dir,
+            "T.tsx",
+            r##"import { AbsoluteFill, Composition, Freeze, Interactive, Sequence, Track, registerRoot, useCurrentFrame, useVideoConfig } from "remotion";
+            const F = ({ what = "frame" }: { what?: string }) => {
+              const frame = useCurrentFrame();
+              const config = useVideoConfig();
+              return <i>{what === "frame" ? frame : what === "length" ? config.durationInFrames : config.width}</i>;
+            };
+            const Inner = ({ label, name, from, className, width, style }: any) => <i>{[label, name, from, className, width, style?.opacity, useVideoConfig().width].join(",")}</i>;
+            const Placed = Interactive.create({ Component: Inner, schema: { label: { type: "string", default: "unused" } } });
+            const Boxed = Interactive.create({ Component: Inner, layout: "absolute-fill" });
+            const C = () => <AbsoluteFill>
+              <Sequence from={30} trimBefore={15}><F /></Sequence>
+              <Sequence from={30} durationInFrames={60} trimBefore={10} playbackRate={2}><F /><F what="length" /></Sequence>
+              <Sequence durationInFrames={90}><Sequence trimBefore={30} playbackRate={2} durationInFrames={30} loop><F /></Sequence></Sequence>
+              <Sequence freeze={20}><F /></Sequence>
+              <Track from={5}><F /></Track>
+              <AbsoluteFill from={7}><F /></AbsoluteFill>
+              <Interactive.Div from={9} durationInFrames={45} name="row"><F /><F what="length" /></Interactive.Div>
+              <Sequence from={10} playbackRate={0.5}><Sequence from={4} playbackRate={3}><F /></Sequence></Sequence>
+              <Sequence durationInFrames={38}><F /></Sequence>
+              <Sequence durationInFrames={37}><F /></Sequence>
+              <Sequence from={20} durationInFrames={34} playbackRate={2}><F /></Sequence>
+              <Sequence from={20} durationInFrames={35} playbackRate={2}><F /></Sequence>
+              <Sequence width={640}><F what="width" /></Sequence>
+              <Track width={320}><F what="width" /></Track>
+              <Sequence hidden><F /></Sequence>
+              <Sequence from={30} trimBefore={15} freeze={3}><F /></Sequence>
+              <Sequence from={10} durationInFrames={20} loop><F /></Sequence>
+              <Sequence from={10} durationInFrames={20} trimBefore={5} playbackRate={1.5} loop><F /></Sequence>
+              <Placed />
+              <Placed label="l" name="n" from={3} className="c" width={200} style={{ opacity: 0.5 }} />
+              <Boxed label="l" name="n" from={3} className="c" width={200} style={{ opacity: 0.5 }} cropLeft={0.25} />
+            </AbsoluteFill>;
+            const Held = () => <AbsoluteFill>
+              <Sequence freeze={70}><F /></Sequence>
+              <Sequence from={10} freeze={70}><F /></Sequence>
+              <Sequence durationInFrames={20} freeze={40}><F /></Sequence>
+              <Freeze frame={70}><F /></Freeze>
+              <Sequence freeze={-5}><F /></Sequence>
+              <Sequence freeze={70} trimBefore={10}><F /></Sequence>
+              <Sequence freeze={70} playbackRate={2}><F /></Sequence>
+              <Sequence from={5} durationInFrames={30}><Sequence from={5} freeze={70}><F /></Sequence></Sequence>
+              <Sequence freeze={30.5}><F /></Sequence>
+              <Sequence freeze={70}><Sequence from={60}><F /></Sequence></Sequence>
+              <Sequence from={20} freeze={5}><F /></Sequence>
+            </AbsoluteFill>;
+            registerRoot(() => <>
+              <Composition id="T" component={C} width={1920} height={1080} fps={30} durationInFrames={120} />
+              <Composition id="Held" component={Held} width={1920} height={1080} fps={30} durationInFrames={60} />
+            </>);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(Some("T"), None).unwrap();
+        let Frame::Dom(dom) = instance.frame(37).unwrap() else { panic!() };
+        let want = "22 24 60 44 20 32 30 28 45 28.5 37 34 640 320 3 7 5.5 ,,,,,,1920 l,,,c,200,0.5,1920 l,,,c,,,200";
+        assert_eq!(texts(&dom, "i").join(" "), want);
+        // A freeze holds the frame around it, within the composition's 60
+        // (at frame 15; the last two aren't shown).
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(Some("Held"), None).unwrap();
+        let Frame::Dom(held) = instance.frame(15).unwrap() else { panic!() };
+        assert_eq!(texts(&held, "i").join(" "), "59 49 40 59 0 69 70 54 30.5");
+        // The box of a component laid over its parent clips, and a crop is cut off it.
+        let text = serde_json::to_string(&dom).unwrap();
+        assert!(text.contains(r#""overflow":"hidden""#) && text.contains(r#""clipPath":"inset(0% 0% 0% 25%)""#), "{text}");
+    }
+
+    #[test]
+    fn sheets_put_in_the_head_go_with_every_frame() {
+        // As projects load web fonts: a <link> added to the head, the
+        // render held until it has loaded.
+        let dir = temp("head");
+        let path = write(
+            &dir,
+            "H.tsx",
+            r##"import { Composition, continueRender, delayRender, registerRoot } from "remotion";
+            let loaded = "no";
+            if (!document.getElementById("faces")) {
+              const handle = delayRender("fonts");
+              const link = document.createElement("link");
+              link.id = "faces";
+              link.rel = "stylesheet";
+              link.href = "https://example.com/faces.css";
+              link.onload = () => document.fonts.load('700 20px "Some"', "ab").then(() => { loaded = "yes"; continueRender(handle); });
+              document.head.appendChild(link);
+              const style = document.createElement("style");
+              style.textContent = "i { color: red }";
+              document.head.append(style);
+            }
+            const C = () => <i>{`${loaded} ${document.getElementById("faces") === document.head.children[0]} ${document.getElementById("here")?.tagName}`}<b id="here" /></i>;
+            registerRoot(() => <Composition id="H" component={C} width={320} height={180} fps={30} durationInFrames={2} />);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(None, None).unwrap();
+        for frame in 0..2 {
+            let Frame::Dom(dom) = instance.frame(frame).unwrap() else { panic!() };
+            let text = serde_json::to_string(&dom).unwrap();
+            assert!(text.starts_with(r#"[{"t":"link","a":{"id":"faces","rel":"stylesheet","href":"https://example.com/faces.css"}},{"t":"style","c":["i { color: red }"]},"#), "{text}");
+            // Frame 0 was rendered before the sheet's load event let it go.
+            assert_eq!(texts(&dom, "i"), [if frame == 0 { "no true undefined" } else { "yes true B" }]);
+        }
+        // What would be drawn, or run, there isn't taken.
+        for (code, want) in [
+            (r#"document.body.appendChild(document.createElement("div"));"#, "added to document.body"),
+            (r#"const s = document.createElement("script"); s.src = "https://example.com/x.js"; document.head.appendChild(s);"#, "import it instead"),
+        ] {
+            let path = write(&dir, "E.tsx", &format!(r##"import {{ Composition, registerRoot }} from "remotion"; {code} registerRoot(() => <Composition id="E" component={{() => null}} width={{320}} height={{180}} fps={{30}} durationInFrames={{1}} />);"##));
+            let error = Script::load(&path).and_then(|s| Instance::new(&s).map(|_| ())).unwrap_err();
+            assert!(error.contains(want), "{error}");
+        }
+    }
+
+    #[test]
+    fn transition_series_times_scenes_as_remotions_does() {
+        // Which scenes are there at a frame, their own frames and how far
+        // their transitions are: read off Remotion's render.
+        let dir = temp("transitions");
+        let path = write(
+            &dir,
+            "T.tsx",
+            r##"import { Composition, Easing, registerRoot, useCurrentFrame, useVideoConfig } from "remotion";
+            import { TransitionSeries, linearTiming, springTiming, useTransitionProgress } from "@remotion/transitions";
+            import { fade } from "@remotion/transitions/fade";
+            import { clockWipe } from "@remotion/transitions/clock-wipe";
+            const S = ({ id }: { id: string }) => {
+              const p = useTransitionProgress();
+              return <i>{`${id}${useCurrentFrame()}:${p.entering.toFixed(4)}:${p.exiting.toFixed(4)}`}</i>;
+            };
+            const O = () => <i>{`O${useCurrentFrame()}/${useVideoConfig().durationInFrames}`}</i>;
+            const Mark = ({ children, presentationDirection, presentationProgress, presentationDurationInFrames, passedProps }: any) =>
+              <b><i>{`${passedProps.k}${presentationDirection}${presentationProgress.toFixed(4)}/${presentationDurationInFrames}`}</i>{children}</b>;
+            const mark = (k: number) => ({ component: Mark, props: { k } });
+            const C = () => <TransitionSeries>
+              <TransitionSeries.Transition presentation={mark(0)} timing={linearTiming({ durationInFrames: 10 })} />
+              <TransitionSeries.Sequence durationInFrames={40}><S id="A" /></TransitionSeries.Sequence>
+              <TransitionSeries.Transition presentation={mark(1)} timing={linearTiming({ durationInFrames: 30, easing: Easing.in(Easing.cubic) })} />
+              <TransitionSeries.Sequence durationInFrames={60}><S id="B" /></TransitionSeries.Sequence>
+              <TransitionSeries.Transition presentation={mark(2)} timing={springTiming({ config: { damping: 200 } })} />
+              <TransitionSeries.Sequence durationInFrames={50}><S id="C" /></TransitionSeries.Sequence>
+              <TransitionSeries.Overlay durationInFrames={20} offset={4}><O /></TransitionSeries.Overlay>
+              <TransitionSeries.Sequence durationInFrames={30}><S id="D" /></TransitionSeries.Sequence>
+              <TransitionSeries.Transition presentation={mark(3)} timing={springTiming({ config: { damping: 12 }, durationInFrames: 10, durationRestThreshold: 0.001 })} />
+            </TransitionSeries>;
+            const Faded = () => <TransitionSeries>
+              <TransitionSeries.Sequence durationInFrames={30}><S id="A" /></TransitionSeries.Sequence>
+              <TransitionSeries.Transition presentation={fade()} timing={linearTiming({ durationInFrames: 20 })} />
+              <TransitionSeries.Sequence durationInFrames={30}><S id="B" /></TransitionSeries.Sequence>
+              <TransitionSeries.Transition presentation={clockWipe({ width: 300, height: 170 })} timing={springTiming({ config: { damping: 200 }, reverse: true })} />
+              <TransitionSeries.Sequence durationInFrames={30}><S id="C" /></TransitionSeries.Sequence>
+            </TransitionSeries>;
+            const Twice = () => <TransitionSeries>
+              <TransitionSeries.Sequence durationInFrames={30}><S id="A" /></TransitionSeries.Sequence>
+              <TransitionSeries.Transition timing={linearTiming({ durationInFrames: 20 })} />
+              <TransitionSeries.Transition timing={linearTiming({ durationInFrames: 20 })} />
+              <TransitionSeries.Sequence durationInFrames={30}><S id="B" /></TransitionSeries.Sequence>
+            </TransitionSeries>;
+            registerRoot(() => <>
+              <Composition id="T" component={C} width={640} height={360} fps={30} durationInFrames={140} />
+              <Composition id="Faded" component={Faded} width={300} height={170} fps={30} durationInFrames={60} />
+              <Composition id="Twice" component={Twice} width={300} height={170} fps={30} durationInFrames={60} />
+            </>);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let at = |id: &str, frame: u64| {
+            let instance = Instance::new(&script).unwrap();
+            instance.meta(Some(id), None).unwrap();
+            instance.frame(frame).map(|f| match f {
+                Frame::Dom(dom) => (texts(&dom, "i").join(" "), serde_json::to_string(&dom).unwrap()),
+                _ => panic!(),
+            })
+        };
+        let t = |frame| at("T", frame).unwrap().0;
+        // A presentation is around its scene the whole time, the one out
+        // of a scene outside the one into it.
+        assert_eq!(t(5), "1exiting0.0000/30 0entering0.5000/10 A5:0.5000:0.0000");
+        assert_eq!(
+            t(25),
+            "1exiting0.1250/30 0entering1.0000/10 A25:1.0000:0.1250 2exiting0.0000/23 1entering0.1250/30 B15:0.1250:0.0000"
+        );
+        assert_eq!(t(48), "2exiting0.0446/23 1entering1.0000/30 B38:1.0000:0.0446 2entering0.0446/23 C1:0.0446:0.0000");
+        // A spring goes on settling after its transition.
+        assert_eq!(t(70), "2entering0.9959/23 C23:0.9959:0.0000");
+        assert_eq!(t(96), "2entering1.0000/23 C49:1.0000:0.0000 O5/20");
+        assert_eq!(t(122), "3exiting1.0529/10 D25:1.0000:1.0529");
+        assert_eq!(t(127), "");
+        // Reversed, the spring's curve from its end (and not yet at rest
+        // two frames before it starts); fade() and clockWipe() as styles.
+        let (texts, dom) = at("Faded", 15).unwrap();
+        assert_eq!(texts, "A15:1.0000:0.2500 B5:0.2500:0.0022");
+        assert!(dom.contains(r#""opacity":0.25"#), "{dom}");
+        let (texts, dom) = at("Faded", 39).unwrap();
+        assert_eq!(texts, "B29:1.0000:0.9554 C22:0.9554:0.0000");
+        assert!(dom.contains(r#"path(\"M 150 85 L 150 -87.4"#), "{dom}");
+        assert!(at("Twice", 0).unwrap_err().contains("two transitions one after the other"));
+        // A presentation ngm doesn't have says which it has.
+        let path = write(&dir, "Cube.tsx", "import { cube } from \"@remotion/transitions/cube\";\nexport default cube;");
+        let err = match Script::load(&path) {
+            Err(e) => e,
+            Ok(script) => Instance::new(&script).err().expect("an error"),
+        };
+        assert!(err.contains("no \"cube\" presentation") && err.contains("clock-wipe"), "{err}");
     }
 
     #[test]

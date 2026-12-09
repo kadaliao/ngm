@@ -99,10 +99,12 @@ crates/ngm/src/
                      aac.rs (AudioToolbox)
   preview.rs .html   `ngm preview`: std-only HTTP server and the page
 runtime/src/         the embedded JS: host.js (React reconciler host),
-                     element.js (what a ref gets: live attributes and style),
+                     element.js (what a ref gets: live attributes and style;
+                     the document's head),
                      index.js (compositions, frames), video.js (Remotion API),
                      fonts.js, draw.js, canvas.js (<canvas> and its 2D
-                     context, kept as the renderer's nodes)
+                     context, kept as the renderer's nodes), transitions.js
+                     (@remotion/transitions)
 vendor/taffy         Taffy 0.16 with calc() (see vendor/README.md)
 vendor/parley*       parley 0.14: lines at fractional positions, Blink's
                      extra ascent
@@ -214,6 +216,7 @@ way are fine; update the table.
 | Frames | bench/media | 30 | 0.00 | 0.00 |
 | CanvasFilters | bench/remotion | 0 | 0.32 | 0.14 |
 | Motifs | bench/remotion | 0 | 1.10 | 1.03 |
+| Scenes | bench/remotion | 15 | 0.08 | 0.10 |
 
 By default the largest are Dense and Cards: a filter over the whole
 frame folded into the colors, gradients from samples, the whole frame
@@ -258,6 +261,98 @@ machine are noise: look at `uptime` first.
 
 ## Things learned the hard way
 
+- **What an AI writes depends on what it has read.** In December 2026
+  two sets of 24 videos were written from the same briefs by agents with
+  no context: one with nothing, one with Remotion's official skills
+  installed. Without them, 20 of 24 used `spring()` and none used
+  `Interactive`; with them every project wrapped its elements in
+  `Interactive.Div` or `Interactive.create()`, animated the `scale`,
+  `translate` and `rotate` properties with `interpolate()` between
+  strings and `Easing.spring()`, and a third used
+  `@remotion/transitions`: ngm rendered 0 of them until it had those.
+  The API to keep up with is the one Remotion's guidance teaches, so
+  read its skills when deciding what to do next.
+- **A `<Sequence>`'s box is a flex row**, measured: Remotion's is an
+  `<AbsoluteFill>` without its direction, so two boxes straight in a
+  `<Sequence>` stand side by side, one with no width is as wide as its
+  content and as tall as the video, and `justifyContent` moves them
+  across. So is the box of a component made by `Interactive.create()`
+  with `layout: "absolute-fill"` (it is a sequence) and a scene of a
+  `<TransitionSeries>`. ngm had it a column like `<AbsoluteFill>`'s until
+  a video centered its scene with `justifyContent` on one: 24/255 off.
+- **Timing props, measured** (`video.js`, `timed`): the children's frame
+  is `trimBefore + (frame - from) * playbackRate`, and they are shown
+  while `(frame - from) * playbackRate` is under `durationInFrames`
+  (`trimBefore` takes nothing off that), again and again with `loop`.
+  `freeze` holds the frame around the element, not the children's: the
+  frame there that would give them the one asked for, kept within the
+  composition's frames (0 to its last, counted where the element is,
+  whatever sequences are around it), and theirs follows from it as from
+  any other. In a 60-frame video `freeze={70}` is 59, on a sequence
+  starting at 10 it is 49, with `trimBefore={10}` 69, at twice the rate
+  70; `<Freeze frame={70}>` is 59, and in a still every freeze is frame
+  0. Whether the element is shown still goes by the real frame. `useVideoConfig()` inside gives
+  `durationInFrames` as given, and `width` and `height` as given on a
+  `<Sequence>` or `<Track>`. Rates multiply through nested sequences, and
+  a `<Video>` or `<Audio>` inside plays that much faster. `<AbsoluteFill>`,
+  `<Img>`, `<Track>` (no element of its own) and the `Interactive`
+  elements take them too. Crop props are a `clip-path: inset()` with the
+  style's own corner radii.
+- **`Interactive.create()`, measured**: a schema's defaults are not
+  given to the component (its own defaults are what it gets); `name`,
+  `from`, `durationInFrames` and the other timing props never reach it;
+  with `layout: "none"` it gets `style` (cut by the crop); with
+  `"absolute-fill"` the box takes `style`, `width` and `height` (the
+  config's inside) and clips, and the component gets the rest,
+  `className` too.
+- **`interpolate()` eases past its ends too**, measured: extended, a
+  cubic goes on as a cubic (1.5 gives 3.375), a bezier or a spring stays
+  at its end. ngm eased only inside the range until December 2026.
+  Strings are CSS values blended part by part (`cssValue`, `outputs`): a
+  scale's missing parts are its first, a translation's 0, an origin's
+  keywords percentages. `Easing.spring(config)` is `spring()` at 30 fps
+  made to take 30 frames, and exactly 1 at the end; `spring()` with
+  `durationInFrames` is exactly `to` from the frame after it (the spring
+  itself is still the threshold short), reversed and delayed too.
+- **`@remotion/transitions`, measured** (`transitions.js`; probes that
+  show each scene's frame and progress as the color of a cell). A scene
+  after a transition starts that transition's length early. A scene is
+  inside its presentations for its whole life, not only while they run:
+  the one into it inside the one out of it, both inside its own
+  `<Sequence>` (a presentation's `useCurrentFrame()` is the scene's).
+  Progress is the timing's `getProgress` at the series' frame less the
+  scene's start (entering) or less its end minus the length (exiting),
+  whatever the scene's own frames are (`trimBefore`, `playbackRate`):
+  linear is 0 before and 1 after, a spring goes on settling after its
+  length (0.9959 at frame 23 of 23, then 0.9970), and reversed
+  (`springTiming({ reverse })`) it is 1 less the spring at the length
+  less the frame. An overlay starts `floor(durationInFrames / 2)` before
+  the cut, plus its offset. The presentations: `fade` is the entering
+  scene's opacity (the exiting one's too with
+  `shouldFadeOutExitingScene`); `slide` moves both by percentages;
+  `wipe` clips both, the entering scene to a polygon growing from the
+  side (from a corner, a triangle with legs of twice the progress) and
+  the exiting one to the rest of the box; `flip` turns the exiting scene
+  progress × 180° and the entering one from 180° back, backs hidden,
+  under `perspective` on a box outside (edge-on halfway: a box seen
+  edge-on covers nothing, `render::measure`); `clockWipe` and `iris`
+  clip only the entering scene, to a pie from twelve o'clock and to a
+  circle, each of the half diagonal of the `width` and `height` given,
+  in pixels from the box's corner; `none` puts the next scene on top.
+  The outer and inner styles they take are a box around the one the
+  effect is on.
+- **The document outside the composition is its style sheets**
+  (`element.js`, `Outside`): a `<style>` or `<link rel="stylesheet">`
+  that code puts in `document.head` or `document.body` (how a project
+  loads Google Fonts without `@remotion/google-fonts`) is sent at the
+  top of every frame, and its `load` event fires on the next turn, so a
+  `delayRender()` waiting on it goes on. A `<link>` is a sheet that
+  imports what it names (`collect_style_elements`), and the page's
+  sheets fetch what they import (`Assets::sheet`): until December 2026
+  an `@import` in a `<style>` element was passed over, and the text was
+  in the fallback font without a word. One that can't be had stops the
+  frame. Anything else added there (a `<div>`, a `<script>`) is an
+  error: it isn't part of what is drawn.
 - **React 19's reconciler has no synchronous legacy roots.** A state set in
   a promise callback goes to the scheduler, which runs on `setTimeout`.
   `host.js` `flush()` runs the timers that are due before a waiting frame
@@ -1228,6 +1323,12 @@ steps don't, so it needs the effects pass), then the rest below.
   frame (`canvas.js` `uploadFor`); ngm forgets it at each frame, so a
   draw that in Chromium reuses an upload from an earlier frame comes out
   as the frame's first draw of it.
+- Of Remotion's API: `Easing.spring({ allowTail })` (a spring's tail
+  carried past its piece of an `interpolate()`), `motionBlur` on a
+  transition, presentations beyond the seven of `@remotion/transitions`
+  as documented, `Interactive.withSchema()`; all stop the render.
+  `premountFor` and its like are taken and do nothing: ngm has nothing
+  to mount early.
 - Counters (`counter()` in `content`, and `counter-reset`,
   `-increment` or `-set` of `list-item`, which would renumber list
   items), pictures in `content`, `::first-line`, `::first-letter`,

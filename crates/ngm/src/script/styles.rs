@@ -38,7 +38,7 @@ fn css_import(dir: &Path, name: &str) -> Option<PathBuf> {
 
 /// `css` with each relative `url()` made absolute from `dir`, as a bundler
 /// resolves them from the sheet's own folder.
-fn absolute_urls(css: &str, dir: &Path) -> String {
+pub(crate) fn absolute_urls(css: &str, dir: &Path) -> String {
     let mut out = String::with_capacity(css.len());
     let mut rest = css;
     while let Some(i) = rest.find("url(") {

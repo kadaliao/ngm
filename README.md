@@ -74,7 +74,7 @@ Left to right: Tailwind 4 with lucide-react Â· shadows under a full-frame blur Â
 
 | | |
 |---|---|
-| **Remotion API** | `useCurrentFrame`, `useVideoConfig`, `interpolate`, `spring`, `Sequence`, `Series`, `Loop`, `AbsoluteFill`, `Img`, `Video`, `OffthreadVideo`, `Audio`, `staticFile`, `Composition` with `calculateMetadata`, `delayRender`, and more ([the list](docs/guide.md#what-you-can-import)) |
+| **Remotion API** | `useCurrentFrame`, `useVideoConfig`, `interpolate`, `spring`, `Sequence`, `Series`, `Loop`, `AbsoluteFill`, `Interactive`, `Track`, `TransitionSeries` (`@remotion/transitions`), `Img`, `Video`, `OffthreadVideo`, `Audio`, `staticFile`, `Composition` with `calculateMetadata`, `delayRender`, and more ([the list](docs/guide.md#what-you-can-import)) |
 | **Styles** | CSS files and CSS modules, inline styles, Tailwind 3 and 4 (the project's own), selectors, `@layer`, `@media`, nesting, custom properties |
 | **Layout** | block, flexbox, grid (named areas too), positioning and `z-index`, boxes in lines of text, vertical writing |
 | **Text** | web fonts, Google Fonts, `@remotion/google-fonts`, font fallback and line breaking as Chromium does them, `text-wrap: balance`, decorations, shadows, variable fonts, Chinese and Japanese (punctuation trimming, vertical text) |
@@ -147,9 +147,9 @@ ngm's own drawing API.
   layout, hyphenation, CSS animations (`@keyframes`), CSS counters,
   `subgrid`; shadows and patterns on a `<canvas>`, reading a canvas's pixels
   back; WebGL and three.js, Lottie.
-- Of the `@remotion/*` packages, only `@remotion/google-fonts` and
-  `@remotion/fonts` (ngm's own versions, see below). Importing any other is
-  an error.
+- Of the `@remotion/*` packages, only `@remotion/transitions`,
+  `@remotion/google-fonts` and `@remotion/fonts` (ngm's own versions, see
+  below). Importing any other is an error.
 - WebM, MKV, Ogg, Opus and FLAC files need ffmpeg (`brew install ffmpeg`).
   MP4, MOV, M4A, MP3, WAV and AAC don't.
 

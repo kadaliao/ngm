@@ -20,6 +20,7 @@ import { loadFontFile, googleFont, getAvailableFonts } from "./fonts.js";
 export { React, jsx, jsxs, Fragment };
 export * from "./video.js";
 export * as draw from "./draw.js";
+export * as transitions from "./transitions.js";
 export * from "./fonts.js";
 
 // ---------------------------------------------------------------- compositions
@@ -176,7 +177,7 @@ globalThis.__ngm_frame = (i) => {
   root ??= createRoot();
   newFrame();
   const config = { id: c.id, width: c.width, height: c.height, fps: c.fps, durationInFrames: frames, defaultProps: c.defaultProps ?? {}, props: c.props };
-  const timeline = { frame: i, config };
+  const timeline = { frame: i, last: frames - 1, config };
   // As Remotion's own: the composition's children are flex items in a
   // column as big as the video (a root with `flex: 1` fills it).
   const stage = { position: "relative", width: c.width, height: c.height, overflow: "hidden", display: "flex", flexDirection: "column" };

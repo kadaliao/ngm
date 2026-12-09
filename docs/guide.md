@@ -147,14 +147,15 @@ ngm supports. What to know:
   Remotion's and don't apply. You don't need the webpack overrides:
   Tailwind and `tsconfig.json` paths work without them.
 - **`remotion` is ngm's own.** ngm never runs Remotion's code (the Remotion
-  License isn't open source). `"remotion"`, `@remotion/google-fonts` and
-  `@remotion/fonts` resolve to ngm's versions, written from Remotion's public
-  documentation, even when the originals are installed. Any other
-  `@remotion/*` package (`transitions`, `media-utils`, `paths`, `three`,
-  `lottie`…) is an error, as is a name from `"remotion"` that ngm doesn't
-  have ([the list](#what-you-can-import)).
+  License isn't open source). `"remotion"`, `@remotion/transitions`,
+  `@remotion/google-fonts` and `@remotion/fonts` resolve to ngm's versions,
+  written from Remotion's public documentation, even when the originals are
+  installed. Any other `@remotion/*` package (`media-utils`, `paths`,
+  `shapes`, `three`, `lottie`…) is an error, as is a name from `"remotion"`
+  that ngm doesn't have ([the list](#what-you-can-import)).
 - **The page is Remotion's page.** A composition's children are laid out as
-  in Remotion: flex items in a column as big as the video. Boxes are
+  in Remotion: flex items in a column as big as the video (a `<Sequence>`'s
+  are in a row, as Remotion has them). Boxes are
   `border-box`, as Remotion's page makes them. Generic fonts are those of
   Remotion's headless Chromium (sans-serif is Arial, serif Times New Roman,
   monospace Menlo), not Chrome's.
@@ -166,7 +167,9 @@ ngm supports. What to know:
 
 | Module | |
 |---|---|
-| `"remotion"`, `"ngm"` | `useCurrentFrame`, `useVideoConfig`, `interpolate`, `interpolateColors`, `spring`, `measureSpring`, `Easing`, `random`, `AbsoluteFill`, `Sequence`, `Series`, `Loop`, `Freeze`, `Img`, `Video`, `OffthreadVideo`, `Audio`, `staticFile` (files in `public/`), `registerRoot`, `Composition` (with `calculateMetadata` and `lazyComponent`), `Still`, `Folder`, `getInputProps`, `delayRender`, `continueRender`, `cancelRender`, `useDelayRender`, `getRemotionEnvironment`, `useRemotionEnvironment`, `prefetch`, `VERSION` (of the `remotion` installed) |
+| `"remotion"`, `"ngm"` | `useCurrentFrame`, `useVideoConfig`, `interpolate`, `interpolateColors`, `spring`, `measureSpring`, `Easing`, `random`, `AbsoluteFill`, `Sequence`, `Series`, `Loop`, `Freeze`, `Track`, `Interactive`, `Img`, `Video`, `OffthreadVideo`, `Audio`, `staticFile` (files in `public/`), `registerRoot`, `Composition` (with `calculateMetadata` and `lazyComponent`), `Still`, `Folder`, `getInputProps`, `delayRender`, `continueRender`, `cancelRender`, `useDelayRender`, `getRemotionEnvironment`, `useRemotionEnvironment`, `prefetch`, `VERSION` (of the `remotion` installed) |
+| `"@remotion/transitions"` | `TransitionSeries` (`.Sequence`, `.Transition`, `.Overlay`), `linearTiming`, `springTiming`, `useTransitionProgress`; timings and presentations of your own |
+| `"@remotion/transitions/<name>"` | the presentations `fade`, `slide`, `wipe`, `flip`, `clock-wipe` (`clockWipe`), `iris`, `none` |
 | `"@remotion/google-fonts/<Name>"` | `loadFont`, `loadVariableFont`, `fontFamily`, `getInfo`; `getAvailableFonts` from `"@remotion/google-fonts"` |
 | `"@remotion/fonts"` | `loadFont` |
 | `"react"` | React 19, as the runtime embeds it |
@@ -176,6 +179,30 @@ ngm supports. What to know:
 
 A name imported from `"remotion"` that isn't in the list stops the render
 with the file and line that imports it.
+
+What these take, as Remotion documents them:
+
+- **Timing props** on `<Sequence>`, `<AbsoluteFill>`, `<Img>`, `<Track>`,
+  the `Interactive` elements and components made by `Interactive.create()`:
+  `from`, `durationInFrames`, `trimBefore`, `playbackRate`, `loop`, `freeze`,
+  `hidden`; `width` and `height` on a `<Sequence>` or `<Track>` (what
+  `useVideoConfig()` gives inside); `cropLeft`, `cropRight`, `cropTop`,
+  `cropBottom`. `name`, `showInTimeline` and the premount props are for
+  Remotion's Studio and do nothing in a render.
+- **`Interactive`**: the HTML and SVG elements (`Interactive.Div`,
+  `Interactive.Svg`, `Interactive.Path`…), `Interactive.create()` with
+  `layout: "none"` or `"absolute-fill"`, and the schema fragments
+  (`Interactive.baseSchema`, `transformSchema`…). A schema is for the
+  Studio's controls; a render only needs it to be there.
+- **`interpolate()`**: numbers, tuples of numbers, and CSS values for
+  `scale`, `translate`, `rotate` and `transform-origin` (`"0px 40px"`,
+  `"1.2 1"`, `"45deg"`, `"left top"`); `output: "perceptual-scale"`,
+  `outputType`, an easing for each piece, `posterize`, `"wrap"`, and values
+  that can't be blended (other strings, booleans) held with `Easing.step1`.
+  `Easing.spring()` is there, without `allowTail`.
+- **Transitions**: `<TransitionSeries.Transition motionBlur>` and
+  presentations other than those listed stop the render. A presentation of
+  your own (`{ component, props }`) works as in Remotion.
 
 ## Files, packages and styles
 
@@ -218,7 +245,10 @@ Fonts load the way a browser loads them:
 - `@font-face` in a sheet or a `<style>` element, with files next to it, in
   `public/`, or on the network;
 - `FontFace` and `document.fonts.add()` in code;
-- Google Fonts' CSS, `@import`ed in a sheet;
+- Google Fonts' CSS, `@import`ed in a sheet or a `<style>` element, or
+  linked: `<link rel="stylesheet" href="…">` in a component, or one that
+  code adds to `document.head` (its `load` event fires, so a
+  `delayRender()` waiting for it goes on);
 - `@remotion/google-fonts/<Name>` and `@remotion/fonts` (ngm's versions).
 
 WOFF2, WOFF, TTF and OTF; `unicode-range` too, and a face for only part of

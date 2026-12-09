@@ -119,12 +119,12 @@ Remotion 项目不用改就能用 ngm 渲染，只要用到的东西 ngm 都支�
   覆盖）属于 Remotion，对 ngm 不起作用。webpack 覆盖也用不着：Tailwind 和 `tsconfig.json`
   的 paths 不靠它们也能用。
 - **`remotion` 是 ngm 自己实现的。** ngm 从不运行 Remotion 的代码（Remotion
-  的许可证不是开源许可证）。`"remotion"`、`@remotion/google-fonts` 和 `@remotion/fonts` 都解析到
-  ngm 根据 Remotion 公开文档自己写的版本，即使项目里装了原包也一样。其他 `@remotion/*`
-  包（`transitions`、`media-utils`、`paths`、`three`、`lottie`……）一律报错；从 `"remotion"`
+  的许可证不是开源许可证）。`"remotion"`、`@remotion/transitions`、`@remotion/google-fonts` 和
+  `@remotion/fonts` 都解析到 ngm 根据 Remotion 公开文档自己写的版本，即使项目里装了原包也一样。其他
+  `@remotion/*` 包（`media-utils`、`paths`、`shapes`、`three`、`lottie`……）一律报错；从 `"remotion"`
   导入 ngm 没有的名字也会报错（[清单见这里](#可以导入什么)）。
 - **页面就是 Remotion 的页面。** 合成的子元素和在 Remotion 里一样排布：放在一个和视频一样大的纵向
-  flex 容器里，作为 flex 项目。盒子默认 `border-box`，和 Remotion 的页面一致。通用字体族用的是
+  flex 容器里，作为 flex 项目（`<Sequence>` 的子元素则横向排，和 Remotion 一致）。盒子默认 `border-box`，和 Remotion 的页面一致。通用字体族用的是
   Remotion 所用 headless Chromium 的设置（sans-serif 是 Arial，serif 是 Times New
   Roman，monospace 是 Menlo），不是 Chrome 的。
 - **宁可报错，也不出错误的视频。** 遇到 Remotion 能画、ngm 暂时画不了的东西，ngm
@@ -134,7 +134,9 @@ Remotion 项目不用改就能用 ngm 渲染，只要用到的东西 ngm 都支�
 
 | 模块 | |
 |---|---|
-| `"remotion"`、`"ngm"` | `useCurrentFrame`、`useVideoConfig`、`interpolate`、`interpolateColors`、`spring`、`measureSpring`、`Easing`、`random`、`AbsoluteFill`、`Sequence`、`Series`、`Loop`、`Freeze`、`Img`、`Video`、`OffthreadVideo`、`Audio`、`staticFile`（`public/` 里的文件）、`registerRoot`、`Composition`（支持 `calculateMetadata` 和 `lazyComponent`）、`Still`、`Folder`、`getInputProps`、`delayRender`、`continueRender`、`cancelRender`、`useDelayRender`、`getRemotionEnvironment`、`useRemotionEnvironment`、`prefetch`、`VERSION`（项目里安装的 `remotion` 的版本） |
+| `"remotion"`、`"ngm"` | `useCurrentFrame`、`useVideoConfig`、`interpolate`、`interpolateColors`、`spring`、`measureSpring`、`Easing`、`random`、`AbsoluteFill`、`Sequence`、`Series`、`Loop`、`Freeze`、`Track`、`Interactive`、`Img`、`Video`、`OffthreadVideo`、`Audio`、`staticFile`（`public/` 里的文件）、`registerRoot`、`Composition`（支持 `calculateMetadata` 和 `lazyComponent`）、`Still`、`Folder`、`getInputProps`、`delayRender`、`continueRender`、`cancelRender`、`useDelayRender`、`getRemotionEnvironment`、`useRemotionEnvironment`、`prefetch`、`VERSION`（项目里安装的 `remotion` 的版本） |
+| `"@remotion/transitions"` | `TransitionSeries`（`.Sequence`、`.Transition`、`.Overlay`）、`linearTiming`、`springTiming`、`useTransitionProgress`；也可以用自己写的 timing 和 presentation |
+| `"@remotion/transitions/<name>"` | 转场效果 `fade`、`slide`、`wipe`、`flip`、`clock-wipe`（导出 `clockWipe`）、`iris`、`none` |
 | `"@remotion/google-fonts/<Name>"` | `loadFont`、`loadVariableFont`、`fontFamily`、`getInfo`；`getAvailableFonts` 从 `"@remotion/google-fonts"` 导入 |
 | `"@remotion/fonts"` | `loadFont` |
 | `"react"` | React 19，由运行时内置 |
@@ -143,6 +145,23 @@ Remotion 项目不用改就能用 ngm 渲染，只要用到的东西 ngm 都支�
 | npm 包 | 来自项目的 `node_modules`（[见下文](#源文件-npm-包与样式)） |
 
 从 `"remotion"` 导入了不在清单里的名字，渲染会停下并报错，指出是哪个文件、哪一行导入的。
+
+这些接口支持的用法，都按 Remotion 文档的说明来：
+
+- **时间属性**：`<Sequence>`、`<AbsoluteFill>`、`<Img>`、`<Track>`、`Interactive` 的各个元素，以及
+  `Interactive.create()` 做出来的组件，都接受 `from`、`durationInFrames`、`trimBefore`、`playbackRate`、
+  `loop`、`freeze`、`hidden`；`<Sequence>` 和 `<Track>` 还接受 `width`、`height`（内部
+  `useVideoConfig()` 拿到的就是这两个值）；裁切用 `cropLeft`、`cropRight`、`cropTop`、`cropBottom`。
+  `name`、`showInTimeline` 和 premount 系列属性是给 Remotion Studio 用的，渲染时不起作用。
+- **`Interactive`**：HTML 和 SVG 元素（`Interactive.Div`、`Interactive.Svg`、`Interactive.Path`……），
+  `Interactive.create()`（`layout` 为 `"none"` 或 `"absolute-fill"`），以及各个 schema 片段
+  （`Interactive.baseSchema`、`transformSchema`……）。schema 是给 Studio 的控件用的，渲染时只要求它存在。
+- **`interpolate()`**：数字、数字元组，以及 `scale`、`translate`、`rotate`、`transform-origin` 的 CSS
+  值（`"0px 40px"`、`"1.2 1"`、`"45deg"`、`"left top"`）；`output: "perceptual-scale"`、`outputType`、
+  每一段各用一个缓动函数、`posterize`、`"wrap"`；没法混合的值（其他字符串、布尔值）用 `Easing.step1`
+  保持到下一个关键点。`Easing.spring()` 可以用，但不支持 `allowTail`。
+- **转场**：`<TransitionSeries.Transition motionBlur>` 和上表以外的转场效果会让渲染停下并报错。自己写的
+  presentation（`{ component, props }`）和在 Remotion 里一样用。
 
 ## 源文件 npm 包与样式
 
@@ -173,7 +192,9 @@ styles from "./x.module.css"` 得到类名。`<style>` 元素和内联样式也�
 
 - 样式表或 `<style>` 元素里的 `@font-face`，字体文件可以放在旁边、放在 `public/`，也可以在网上；
 - 代码里的 `FontFace` 和 `document.fonts.add()`；
-- 在样式表里 `@import` 的 Google Fonts CSS；
+- Google Fonts 的 CSS：在样式表或 `<style>` 元素里 `@import`，或者用 `<link rel="stylesheet" href="…">`
+  引入。`<link>` 可以写在组件里，也可以由代码加到 `document.head`（它的 `load` 事件会触发，等它的
+  `delayRender()` 能继续）；
 - `@remotion/google-fonts/<Name>` 和 `@remotion/fonts`（ngm 自己的版本）。
 
 支持 WOFF2、WOFF、TTF 和 OTF，也支持 `unicode-range`：只覆盖部分 Unicode 的字体文件，要等文字真用到其中的字符才下载（从

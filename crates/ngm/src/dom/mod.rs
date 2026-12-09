@@ -226,13 +226,52 @@ impl Assets {
         Ok(file)
     }
 
-    fn sheet(&self, text: &str, env: Env) -> Arc<Sheet> {
+    fn sheet(&self, text: &str, env: Env) -> Result<Arc<Sheet>, String> {
         if let Some(s) = self.sheets.lock().unwrap().get(text) {
+            return Ok(s.clone());
+        }
+        // A sheet it imports that can't be had stops the frame: left out,
+        // the fonts it brings would quietly be others.
+        let failed = std::cell::RefCell::new(None);
+        let import = |name: &str| match self.imported(name) {
+            Ok(text) => Some(text),
+            Err(e) => {
+                failed.borrow_mut().get_or_insert(format!("style sheet {name}: {e}"));
+                None
+            }
+        };
+        let s = Arc::new(Sheet::parse(text, env, &import));
+        if let Some(e) = failed.into_inner() {
+            return Err(e);
+        }
+        self.sheets.lock().unwrap().insert(text.to_string(), s.clone());
+        Ok(s)
+    }
+
+    /// A sheet of an SVG picture's own: Chromium loads nothing for a
+    /// picture, so what it imports is left out.
+    fn sheet_alone(&self, text: &str, env: Env) -> Arc<Sheet> {
+        let key = format!("\u{0}{text}");
+        if let Some(s) = self.sheets.lock().unwrap().get(&key) {
             return s.clone();
         }
         let s = Arc::new(Sheet::parse(text, env, &|_| None));
-        self.sheets.lock().unwrap().insert(text.to_string(), s.clone());
+        self.sheets.lock().unwrap().insert(key, s.clone());
         s
+    }
+
+    /// The text of a sheet the page names (a `<style>`'s `@import`, a
+    /// `<link>`): on the network, or a file found as a picture's is.
+    fn imported(&self, name: &str) -> Result<String, String> {
+        let url = match name.strip_prefix("//") {
+            Some(rest) => format!("https://{rest}"),
+            None => name.to_string(),
+        };
+        let path = self.path(&url)?;
+        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        // A downloaded sheet's URLs are its server's; a file's are next to it.
+        let remote = url.starts_with("http://") || url.starts_with("https://");
+        Ok(if remote { text } else { crate::script::styles::absolute_urls(&text, Path::new(&path).parent().unwrap_or(Path::new("/"))) })
     }
 
     /// The file a `src` names.
@@ -863,7 +902,7 @@ impl<'d> Builder<'d, '_> {
     /// it).
     fn svg_document(&self, file: &svg::File) -> Result<SvgDoc, String> {
         let env = Env { viewport: self.viewport };
-        let styles = Styles::new(file.sheets.iter().map(|css| self.assets.sheet(css, env)).collect());
+        let styles = Styles::new(file.sheets.iter().map(|css| self.assets.sheet_alone(css, env)).collect());
         let nodes = [DomNode::Element(file.root.clone())];
         let tree = Tree::new(&nodes);
         let DomNode::Element(root) = &nodes[0] else { unreachable!() };
@@ -1458,11 +1497,24 @@ impl<'d> Builder<'d, '_> {
     }
 }
 
-/// The text of each `<style>` element.
+/// The text of each `<style>` element; a `<link rel="stylesheet">` is a
+/// sheet that imports the one it names.
 fn collect_style_elements(dom: &[DomNode], f: &mut dyn FnMut(&str)) {
     for n in dom {
         if let DomNode::Element(el) = n {
-            if el.t == "style" {
+            if el.t == "link" {
+                let attr = |k: &str| match el.a.get(k) {
+                    Some(Value::String(s)) => Some(s.trim()),
+                    _ => None,
+                };
+                let rel = attr("rel").unwrap_or("");
+                let is = |word: &str| rel.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case(word));
+                let off = el.a.get("disabled").is_some_and(|v| !matches!(v, Value::Bool(false) | Value::Null));
+                if let (true, false, false, Some(href)) = (is("stylesheet"), is("alternate"), off, attr("href").filter(|h| !h.is_empty())) {
+                    let href = href.replace('\\', "\\\\").replace('"', "\\\"");
+                    f(&format!("@import \"{href}\" {};", attr("media").unwrap_or("")));
+                }
+            } else if el.t == "style" {
                 let css: String = el.c.iter().filter_map(|c| if let DomNode::Text(t) = c { Some(t.as_str()) } else { None }).collect();
                 let css = match el.a.get("dangerouslySetInnerHTML") {
                     Some(Value::String(s)) => s.clone(),
@@ -1811,7 +1863,11 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
     let env = Env { viewport: (width, height) };
     // <style> elements add to the page's sheets.
     let mut inline_sheets = Vec::new();
-    collect_style_elements(dom, &mut |css| inline_sheets.push(assets.sheet(css, env)));
+    let mut texts = Vec::new();
+    collect_style_elements(dom, &mut |css| texts.push(css.to_string()));
+    for css in &texts {
+        inline_sheets.push(assets.sheet(css, env)?);
+    }
     // Their @font-face rules add fonts, as the page's do.
     let faces: Vec<crate::fonts::Face> = inline_sheets
         .iter()
@@ -2272,6 +2328,44 @@ mod tests {
                 assert_eq!(format!("{:?}", lowered(frames[i])), alone, "frame {i} after frame {before}");
             }
         }
+    }
+
+    #[test]
+    fn linked_and_imported_sheets_are_read() {
+        // A <link rel="stylesheet"> and a <style>'s @import bring in the
+        // sheet they name, here a file in public/; one that can't be had
+        // stops the frame.
+        let public = std::env::temp_dir().join(format!("ngm-linked-{}", std::process::id()));
+        std::fs::create_dir_all(&public).unwrap();
+        std::fs::write(public.join("a.css"), "div { width: 40px; height: 30px; background: #ff0000 }").unwrap();
+        let assets = Assets::new(public.clone());
+        let lowered = |json: &str| {
+            MEMO.with(|m| *m.borrow_mut() = Memo::default());
+            lower(&dom(json), &mut Text::default(), &assets, &Styles::default(), 400.0, 200.0).map(|nodes| format!("{nodes:?}"))
+        };
+        let styled = lowered(r##"[{"t":"style","c":["div { width: 40px; height: 30px; background: #ff0000 }"]},{"t":"div"}]"##).unwrap();
+        let plain = lowered(r##"[{"t":"div"}]"##).unwrap();
+        assert_ne!(styled, plain);
+        for sheet in [
+            r##"{"t":"link","a":{"rel":"stylesheet","href":"/a.css"}}"##,
+            r##"{"t":"link","a":{"rel":"preload StyleSheet","href":"ngm-static:a.css","media":"screen"}}"##,
+            r##"{"t":"style","c":["@import url(/a.css);"]}"##,
+            r##"{"t":"style","c":["@import '/a.css' (min-width: 100px);"]}"##,
+        ] {
+            assert_eq!(lowered(&format!(r##"[{sheet},{{"t":"div"}}]"##)).unwrap(), styled, "{sheet}");
+        }
+        for none in [
+            r##"{"t":"link","a":{"rel":"alternate stylesheet","href":"/a.css"}}"##,
+            r##"{"t":"link","a":{"rel":"stylesheet","href":"/a.css","disabled":true}}"##,
+            r##"{"t":"link","a":{"rel":"stylesheet","href":"/a.css","media":"print"}}"##,
+            r##"{"t":"link","a":{"rel":"icon","href":"/a.css"}}"##,
+            r##"{"t":"link","a":{"rel":"stylesheet"}}"##,
+        ] {
+            assert_eq!(lowered(&format!(r##"[{none},{{"t":"div"}}]"##)).unwrap(), plain, "{none}");
+        }
+        let error = lowered(r##"[{"t":"link","a":{"rel":"stylesheet","href":"/b.css"}},{"t":"div"}]"##).unwrap_err();
+        assert!(error.contains("style sheet /b.css") && error.contains("no such file"), "{error}");
+        std::fs::remove_dir_all(&public).ok();
     }
 
     #[test]

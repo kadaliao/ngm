@@ -532,7 +532,9 @@ impl Painter {
                     Some(f) => projected(&m, f).ok_or(BEHIND)?.intersect(view).expand(),
                     None => Rect::ZERO,
                 };
-                let (Some(f), true) = (flat, area.width() >= 1.0 && area.height() >= 1.0) else {
+                // Seen edge-on (rotateY(90deg), halfway through a flip) it
+                // covers nothing, and no pixel leads back into it.
+                let (Some(f), Some(back), true) = (flat, inverse3(&m), area.width() >= 1.0 && area.height() >= 1.0) else {
                     out.push(Layer { area: None, scale: 1, cell: (0, 0), depth, warp: None, effects: Vec::new(), linear: false, spills: false });
                     self.measure(&g.children, Affine::IDENTITY, Rect::ZERO, depth + 1, out)?;
                     continue;
@@ -549,7 +551,6 @@ impl Painter {
                 let flat_at = Affine::scale(k) * Affine::translate((-f.x0, -f.y0));
                 let size = ((f.width() * k).ceil().max(1.0) as u32, (f.height() * k).ceil().max(1.0) as u32);
                 // A pixel of the area to the frame, to the group's units, to the cell.
-                let back = inverse3(&m).ok_or(BEHIND)?;
                 let matrix = mul3(&mul3(&m3(flat_at), &back), &m3(Affine::translate((area.x0, area.y0))));
                 out.push(Layer { area: Some(area), scale: 1, cell: (0, 0), depth, warp: Some(Warp { size, canvas: g.bitmap.is_some(), nearest: g.pixelated, flat: flat_at, matrix }), effects: Vec::new(), linear: false, spills: false });
                 let inside = Rect::new(0.0, 0.0, size.0 as f64, size.1 as f64);
@@ -1187,6 +1188,11 @@ impl Painter {
         let gpu = self.gpu.clone();
         let groups = effect_groups(nodes);
         for depth in (0..depths).rev() {
+            // Layers that cover nothing (off the frame, or seen edge-on)
+            // have no cell, and with none at all there is no atlas.
+            if !layers.iter().any(|l| l.depth == depth && l.size().is_some()) {
+                continue;
+            }
             // Gradients dithered from the atlas's corner: a canvas's cell
             // starts on a multiple of 8, so its dither is from the corner
             // of its bitmap, as Chromium's.

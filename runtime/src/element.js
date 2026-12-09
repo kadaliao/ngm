@@ -282,6 +282,38 @@ export class Element {
     this.props.dangerouslySetInnerHTML = { __html: String(v ?? "") };
   }
 
+  // Children put in by code (React moves its own). A string is text.
+  appendChild(child) {
+    return this.insertBefore(child, null);
+  }
+  append(...nodes) {
+    for (const node of nodes) this.insertBefore(typeof node === "object" && node !== null ? node : { text: String(node) }, null);
+  }
+  insertBefore(child, before) {
+    if (typeof child !== "object" || child === null || (child.text === undefined && !(child instanceof Element))) throw new TypeError("appendChild() and insertBefore() take a node");
+    const at = before === null || before === undefined ? -1 : this.children.indexOf(before);
+    if (before && at < 0) throw new Error("insertBefore(): the node to put it before isn't a child of this element");
+    this.__taking?.(child);
+    child.__parent?.removeChild(child);
+    this.children.splice(at < 0 ? this.children.length : at, 0, child);
+    child.__parent = this;
+    child.__placed?.();
+    return child;
+  }
+  removeChild(child) {
+    const at = this.children.indexOf(child);
+    if (at < 0) throw new Error("removeChild(): the node isn't a child of this element");
+    this.children.splice(at, 1);
+    child.__parent = null;
+    return child;
+  }
+  remove() {
+    this.__parent?.removeChild(this);
+  }
+  contains(node) {
+    return node === this || this.children.some((child) => child === node || (child instanceof Element && child.contains(node)));
+  }
+
   // Events never come in a render.
   addEventListener() {}
   removeEventListener() {}
@@ -349,3 +381,93 @@ const SVG = new Set([
   "use", "symbol", "image", "clipPath", "mask", "pattern", "marker", "linearGradient", "radialGradient", "stop",
   "filter", "foreignObject", "title", "desc", "switch", "metadata",
 ]);
+
+// ---------------------------------------------------------------- the document
+
+/**
+ * A `<link>` or `<style>` made by code. What is set on it is an attribute,
+ * and once it is in the document it says it has loaded, on the next turn:
+ * the renderer reads the sheet when it lays the frame out, and a sheet
+ * that can't be had stops the render there.
+ */
+export class SheetElement extends Element {
+  setAttribute(name, value) {
+    super.setAttribute(name, value);
+    if (String(name).toLowerCase() === "href") this.__placed();
+  }
+  get sheet() {
+    return null;
+  }
+  __placed() {
+    if (!(this.__parent instanceof Outside) || (this.type === "link" && !(/\bstylesheet\b/i.test(this.rel) && this.href))) return;
+    const href = this.href;
+    setTimeout(() => {
+      if (!(this.__parent instanceof Outside) || this.href !== href) return;
+      const event = { type: "load", target: this, currentTarget: this, bubbles: false, cancelable: false, preventDefault() {}, stopPropagation() {} };
+      this.onload?.call(this, event);
+      for (const [type, f] of this.__listeners ?? []) if (type === "load") (typeof f === "function" ? f : f.handleEvent).call(this, event);
+    }, 0);
+  }
+  addEventListener(type, f) {
+    if (typeof f === "function" || typeof f?.handleEvent === "function") (this.__listeners ??= []).push([String(type), f]);
+  }
+  removeEventListener(type, f) {
+    if (this.__listeners) this.__listeners = this.__listeners.filter(([t, g]) => t !== String(type) || g !== f);
+  }
+}
+// Not `type`: that is where an element keeps its tag.
+for (const name of ["rel", "href", "media", "crossOrigin", "as", "title"]) {
+  Object.defineProperty(SheetElement.prototype, name, {
+    get() {
+      return this.getAttribute(name) ?? "";
+    },
+    set(v) {
+      this.setAttribute(name, v);
+    },
+    configurable: true,
+  });
+}
+
+/**
+ * The document's head or body: the page outside the composition. Code puts
+ * style sheets there (web fonts, mostly), which go with every frame; what
+ * would be drawn there isn't part of the video.
+ */
+class Outside extends Element {
+  __taking(child) {
+    const tag = child.type;
+    if (child.text !== undefined || tag === "style" || tag === "link" || tag === "meta" || tag === "title") return;
+    if (tag === "script") {
+      const src = child.src ?? child.props?.src;
+      throw new Error(`ngm can't run a <script> added to the page${src ? ` (${src})` : ""}; install the package and import it instead`);
+    }
+    throw new Error(`ngm draws what the composition renders: a <${tag}> added to document.${this.type} from code isn't part of it. Render it from a component`);
+  }
+}
+
+export const head = new Outside("head", {});
+export const body = new Outside("body", {});
+/** What React renders into, to find elements in by id. */
+export const roots = [];
+
+const byId = (node, id) => {
+  for (const child of node.children ?? []) {
+    if (!(child instanceof Element)) continue;
+    if (child.props.id === id) return child;
+    const inside = byId(child, id);
+    if (inside) return inside;
+  }
+  return null;
+};
+
+globalThis.document ??= {};
+globalThis.document.head ??= head;
+globalThis.document.body ??= body;
+globalThis.document.createTextNode ??= (text) => ({ text: String(text) });
+globalThis.document.getElementById ??= (id) => {
+  for (const place of [head, body, ...roots]) {
+    const found = byId(place, String(id));
+    if (found) return found;
+  }
+  return null;
+};

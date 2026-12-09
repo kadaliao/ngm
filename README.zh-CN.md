@@ -53,7 +53,7 @@ ngm render MyComp            # 原来是：npx remotion render MyComp
 
 | | |
 |---|---|
-| **Remotion API** | `useCurrentFrame`、`useVideoConfig`、`interpolate`、`spring`、`Sequence`、`Series`、`Loop`、`AbsoluteFill`、`Img`、`Video`、`OffthreadVideo`、`Audio`、`staticFile`、带 `calculateMetadata` 的 `Composition`、`delayRender` 等（[完整列表](docs/guide.zh-CN.md#可以导入什么)） |
+| **Remotion API** | `useCurrentFrame`、`useVideoConfig`、`interpolate`、`spring`、`Sequence`、`Series`、`Loop`、`AbsoluteFill`、`Interactive`、`Track`、`TransitionSeries`（`@remotion/transitions`）、`Img`、`Video`、`OffthreadVideo`、`Audio`、`staticFile`、带 `calculateMetadata` 的 `Composition`、`delayRender` 等（[完整列表](docs/guide.zh-CN.md#可以导入什么)） |
 | **样式** | CSS 文件和 CSS Modules、行内样式、Tailwind 3 和 4（用项目自己装的那份）、选择器、`@layer`、`@media`、嵌套、自定义属性 |
 | **布局** | block、flexbox、grid（含命名区域）、定位和 `z-index`、文字行里的行内盒子、竖排 |
 | **文字** | Web 字体、Google Fonts、`@remotion/google-fonts`，字体回退和断行都和 Chromium 一致，`text-wrap: balance`、文字装饰线、文字阴影、可变字体，中文和日文（标点挤压、竖排） |
@@ -119,7 +119,7 @@ ngm 找入口文件的方式和 Remotion 一样（`package.json` 的 scripts、`
 - **只支持 Apple 芯片的 macOS**，只输出 **H.264 MP4**（带 AAC 音频）。
 - 下面这些还画不了，遇到时渲染会停下并报错：float、多栏布局、断词连字符、CSS 动画（`@keyframes`）、CSS 计数器、`subgrid`；`<canvas>` 上的阴影和图案填充、读回
   canvas 像素；WebGL 和 three.js、Lottie。
-- `@remotion/*` 包里只支持 `@remotion/google-fonts` 和 `@remotion/fonts`（ngm 自己实现的版本，见下文），导入其他的会报错。
+- `@remotion/*` 包里只支持 `@remotion/transitions`、`@remotion/google-fonts` 和 `@remotion/fonts`（ngm 自己实现的版本，见下文），导入其他的会报错。
 - WebM、MKV、Ogg、Opus、FLAC 文件需要装 ffmpeg（`brew install ffmpeg`）。MP4、MOV、M4A、MP3、WAV、AAC 不需要。
 
 ngm 从不运行 Remotion 的代码。Remotion 和它的 `@remotion/*` 包用的是 Remotion

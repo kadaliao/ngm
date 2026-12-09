@@ -13,7 +13,7 @@
 // What isn't done throws, saying what: stroked text, patterns, shadows,
 // SVG filters, reading pixels back.
 
-import { Element } from "./element.js";
+import { Element, SheetElement } from "./element.js";
 import { getMediaInfo } from "./video.js";
 
 const TAU = Math.PI * 2;
@@ -1698,5 +1698,6 @@ globalThis.document.createElement ??= (tag) => {
   const t = String(tag).toLowerCase();
   if (t === "canvas") return new CanvasElement({});
   if (t === "img") return new ImageElement({});
+  if (t === "link" || t === "style") return new SheetElement(t, {});
   return new Element(t, {});
 };

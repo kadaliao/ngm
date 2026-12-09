@@ -21,7 +21,7 @@
 
 ## 样式和层叠
 
-- 样式表来源：CSS 文件、CSS modules、`<style>` 元素、Tailwind 3 和 4、内联样式。
+- 样式表来源：CSS 文件、CSS modules、`<style>` 元素、`<link rel="stylesheet">`（写在组件里，或由代码加到 `document.head`）、Tailwind 3 和 4、内联样式。用 `<link>` 或 `@import` 引入的样式表取不到时，渲染会停下并报错。
 - 选择器：`:is`、`:where`、`:not`、`:has`、`:nth-child`、属性选择器、组合符；优先级、`@layer`、`!important`、嵌套、`@media`（按视频尺寸判断）、`@supports`、`@import`、`@property`。
 - 颜色：颜色名、十六进制、`rgb()`、`hsl()`、`oklch()`、`color-mix()` 等；`calc()`、`min()`、`max()`、`clamp()`；自定义属性和 `var()`。
 - 长度单位：`px`、`em`、`rem`、`%`、视口单位（`vw`、`vh`、`vmin`、`vmax`，以及带 `s`、`l`、`d` 前缀的写法）、`pt`、`pc`、`in`、`cm`、`mm`、`Q`，还有跟字体走的 `ch` 和 `ex`，数值和 Chromium 量出来的一致。其余单位（`lh`、`cap`、`ic`、`cqw` 等）会让渲染停下。
@@ -134,7 +134,13 @@
 **代码**
 
 - 需要页面已完成布局的接口：`getBoundingClientRect`、`offsetWidth`、`getBBox`、`getTotalLength`；`element.animate()`；滚动。
-- 除 `@remotion/google-fonts` 和 `@remotion/fonts` 以外的 `@remotion/*` 包。
+- 除 `@remotion/transitions`、`@remotion/google-fonts` 和 `@remotion/fonts` 以外的 `@remotion/*`
+  包；转场里 fade、slide、wipe、flip、clock-wipe、iris、none 以外的效果（可以写成自定义
+  presentation），以及 `motionBlur`。
+- 代码加到 `document.body` 或 `document.head` 里的元素，样式表（`<style>`、`<link>`）除外：它们不属于合成。这样加进去的
+  `<script>` 不会执行。
+- `Easing.spring({ allowTail: true })`、`Interactive.withSchema()`（Remotion 已弃用，改用
+  `Interactive.create()`）。
 
 ## 测试
 
@@ -142,6 +148,7 @@
 |---|---|
 | CSS 特性，每项一格 | [`Features.tsx`](../bench/remotion/src/Features.tsx) |
 | Tailwind 4 和 3、lucide-react、clsx、tailwind-merge | [`bench/tailwind`](../bench/tailwind), [`bench/tailwind3`](../bench/tailwind3) |
+| 转场、时间属性、`Interactive`、在 CSS 值之间做 `interpolate()` | [`Scenes.tsx`](../bench/remotion/src/Scenes.tsx) |
 | Web 字体、Google Fonts、`@remotion/fonts` | [`bench/fonts`](../bench/fonts) |
 | 字体族、回退、伪粗体和伪斜体 | [`Families.tsx`](../bench/data/src/Families.tsx), [`Fallback.tsx`](../bench/remotion/src/Fallback.tsx) |
 | 文字：字重、字号、间距 | [`Typography.tsx`](../bench/remotion/src/Typography.tsx) |
