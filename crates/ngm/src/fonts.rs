@@ -46,6 +46,9 @@ pub struct Loaded {
     /// The width it is for, as a ratio (None: the font's own).
     pub width: Option<f32>,
     pub ranges: Option<Vec<(u32, u32)>>,
+    /// The weight and slant its rule declares, which Chromium synthesizes
+    /// bold and italic from.
+    pub declared: crate::coretext::Declared,
     /// What tells this face from others: the same face added twice is
     /// registered once.
     pub key: String,
@@ -286,6 +289,7 @@ pub fn load(faces: &[Face], public: &Path) -> Result<Vec<Loaded>, String> {
             style: style(&f.style),
             width: stretch(&f.stretch),
             ranges: unicode_ranges(&f.unicode_range),
+            declared: crate::coretext::declared_of(&f.weight, &f.style),
             key: format!("{}|{key}|{}|{}|{}|{}", f.family, f.weight, f.style, f.stretch, f.unicode_range),
         });
     }

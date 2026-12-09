@@ -117,12 +117,21 @@ And for text drawn as Chromium draws it on macOS:
   (the page's pixels), cut where it runs level or upright and each piece
   moved by the corner farthest out. Exact, as only translations are
   involved; both are in the glyph cache's key.
+- `set_outline_source` gives the glyph cache somewhere to get outlines
+  skrifa can't read (`OutlineSource`): ngm asks CoreText for Apple's
+  `hvgl` glyphs (PingFang UI, which the system font falls back to for
+  Chinese).
+- A picture glyph (Apple Color Emoji) takes the run's glyph transform in
+  the glyph's space (y up, about its origin), as an outline does; it was
+  taken in the picture's pixels, about its bottom corner, so a slant
+  moved it sideways and a quarter turn turned it the wrong way
+  (`vello/src/scene.rs`).
 
 ## parley_engine 0.14.0
 
 [Parley](https://github.com/linebender/parley)'s shaping engine (MIT or
 Apache-2.0, see `parley_engine/LICENSE-MIT` and `LICENSE-APACHE`), as
-published on crates.io, with five changes (marked `ngm:`):
+published on crates.io, with six changes (marked `ngm:`):
 
 - Text is shaped in 64ths of a font unit (`shape::subunits_per_em`),
   not font units. harfrust rounds each scaled advance; in font units a
@@ -167,12 +176,14 @@ published on crates.io, with five changes (marked `ngm:`):
   Chromium's ICU breaks them: the published one used older rules, with
   no break beside a quotation mark between Chinese characters (`晓”夜`;
   LB19a).
+- `shape::is_cjk` is Blink's `IsCjkIdeographOrSymbol` (all of its
+  tables now), for ngm's skip-ink too.
 
 ## parley 0.14.0
 
 [Parley](https://github.com/linebender/parley) (MIT or Apache-2.0, see
 `parley/LICENSE-MIT` and `LICENSE-APACHE`), as published on crates.io,
-with three changes (marked `ngm:`):
+with five changes (marked `ngm:`):
 
 - Lines start where the lines above end, as in Blink, whose line boxes
   are in 1/64 px, also when quantizing (`src/layout/line_break.rs`).
@@ -191,3 +202,13 @@ with three changes (marked `ngm:`):
   there (the next line starts after it, unless the text ends with it),
   and is reshaped with its end trimmed (`LineState::trim_end`,
   parley_engine's `Reshaper::measure_end_trimmed`).
+- Fonts are picked by the platform when one is set (`set_platform`,
+  `Platform`, in `src/shape/mod.rs`): a cluster no font of the family
+  list has asks it for a font from the list's first (fontique's own
+  fallback by script ignores the list), a list with no font asks it for
+  its standard font (`standard`, also for the line's strut in
+  `layout/style_metrics.rs`), and it says what is synthesized on each
+  font chosen (fontique's own rules aren't Chromium's). Emoji keep
+  fontique's.
+- `GlyphRun::positioned_glyphs_at` gives each glyph with where its
+  cluster starts in the text (`src/layout/line.rs`, `run.rs`).

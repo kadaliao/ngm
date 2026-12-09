@@ -116,7 +116,18 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
     let mut query = fcx.collection.query(&mut fcx.source_cache);
 
     for (index, style) in styles.iter().enumerate() {
+        // ngm: with no font in the list, the platform's standard one.
         let font_metrics = first_available_font(&mut query, rcx, style)
+            .or_else(|| {
+                let platform = crate::shape::platform()?;
+                let attrs = fontique::Attributes {
+                    width: style.font_width,
+                    weight: style.font_weight,
+                    style: style.font_style,
+                };
+                let features = rcx.features(style.font_features).unwrap_or(&[]);
+                platform.standard(attrs, features, style.font_size)
+            })
             .map(|font| {
                 let variations = rcx.variations(style.font_variations).unwrap_or(&[]);
                 let features = rcx.features(style.font_features).unwrap_or(&[]);

@@ -758,6 +758,8 @@ pub struct Text {
     cache: HashMap<Key, Layout<u32>>,
     /// The web fonts added, by key.
     registered: HashSet<String>,
+    /// The faces handed to `add_faces`, by what their rules say.
+    added: HashSet<String>,
     /// Faces fetched only once text needs them: those for a part of
     /// Unicode, as a browser does (a CJK font comes in a hundred pieces).
     pending: Vec<crate::fonts::Face>,
@@ -800,15 +802,22 @@ pub struct LineMetrics {
 /// marked for it in `hhea` (`mark_ascent`; the vendored parley_engine adds
 /// it, `blink_raised`) join the system's families ahead of the originals (the generic serif,
 /// sans-serif and monospace are these families too).
-fn chromium_mac_fonts() -> &'static [Arc<Vec<u8>>] {
-    static FONTS: std::sync::OnceLock<Vec<Arc<Vec<u8>>>> = std::sync::OnceLock::new();
+fn chromium_mac_fonts() -> &'static [(std::path::PathBuf, Arc<Vec<u8>>)] {
+    static FONTS: std::sync::OnceLock<Vec<(std::path::PathBuf, Arc<Vec<u8>>)>> = std::sync::OnceLock::new();
     FONTS.get_or_init(|| {
         ["Times", "Helvetica", "Courier"]
             .iter()
-            .filter_map(|name| std::fs::read(format!("/System/Library/Fonts/{name}.ttc")).ok())
-            .filter_map(|mut data| mark_ascent(&mut data).then(|| Arc::new(data)))
+            .map(|name| std::path::PathBuf::from(format!("/System/Library/Fonts/{name}.ttc")))
+            .filter_map(|path| std::fs::read(&path).ok().map(|data| (path, data)))
+            .filter_map(|(path, mut data)| mark_ascent(&mut data).then(|| (path, Arc::new(data))))
             .collect()
     })
+}
+
+/// ngm's copy of the font file at `path` marked for Blink's extra ascent,
+/// if it is Times, Helvetica or Courier.
+pub(crate) fn marked_copy(path: &std::path::Path) -> Option<Arc<dyn AsRef<[u8]> + Send + Sync>> {
+    chromium_mac_fonts().iter().find(|(p, _)| p == path).map(|(_, data)| data.clone() as Arc<dyn AsRef<[u8]> + Send + Sync>)
 }
 
 /// Marks every face in a font file (a collection or a single font) for
@@ -843,7 +852,10 @@ impl Default for Text {
     fn default() -> Text {
         let mut fonts = FontContext::new();
         if cfg!(target_os = "macos") {
-            for data in chromium_mac_fonts() {
+            // Fallback fonts and synthesis as Chromium has CoreText give them.
+            parley::set_platform(&crate::coretext::FONTS);
+            vello::set_outline_source(&crate::coretext::FONTS);
+            for (_, data) in chromium_mac_fonts() {
                 let data: Arc<dyn AsRef<[u8]> + Send + Sync> = data.clone();
                 fonts.collection.register_fonts(parley::fontique::Blob::new(data), None);
             }
@@ -853,6 +865,7 @@ impl Default for Text {
             layouts: LayoutContext::new(),
             cache: HashMap::new(),
             registered: HashSet::new(),
+            added: HashSet::new(),
             pending: Vec::new(),
             public: std::path::PathBuf::new(),
             checked: HashSet::new(),
@@ -875,8 +888,20 @@ impl Text {
     /// Adds the faces of `@font-face` rules and `FontFace`s: those for a
     /// part of Unicode wait until text has a character in it; the others
     /// are fetched now. `public` is where `staticFile()` names files.
+    /// A face given again (a `<style>` element's, each frame) is passed
+    /// over.
     pub fn add_faces(&mut self, faces: Vec<crate::fonts::Face>, public: &std::path::Path) -> Result<(), String> {
         self.public = public.to_path_buf();
+        let faces: Vec<_> = faces
+            .into_iter()
+            .filter(|f| {
+                f.data.is_some()
+                    || self.added.insert(format!("{}|{}|{}|{}|{}|{}|{:?}", f.family, f.src, f.weight, f.style, f.stretch, f.unicode_range, f.base))
+            })
+            .collect();
+        if faces.is_empty() {
+            return Ok(());
+        }
         let (lazy, now): (Vec<_>, Vec<_>) = faces.into_iter().partition(|f| crate::fonts::unicode_ranges(&f.unicode_range).is_some_and(|r| r != [(0, 0x10FFFF)]));
         self.pending.extend(lazy);
         self.checked.clear();
@@ -948,8 +973,10 @@ impl Text {
                 _ => FontStyle::Normal,
             });
             let data: Arc<dyn AsRef<[u8]> + Send + Sync> = f.data.clone();
+            let blob = Blob::new(data);
+            crate::coretext::declare(blob.id(), f.declared);
             self.fonts.collection.register_fonts(
-                Blob::new(data),
+                blob,
                 Some(FontInfoOverride {
                     family_name: Some(&f.family),
                     weight: f.weight.map(FontWeight::new),
@@ -1142,7 +1169,6 @@ impl Text {
     /// that of a space in its families.
     pub fn line_metrics(&mut self, node: &TextNode) -> Result<LineMetrics, String> {
         use skrifa::raw::TableProvider;
-        use skrifa::MetadataProvider;
         let primary = TextNode { text: " ".into(), spans: Vec::new(), ..node.clone() };
         let (ascent, descent, em) = {
             let layout = self.layout(&primary);
@@ -1191,16 +1217,13 @@ impl Text {
             let Ok(font) = skrifa::FontRef::from_index(data.data.as_ref(), data.index) else { continue };
             let Ok(head) = font.head() else { continue };
             let k = r.font_size() as f64 / head.units_per_em() as f64;
-            let coords: Vec<skrifa::instance::NormalizedCoord> = r.normalized_coords().iter().map(|c| skrifa::instance::NormalizedCoord::from_bits(c.to_bits())).collect();
-            let glyphs = font.outline_glyphs();
+            let outlines = Outlines::new(r, None);
             for g in run.positioned_glyphs() {
-                let Some(outline) = glyphs.get(skrifa::GlyphId::new(g.id)) else { continue };
-                let mut pen = Pen(BezPath::new());
-                let settings = skrifa::outline::DrawSettings::unhinted(skrifa::instance::Size::unscaled(), skrifa::instance::LocationRef::new(&coords));
-                if outline.draw(settings, &mut pen).is_err() || pen.0.elements().is_empty() {
+                let Some(path) = outlines.get(g.id) else { continue };
+                if path.elements().is_empty() {
                     continue;
                 }
-                let b = pen.0.bounding_box();
+                let b = path.bounding_box();
                 let (x, up) = (g.x as f64, baseline - g.y as f64);
                 ink[0] = ink[0].min(x + b.x0 * k);
                 ink[1] = ink[1].max(x + b.x1 * k);
@@ -1273,6 +1296,16 @@ impl Text {
                     .ok()
                     .and_then(|f| f.metrics(skrifa::instance::Size::new(r.font_size()), skrifa::instance::LocationRef::new(&coords)).bounds)
                     .map_or((-size, -size, 2.0 * size, 2.0 * size), |b| (b.x_min as f64, b.y_min as f64, b.x_max as f64, b.y_max as f64));
+                // Slanted, the top leans right and the bottom left; a
+                // synthetic bold's miters reach out up to 4 times its
+                // growth.
+                let synthesis = r.synthesis();
+                let bbox = match synthesis.skew() {
+                    Some(_) => (bbox.0 + SLANT * bbox.1.min(0.0), bbox.1, bbox.2 + SLANT * bbox.3.max(0.0), bbox.3),
+                    None => bbox,
+                };
+                let grown = if synthesis.embolden() { 4.0 * synthetic(size) } else { 0.0 };
+                let bbox = (bbox.0 - grown, bbox.1 - grown, bbox.2 + grown, bbox.3 + grown);
                 let span = spans.get(run.style().brush as usize);
                 let stroke = span.and_then(|s| s.stroke.as_ref()).map_or(0.0, |st| 2.0 * st.width as f64);
                 for g in run.positioned_glyphs() {
@@ -1438,7 +1471,7 @@ impl Text {
                 // through it over.
                 let mut ink = None;
                 for l in lines.iter().filter(|l| l.kind != Kind::Through) {
-                    l.draw(scene, transform, &run, &mut ink);
+                    l.draw(scene, transform, &run, &text, &mut ink);
                 }
                 let paint = colors.get(i).copied().unwrap_or(color);
                 let coords: Vec<i16> = r.normalized_coords().iter().map(|c| c.to_bits()).collect();
@@ -1455,6 +1488,19 @@ impl Text {
                 // space, y up), so it stands as the page does; it is
                 // rasterized and placed as such.
                 let turn = r.upright().then(|| Affine::new([0.0, 1.0, -1.0, 0.0, 0.0, 0.0]));
+                // Synthesized as Chromium's Skia does it: a glyph slanted
+                // (`setSkewX(-1/4)`, about its origin in its own space,
+                // set upright or not), emboldened by stroking and filling
+                // its outline (`synthetic`).
+                // Color glyphs (Apple Color Emoji's pictures) are slanted
+                // but not emboldened (Skia emboldens outlines).
+                let synthesis = r.synthesis();
+                let synthesis = if colored(r.font()) { synthesis.with_embolden(false) } else { synthesis };
+                let slant = synthesis.skew().map(|_| Affine::new([1.0, 0.0, SLANT, 1.0, 0.0, 0.0]));
+                let glyph_transform = match (turn, slant) {
+                    (Some(t), Some(s)) => Some(t * s),
+                    (t, s) => t.or(s),
+                };
                 let k = match turn {
                     Some(_) => (transform * Affine::new([0.0, -1.0, 1.0, 0.0, 0.0, 0.0])).as_coeffs(),
                     None => transform.as_coeffs(),
@@ -1474,7 +1520,7 @@ impl Text {
                 // in Arial text at 41px (37, 46) is centered half a pixel
                 // over the line's center.
                 let shifted = primary.get(&i).map_or(0.0, |p| p - r.shift() as f64);
-                let raster = Raster::of(r.font_size() as f64, &k);
+                let raster = Raster::of(r.font_size() as f64, &k, slant.is_some(), synthesis.embolden());
                 let quarter = |v: f64| (v * 4.0 + 0.5).floor() / 4.0;
                 let whole = |v: f64| (v + 0.5).floor();
                 let inverse = transform.inverse();
@@ -1506,7 +1552,7 @@ impl Text {
                         .draw_glyphs(r.font())
                         .font_size(r.font_size())
                         .transform(transform)
-                        .glyph_transform(turn)
+                        .glyph_transform(glyph_transform)
                         .normalized_coords(&coords)
                         .font_embolden(if fill { raster.embolden } else { FontEmbolden::default() })
                         .coverage(raster.coverage(brush, fill, node.blurred))
@@ -1518,7 +1564,8 @@ impl Text {
                     Some(st) => Some((st, crate::display::color(&st.color)?.multiply_alpha(opacity))),
                     None => None,
                 };
-                let outline = stroke.map(|(st, _)| Stroke::new(st.width as f64).with_join(Join::Miter).with_miter_limit(4.0));
+                // A synthetic bold widens the stroke (Skia's).
+                let outline = stroke.map(|(st, _)| Stroke::new(st.width as f64 + raster.widen).with_join(Join::Miter).with_miter_limit(4.0));
                 if let (Some((st, c)), Some(k)) = (stroke, &outline)
                     && st.first
                 {
@@ -1531,7 +1578,7 @@ impl Text {
                     draw(scene, k.into(), c);
                 }
                 for l in lines.iter().filter(|l| l.kind == Kind::Through) {
-                    l.draw(scene, transform, &run, &mut ink);
+                    l.draw(scene, transform, &run, &text, &mut ink);
                 }
             }
         }
@@ -1549,14 +1596,46 @@ impl Text {
 struct Raster {
     masked: bool,
     embolden: FontEmbolden,
+    /// What a synthesized bold adds to a stroke's width
+    /// (`-webkit-text-stroke`).
+    widen: f64,
+    /// Emboldened: drawn from the grown outline, not by CoreGraphics.
+    from_path: bool,
+}
+
+/// Whether a font's glyphs are pictures or layers of color (`sbix`,
+/// `CBDT`, `COLR`).
+fn colored(font: &parley::FontData) -> bool {
+    use skrifa::raw::TableProvider;
+    let Ok(f) = skrifa::FontRef::from_index(font.data.as_ref(), font.index) else { return false };
+    f.sbix().is_ok() || f.cbdt().is_ok() || f.colr().is_ok()
+}
+
+/// Skia's synthetic italic: x moves by a quarter of y (glyph space, y up).
+const SLANT: f64 = 0.25;
+
+/// How much Skia's synthetic bold grows a glyph's outline each way (half
+/// the stroke it strokes and fills it with): the size times 1/24 up to
+/// 9px, 1/32 from 36px, linearly between (`kStdFakeBoldInterp`).
+fn synthetic(size: f64) -> f64 {
+    let t = ((size - 9.0) / 27.0).clamp(0.0, 1.0);
+    size * (1.0 / 24.0 + t * (1.0 / 32.0 - 1.0 / 24.0)) / 2.0
 }
 
 impl Raster {
-    fn of(size: f64, k: &[f64; 6]) -> Raster {
+    fn of(size: f64, k: &[f64; 6], slant: bool, bold: bool) -> Raster {
         let (sx, sy) = ((k[0] * k[0] + k[1] * k[1]).sqrt(), (k[2] * k[2] + k[3] * k[3]).sqrt());
         let masked = size * sx <= 256.0 && size * sy <= 256.0;
+        // Emboldened, a glyph is its outline stroked and filled, in its
+        // own space at the size; Skia makes its mask from that path
+        // (no CoreGraphics), through the table.
+        if bold {
+            let e = synthetic(size);
+            let embolden = FontEmbolden::new(Diagonal2::new(e, e)).with_join(Join::Miter).with_miter_limit(4.0);
+            return Raster { masked, embolden, widen: 2.0 * e, from_path: true };
+        }
         if !masked || sx == 0.0 || sy == 0.0 {
-            return Raster { masked, embolden: FontEmbolden::default() };
+            return Raster { masked, embolden: FontEmbolden::default(), widen: 0.0, from_path: false };
         }
         // The size CoreGraphics dilates by: measured, under rotate(θ) it
         // is the size times √|cos 2θ| (none at 45°), which is
@@ -1567,10 +1646,13 @@ impl Raster {
         // by d·(|cos θ| + |sin θ|)), all of its height above: the glyph
         // grows by 2d at the top and not at all at the bottom (measured:
         // its middle is d higher). The glyph's space is y up.
+        // Slanted, the glyph's space goes to the page through the slant
+        // too.
+        let s = if slant { SLANT } else { 0.0 };
         let mut embolden = FontEmbolden::new(Diagonal2::new(d, d));
-        embolden.frame = Some([k[0], k[1], -k[2], -k[3]]);
+        embolden.frame = Some([k[0], k[1], -k[2] + s * k[0], -k[3] + s * k[1]]);
         embolden.shift = [0.0, -d];
-        Raster { masked, embolden }
+        Raster { masked, embolden, widen: 0.0, from_path: false }
     }
 
     /// The coverage code `fine` bends glyphs by (vello's
@@ -1583,6 +1665,7 @@ impl Raster {
             return 0;
         }
         let level = luminance(brush);
+        let fill = fill && !self.from_path;
         match (fill, blurred) {
             (true, true) => 4,
             (true, false) => 4 | 8 | level,
@@ -1762,12 +1845,12 @@ impl DecoLine {
         }
     }
 
-    fn draw(&self, scene: &mut Scene, transform: Affine, run: &parley::GlyphRun<'_, u32>, ink: &mut Option<Vec<BezPath>>) {
+    fn draw(&self, scene: &mut Scene, transform: Affine, run: &parley::GlyphRun<'_, u32>, text: &str, ink: &mut Option<Vec<BezPath>>) {
         let (top, bottom) = self.band();
         // Where the line breaks around glyphs (text-decoration-skip-ink).
         let mut keep = vec![(self.x0, self.x1)];
         if self.skip_ink {
-            let glyphs = ink.get_or_insert_with(|| outlines(run));
+            let glyphs = ink.get_or_insert_with(|| outlines(run, text));
             let dilate = self.thick.min(13.0);
             for g in glyphs.iter() {
                 if let Some((a, b)) = crossing(g, top, bottom) {
@@ -1863,26 +1946,95 @@ impl DecoLine {
     }
 }
 
-/// The outlines of a run's glyphs, placed in the text (y down).
-fn outlines(run: &parley::GlyphRun<'_, u32>) -> Vec<BezPath> {
-    use skrifa::MetadataProvider;
+/// The outlines of a run's glyphs that lines skip, placed in the text (y
+/// down).
+fn outlines(run: &parley::GlyphRun<'_, u32>, text: &str) -> Vec<BezPath> {
     let r = run.run();
-    let data = r.font();
-    let Ok(font) = skrifa::FontRef::from_index(data.data.as_ref(), data.index) else { return Vec::new() };
-    let coords: Vec<skrifa::instance::NormalizedCoord> = r.normalized_coords().iter().map(|c| skrifa::instance::NormalizedCoord::from_bits(c.to_bits())).collect();
-    let glyphs = font.outline_glyphs();
-    let size = skrifa::instance::Size::new(r.font_size());
+    let outlines = Outlines::new(r, Some(r.font_size()));
     let mut out = Vec::new();
-    for g in run.positioned_glyphs() {
-        let Some(outline) = glyphs.get(skrifa::GlyphId::new(g.id)) else { continue };
-        let mut pen = Pen(BezPath::new());
-        if outline.draw(skrifa::outline::DrawSettings::unhinted(size, skrifa::instance::LocationRef::new(&coords)), &mut pen).is_ok() {
-            let mut path = pen.0;
+    for (g, at) in run.positioned_glyphs_at() {
+        if !text.get(at..).and_then(|t| t.chars().next()).is_none_or(skips_ink) {
+            continue;
+        }
+        if let Some(mut path) = outlines.get(g.id) {
             path.apply_affine(Affine::new([1.0, 0.0, 0.0, -1.0, g.x as f64, g.y as f64]));
             out.push(path);
         }
     }
     out
+}
+
+/// A run's glyphs' outlines as Skia has them (its paths, which Blink
+/// bounds and cuts underlines by): from the font, or from CoreText where
+/// skrifa can't read them (`hvgl`), slanted and emboldened where
+/// synthesized. In the glyph's space (y up), at a size or in font units.
+struct Outlines<'a> {
+    data: &'a parley::FontData,
+    font: Option<skrifa::FontRef<'a>>,
+    coords: Vec<skrifa::instance::NormalizedCoord>,
+    size: Option<f32>,
+    /// Pixels a unit of the outline is.
+    scale: f64,
+    font_size: f64,
+    synthesis: parley::fontique::Synthesis,
+}
+
+impl<'a> Outlines<'a> {
+    fn new(r: &'a parley::Run<'a, u32>, size: Option<f32>) -> Outlines<'a> {
+        use skrifa::raw::TableProvider;
+        let data = r.font();
+        let font = skrifa::FontRef::from_index(data.data.as_ref(), data.index).ok();
+        let upem = font.as_ref().and_then(|f| f.head().ok()).map_or(1000.0, |h| f64::from(h.units_per_em()));
+        let font_size = r.font_size() as f64;
+        Outlines {
+            data,
+            font,
+            coords: r.normalized_coords().iter().map(|c| skrifa::instance::NormalizedCoord::from_bits(c.to_bits())).collect(),
+            size,
+            scale: if size.is_some() { 1.0 } else { font_size / upem },
+            font_size,
+            synthesis: r.synthesis(),
+        }
+    }
+
+    fn get(&self, id: u32) -> Option<BezPath> {
+        use skrifa::MetadataProvider;
+        let font = self.font.as_ref()?;
+        let size = self.size.map_or(skrifa::instance::Size::unscaled(), skrifa::instance::Size::new);
+        let mut path = match font.outline_glyphs().get(skrifa::GlyphId::new(id)) {
+            Some(outline) => {
+                let mut pen = Pen(BezPath::new());
+                outline.draw(skrifa::outline::DrawSettings::unhinted(size, skrifa::instance::LocationRef::new(&self.coords)), &mut pen).ok()?;
+                pen.0
+            }
+            None => {
+                let mut path = BezPath::new();
+                let at = (self.font_size / self.scale) as f32;
+                let coords: Vec<_> = self.coords.iter().map(|c| skrifa::raw::types::F2Dot14::from_bits(c.to_bits())).collect();
+                if !vello::OutlineSource::outline(&crate::coretext::FONTS, self.data, id, &coords, at, &mut path) {
+                    return None;
+                }
+                path
+            }
+        };
+        if self.synthesis.skew().is_some() {
+            path.apply_affine(Affine::new([1.0, 0.0, SLANT, 1.0, 0.0, 0.0]));
+        }
+        if self.synthesis.embolden() && !path.elements().is_empty() {
+            let e = synthetic(self.font_size) / self.scale;
+            path = vello::kurbo::expand_path(&path, Diagonal2::new(e, e), Join::Miter, 4.0, 0.01 / self.scale);
+        }
+        Some(path)
+    }
+}
+
+/// Whether a line skips ink around a character's glyphs (Blink's
+/// `CanTextDecorationSkipInk`): not around slashes and low lines, nor
+/// CJK (Han, kana, Hangul, CJK symbols and punctuation).
+fn skips_ink(ch: char) -> bool {
+    let c = u32::from(ch);
+    let hangul = [(0x1100, 0x11FF), (0x3130, 0x318F), (0xAC00, 0xD7AF), (0xA960, 0xA97F), (0xD7B0, 0xD7FF), (0x10080, 0x100FF)];
+    !matches!(ch, '/' | '\\' | '_') && !parley::is_cjk(ch) && !hangul.iter().any(|&(a, b)| (a..=b).contains(&c))
 }
 
 struct Pen(BezPath);
@@ -2012,11 +2164,11 @@ mod tests {
             assert_eq!(luminance(hex(c)), level, "#{c}");
         }
         let moved = [1.0, 0.0, 0.0, 1.0, 10.0, 20.0];
-        let r = Raster::of(24.0, &moved);
+        let r = Raster::of(24.0, &moved, false, false);
         assert!(r.masked);
         assert!((r.embolden.amount.xx - 0.0062 * 24.0).abs() < 1e-9);
         assert_eq!(r.embolden.shift, [0.0, -0.0062 * 24.0]);
-        assert_eq!(Raster::of(100.0, &moved).embolden.amount.xx, 0.312);
+        assert_eq!(Raster::of(100.0, &moved, false, false).embolden.amount.xx, 0.312);
         // Black is CoreGraphics' curve through black's table; white
         // through white's; a blurred shadow's has no table; a stroke is
         // drawn from the outline.
@@ -2025,13 +2177,13 @@ mod tests {
         assert_eq!(r.coverage(hex("ffffff"), true, true), 4);
         assert_eq!(r.coverage(hex("808080"), false, false), 10);
         // Over 256px: a path, as it is.
-        let big = Raster::of(257.0, &moved);
+        let big = Raster::of(257.0, &moved, false, false);
         assert!(!big.masked && big.coverage(hex("000000"), true, false) == 0);
-        assert!(!Raster::of(130.0, &[2.0, 0.0, 0.0, 2.0, 0.0, 0.0]).masked);
-        assert!(Raster::of(256.0, &moved).masked);
+        assert!(!Raster::of(130.0, &[2.0, 0.0, 0.0, 2.0, 0.0, 0.0], false, false).masked);
+        assert!(Raster::of(256.0, &moved, false, false).masked);
         // Turned 45°, CoreGraphics doesn't dilate at all.
         let (s, c) = (45f64.to_radians().sin(), 45f64.to_radians().cos());
-        assert!(Raster::of(100.0, &[c, s, -s, c, 0.0, 0.0]).embolden.amount.xx < 1e-6);
+        assert!(Raster::of(100.0, &[c, s, -s, c, 0.0, 0.0], false, false).embolden.amount.xx < 1e-6);
     }
 
     #[test]
@@ -2155,5 +2307,60 @@ mod tests {
         let node: TextNode = serde_json::from_str(r#"{"text":"one two three four","size":22,"font":"Arial","lineHeight":1.25,"leading":{"times":1.25},"maxWidth":40}"#).unwrap();
         assert_eq!(text.measure(&node, Some(40.0)).1, 110.0);
         assert_eq!(text.baselines(&node), Some((21.0, 21.0 + 3.0 * 27.5)));
+    }
+
+    /// Each run's font (its PostScript name) and what is synthesized.
+    fn fonts_of(text: &mut Text, json: &str) -> Vec<(String, bool, bool)> {
+        use skrifa::MetadataProvider;
+        let node: TextNode = serde_json::from_str(json).unwrap();
+        let layout = text.layout(&node);
+        let mut out = Vec::new();
+        for line in layout.lines() {
+            for item in line.items() {
+                if let PositionedLayoutItem::GlyphRun(run) = item {
+                    let r = run.run();
+                    let font = skrifa::FontRef::from_index(r.font().data.as_ref(), r.font().index).unwrap();
+                    let name: String = font.localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME).english_or_first().unwrap().chars().collect();
+                    out.push((name, r.synthesis().embolden(), r.synthesis().skew().is_some()));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn fonts_fall_back_and_synthesize_as_chromium_does() {
+        let mut text = Text::default();
+        let run = |text: &mut Text, json: &str| fonts_of(text, json).into_iter().next().unwrap();
+        // CoreText's fallback from the list's first font: Songti from a
+        // serif, PingFang from a sans-serif, by weight.
+        assert_eq!(run(&mut text, r#"{"text":"春眠","size":20,"font":"Times New Roman"}"#).0, "STSongti-SC-Regular");
+        assert_eq!(run(&mut text, r#"{"text":"春眠","size":20,"font":"Arial","weight":700}"#), ("PingFangSC-Semibold".into(), false, false));
+        // An unknown family is the standard font, Times New Roman.
+        assert_eq!(run(&mut text, r#"{"text":"Hi","size":20,"font":"NoSuchFontXYZ"}"#).0, "TimesNewRomanPSMT");
+        // No italic face: slanted; no bold one: emboldened.
+        assert_eq!(run(&mut text, r#"{"text":"春眠","size":20,"font":"Arial","italic":true}"#), ("PingFangSC-Regular".into(), false, true));
+        assert_eq!(run(&mut text, r#"{"text":"Hi","size":20,"font":"Chalkduster","weight":700}"#), ("Chalkduster".into(), true, false));
+        // A face of the weight is used as it is.
+        assert_eq!(run(&mut text, r#"{"text":"Hi","size":20,"font":"Arial","weight":700}"#), ("Arial-BoldMT".into(), false, false));
+    }
+
+    #[test]
+    fn synthetic_bold_grows_as_skia_strokes_it() {
+        // Half the stroke: size/24 up to 9px, size/32 from 36px.
+        assert_eq!((synthetic(6.0), synthetic(9.0), synthetic(36.0), synthetic(40.0)), (0.125, 0.1875, 0.5625, 0.625));
+        let r = Raster::of(40.0, &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0], false, true);
+        assert_eq!((r.embolden.amount.xx, r.embolden.frame, r.widen), (0.625, None, 1.25));
+        // Drawn from the path: through the table, without CoreGraphics.
+        assert_eq!(r.coverage(Color::BLACK, true, false) & 4, 0);
+        assert_eq!(r.coverage(Color::BLACK, true, false) & 8, 8);
+    }
+
+    #[test]
+    fn lines_skip_no_ink_around_cjk() {
+        assert!(skips_ink('g') && skips_ink('é'));
+        for ch in ['春', 'ア', 'あ', '한', '。', '_', '/', '\\'] {
+            assert!(!skips_ink(ch), "{ch}");
+        }
     }
 }

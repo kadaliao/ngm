@@ -305,6 +305,8 @@ pub(crate) struct Glyphs<'a> {
     shift: f32,
     /// The current shaped cluster's [`Gaps::after`].
     after: f32,
+    /// ngm: the current shaped cluster.
+    current: u32,
 }
 
 impl<'a> Glyphs<'a> {
@@ -317,7 +319,14 @@ impl<'a> Glyphs<'a> {
             glyphs: ShapedClusterGlyphs::empty(),
             shift: 0.,
             after: 0.,
+            current: 0,
         }
+    }
+
+    /// ngm: where the cluster of the glyph last yielded starts in the text.
+    pub(crate) fn text_start(&self) -> usize {
+        let cluster = &self.slice.shaped_clusters_in(self.current..self.current + 1)[0];
+        self.slice.text_byte_range(cluster.chars_range()).start
     }
 }
 
@@ -346,6 +355,7 @@ impl Iterator for Glyphs<'_> {
                 self.remaining.next()
             }?;
             self.glyphs = self.slice.shaped_cluster_glyphs(cluster);
+            self.current = cluster;
             if let Some(cluster_gaps) = self.gaps {
                 // TODO: if `self.shift` is non-zero at this point, then there was a shaped cluster without glyphs,
                 // and glyph rendering would fall out of sync with layout.

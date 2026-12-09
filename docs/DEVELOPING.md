@@ -187,8 +187,10 @@ until explained:
 | Patterns | bench/remotion | 0 | 0.16 |
 | Vertical | bench/remotion | 0 | 0.20 |
 | Punctuation | bench/remotion | 0 | 0.43 |
+| Fallback | bench/remotion | 0 | 0.79 |
 
-The largest left are Decorations and Perspective. `bench/media` needs its files
+The largest left are Fallback (Chalkduster's chalk texture made bold,
+emoji), Decorations and Perspective. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
 (Remotion tuned: `--concurrency=8 --gl=angle`). Timings on a busy machine
 are noise: look at `uptime` first.
@@ -880,6 +882,41 @@ are noise: look at `uptime` first.
   trimmed on the page but not in a canvas. Chromium's ICU breaks lines
   by Unicode 17's rules, where a quotation mark between Chinese
   characters is a break opportunity (`晓”|夜`); parley's were older.
+- **Fonts fall back as Chromium's do on macOS** (`coretext.rs`; the
+  vendored parley's `Platform`). A character no font of the family list
+  has is in the font CoreText gives for it from the list's first font
+  (`CTFontCreateForString`), asked for with that font's traits and
+  weight (Blink's `ToCTFontWeight` steps; the family's face with the
+  bold or italic trait, when it has the character): Chinese under a
+  serif is Songti, under Arial PingFang, of the weight. A list with no
+  font there is the standard font, Times New Roman, for the line's strut
+  too. `system-ui` is the system's UI font
+  (`CTFontCreateUIFontForLanguage`, weight and width as variations),
+  which falls back to PingFang UI for Chinese and kana to CJK Symbols:
+  PingFang UI's glyphs are Apple's `hvgl`, which skrifa can't read, so
+  CoreText gives their outlines (`vello::set_outline_source`), and its
+  faces are found from its file (CoreText makes none from its data).
+  fontique's own fallback goes by script alone, whatever the list.
+- **Bold and italic are made up where a font has none**, as Chromium
+  does (`coretext.rs` `synthetic`): a face without the bold trait at a
+  weight above 500 is emboldened, one without the italic trait slanted
+  in `italic` or `oblique`; a web font by its declared descriptors (its
+  weights ending below 600 with 600 up asked for, its style under 14deg
+  with 14 up); a fallback font where the font it stands in for asked for
+  what it lacks. `font-synthesis` turns either off (`ngmB` and `ngmI`
+  marks in a run's features), and a font whose `wght` or `slnt`/`ital`
+  axis is set gets none. Skia's slant is a skew of a quarter about the
+  glyph's origin (x + 0.25y; color emoji too); its bold strokes the
+  outline size × (1/24 up to 9px, 1/32 from 36px, between in
+  proportion) wide, miter-joined, and fills it (emoji aren't), with the
+  advances as they were, and draws it from that path, through the table
+  but not grown as CoreGraphics grows glyphs (`Raster::from_path`). At
+  300px the outlines are Chromium's; at 12 to 40px bold text is 2 to
+  3/255 off (Skia's rasterizer's edges; stroking and filling as Skia
+  does was worse in Vello, which adds the coverage of overlapping
+  edges). `measureText` takes both into its bounds. Underlines don't
+  skip ink around Chinese and Japanese, `/`, `\` or `_` (Blink's
+  `CanTextDecorationSkipInk`).
 - **A transformed box starts on a whole pixel** when its transform is
   more than a move: Chromium drops the fraction of its place, which the
   transform couldn't carry, and turns it about its own size's origin

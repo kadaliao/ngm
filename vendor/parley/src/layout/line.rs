@@ -311,6 +311,21 @@ impl<'a, B: Brush> GlyphRun<'a, B> {
         self.run.glyphs_in(self.shaped_clusters.into())
     }
 
+    /// ngm: the fully positioned glyphs in the run, each with where its
+    /// cluster starts in the text.
+    pub fn positioned_glyphs_at(&self) -> impl Iterator<Item = (Glyph, usize)> + 'a + use<'a, B> {
+        let mut offset = self.offset;
+        let baseline = self.baseline;
+        let mut glyphs = self.run.glyphs_in(self.shaped_clusters.into());
+        core::iter::from_fn(move || {
+            let mut g = glyphs.next()?;
+            g.x += offset;
+            g.y += baseline;
+            offset += g.advance;
+            Some((g, glyphs.text_start()))
+        })
+    }
+
     /// Returns an iterator over the fully positioned glyphs in the run.
     pub fn positioned_glyphs(&self) -> impl Iterator<Item = Glyph> + 'a + Clone + use<'a, B> {
         let mut offset = self.offset;

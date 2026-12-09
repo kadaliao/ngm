@@ -629,6 +629,14 @@ fn expand(name: &str, value: &str, out: &mut HashMap<String, String>) {
             set("textStrokeWidth", width);
             set("textStrokeColor", color);
         }
+        // What it names is synthesized where the font has none; what it
+        // doesn't, isn't.
+        "fontSynthesis" => {
+            let words: Vec<&str> = value.split_whitespace().collect();
+            for (k, w) in [("fontSynthesisWeight", "weight"), ("fontSynthesisStyle", "style"), ("fontSynthesisSmallCaps", "small-caps")] {
+                set(k, if WIDE.contains(&value) { value } else if words.contains(&w) { "auto" } else { "none" });
+            }
+        }
         // Each part to its own property; what isn't named is reset.
         "fontVariant" => {
             let mut parts: [Vec<&str>; 5] = Default::default();
@@ -1246,7 +1254,7 @@ pub struct Computed {
     pub text_fill: Option<Rgba>,
     /// font-variant-numeric, -ligatures, -caps, -position, -east-asian,
     /// font-kerning and font-feature-settings, as written.
-    pub font_variants: Rc<[Rc<str>; 7]>,
+    pub font_variants: Rc<[Rc<str>; 9]>,
     /// font-variation-settings, as written (inherited).
     pub font_variations: Rc<str>,
     /// font-stretch as a ratio of the normal width (inherited).
@@ -1262,7 +1270,10 @@ pub struct Computed {
 pub const ROOT_FONT_SIZE: f32 = 16.0;
 
 /// The properties in `Computed::font_variants`, in order.
-const FONT_VARIANTS: [&str; 7] = ["fontVariantNumeric", "fontVariantLigatures", "fontVariantCaps", "fontVariantPosition", "fontVariantEastAsian", "fontKerning", "fontFeatureSettings"];
+const FONT_VARIANTS: [&str; 9] = [
+    "fontVariantNumeric", "fontVariantLigatures", "fontVariantCaps", "fontVariantPosition", "fontVariantEastAsian", "fontKerning", "fontFeatureSettings",
+    "fontSynthesisWeight", "fontSynthesisStyle",
+];
 
 /// font-feature-settings: `"tnum"`, `"liga" off`, `'ss01' 2`, … (a list
 /// that doesn't parse is ignored whole, as a browser drops it).
@@ -1339,7 +1350,7 @@ impl Computed {
             underline_offset: None,
             skip_ink: true,
             text_fill: None,
-            font_variants: Rc::new(["normal", "normal", "normal", "normal", "normal", "auto", "normal"].map(Rc::from)),
+            font_variants: Rc::new(["normal", "normal", "normal", "normal", "normal", "auto", "normal", "auto", "auto"].map(Rc::from)),
             font_variations: Rc::from("normal"),
             font_stretch: 1.0,
             stroke_width: 0.0,
@@ -1766,7 +1777,7 @@ impl Computed {
     /// form (`"tnum" 1, "liga" 0`): font-variant's, font-kerning's, then
     /// font-feature-settings' (which win). None for the font's own.
     pub fn features(&self) -> Result<Option<String>, String> {
-        let [numeric, ligatures, caps, position, east_asian, kerning, settings] = &*self.font_variants;
+        let [numeric, ligatures, caps, position, east_asian, kerning, settings, synthesis_weight, synthesis_style] = &*self.font_variants;
         let mut out: Vec<(String, u32)> = Vec::new();
         for w in numeric.split_whitespace() {
             let tag = match w {
@@ -1815,6 +1826,14 @@ impl Computed {
         // ngm's mark for parley: nothing trimmed.
         if self.spacing_trim == SpacingTrim::SpaceAll {
             out.push(("ngmS".into(), 1));
+        }
+        // ngm's marks for the fonts it picks: no bold or italic
+        // synthesized (`coretext.rs`).
+        if &**synthesis_weight == "none" {
+            out.push(("ngmB".into(), 1));
+        }
+        if &**synthesis_style == "none" {
+            out.push(("ngmI".into(), 1));
         }
         Ok((!out.is_empty()).then(|| out.iter().map(|(t, v)| format!("\"{t}\" {v}")).collect::<Vec<_>>().join(", ")))
     }
@@ -2129,6 +2148,13 @@ mod tests {
         // The shorthand sets each part, and resets the rest.
         let c = at(&b, &[("fontVariant", "oldstyle-nums")]);
         assert_eq!(c.features().unwrap().as_deref(), Some("\"onum\" 1, \"kern\" 0, \"tnum\" 0, \"ss01\" 1"));
+        // font-synthesis: what it doesn't name isn't synthesized (ngm's
+        // marks), inherited.
+        let none = at(&root, &[("fontSynthesis", "none")]);
+        assert_eq!(at(&none, &[]).features().unwrap().as_deref(), Some("\"ngmB\" 1, \"ngmI\" 1"));
+        assert_eq!(at(&root, &[("fontSynthesis", "style small-caps")]).features().unwrap().as_deref(), Some("\"ngmB\" 1"));
+        assert_eq!(at(&none, &[("fontSynthesisWeight", "auto")]).features().unwrap().as_deref(), Some("\"ngmI\" 1"));
+        assert_eq!(at(&root, &[("fontSynthesis", "weight style")]).features(), Ok(None));
         // What a browser would make up when the font lacks it is an error.
         let caps = at(&root, &[("fontVariant", "small-caps")]);
         assert!(caps.features().unwrap_err().contains("font-variant-caps: small-caps"));

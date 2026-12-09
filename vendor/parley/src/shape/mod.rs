@@ -19,6 +19,51 @@ use crate::{FontContext, FontData, Spacing};
 use fontique::{self, Query, QueryFamily, QueryFont};
 use parlance::{GenericFamily, Tag};
 
+/// ngm: fonts as a platform gives them, as a browser asks it (`set_platform`).
+pub trait Platform: Send + Sync {
+    /// The synthesis for `font`, which the family list gave for `attrs` (`given`, fontique's,
+    /// has the variations to set; its emboldening and skew are the platform's to decide).
+    fn synthesis(
+        &self,
+        font: &FontData,
+        attrs: fontique::Attributes,
+        features: &[FontFeature],
+        given: parlance::Synthesis,
+    ) -> parlance::Synthesis;
+
+    /// The font a family list with no font has first, for `attrs` (a browser's standard font).
+    fn standard(&self, attrs: fontique::Attributes, features: &[FontFeature], size: f32) -> Option<FontInstance>;
+
+    /// The font for `ch`, which no font of the family list has: `primary` is the list's first
+    /// font, with its synthesis (none if the list has no font), `size` the font size. None leaves
+    /// it to fontique's fallback families.
+    fn fallback(
+        &self,
+        primary: Option<(&FontData, parlance::Synthesis)>,
+        attrs: fontique::Attributes,
+        features: &[FontFeature],
+        size: f32,
+        ch: char,
+    ) -> Option<FontInstance>;
+}
+
+#[cfg(feature = "std")]
+static PLATFORM: std::sync::OnceLock<&'static dyn Platform> = std::sync::OnceLock::new();
+
+/// ngm: has `platform` choose fallback fonts and synthesis from now on (once; later calls are
+/// ignored).
+#[cfg(feature = "std")]
+pub fn set_platform(platform: &'static dyn Platform) {
+    let _ = PLATFORM.set(platform);
+}
+
+pub(crate) fn platform() -> Option<&'static dyn Platform> {
+    #[cfg(feature = "std")]
+    return PLATFORM.get().copied();
+    #[cfg(not(feature = "std"))]
+    None
+}
+
 /// If these font features are passed to the shaper, optional ligatures are not applied.
 ///
 /// Required ligation such as is common in cursive scripts' fonts is still applied.
@@ -235,6 +280,9 @@ struct FontSelector<'a, 'b, B: Brush> {
 
     /// The font to use if [`Self::query`] doesn't return any font.
     last_resort_font: LastResortFont,
+
+    /// ngm: the font last chosen with the platform (from the family list or its fallback).
+    platform_font: Option<FontInstance>,
 }
 
 impl<'a, 'b, B: Brush> FontSelector<'a, 'b, B> {
@@ -258,6 +306,7 @@ impl<'a, 'b, B: Brush> FontSelector<'a, 'b, B> {
             attrs,
             query_yields_font: None,
             last_resort_font: LastResortFont::Unresolved,
+            platform_font: None,
         }
     }
 }
@@ -278,7 +327,7 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
     fn select_font(
         &mut self,
         _segment: &parley_engine::itemize::Segment,
-        _options: &ShapeOptions<'_>,
+        options: &ShapeOptions<'_>,
         cluster: &mut CharCluster,
     ) -> Option<FontInstanceRef<'_>> {
         let style_index = cluster.style_index();
@@ -313,6 +362,73 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
                 self.attrs = attrs;
                 self.query_yields_font = None;
             }
+        }
+
+        // ngm: with a platform, a font of the family list that has the cluster, else the
+        // platform's fallback for its first character, from the list's first font (as a browser
+        // asks CoreText); fontique's fallback families only if it has none.
+        if let Some(platform) = platform()
+            && !is_emoji
+        {
+            let stack = self.rcx.stack(self.styles[style_index as usize].font_family).unwrap_or(&[]);
+            let attrs = self.attrs;
+            let mut primary: Option<&QueryFont> = None;
+            let mut selected: Option<&QueryFont> = None;
+            let mut best = Coverage::NONE;
+            self.query.matches_with(|font| {
+                if !stack.contains(&font.family.0) {
+                    return fontique::QueryStatus::Continue;
+                }
+                let mut charmap = None;
+                let coverage = cluster.calculate_coverage(|ch| {
+                    font.in_unicode_range(ch)
+                        && charmap
+                            .get_or_insert_with(|| font.charmap())
+                            .as_ref()
+                            .and_then(|charmap| charmap.map(ch))
+                            .is_some_and(|g| g != 0)
+                });
+                if let Some(None) = charmap {
+                    return fontique::QueryStatus::Continue;
+                }
+                // A face only for a part of Unicode isn't the list's first font.
+                if primary.is_none() && font.unicode_range.is_none() {
+                    primary = Some(font);
+                }
+                if coverage > best {
+                    selected = Some(font);
+                    best = coverage;
+                    if coverage.is_complete() {
+                        return fontique::QueryStatus::Stop;
+                    }
+                }
+                fontique::QueryStatus::Continue
+            });
+            let with_synthesis = |font: &QueryFont| {
+                let data = FontData::new(font.blob.clone(), font.index);
+                let synthesis = platform.synthesis(&data, attrs, options.features, font.synthesis);
+                FontInstance { font: data, synthesis }
+            };
+            let chosen = selected.filter(|_| best.is_complete()).map(with_synthesis);
+            let primary = primary.map(with_synthesis);
+            if chosen.is_some() {
+                self.platform_font = chosen;
+                return self.platform_font.as_ref().map(FontInstance::as_ref);
+            }
+            let ch = cluster.chars().first().map(|c| c.ch);
+            if let Some(ch) = ch
+                && let Some(found) = platform.fallback(
+                    primary.as_ref().map(|p| (&p.font, p.synthesis)),
+                    attrs,
+                    options.features,
+                    options.font_size,
+                    ch,
+                )
+            {
+                self.platform_font = Some(found);
+                return self.platform_font.as_ref().map(FontInstance::as_ref);
+            }
+            self.fonts_id = None;
         }
 
         // Fall back to the last-resort font if the query doesn't yield a font (with a charmap) at

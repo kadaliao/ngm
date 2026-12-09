@@ -14,6 +14,22 @@ use skrifa::instance::{NormalizedCoord, Size};
 use skrifa::outline::{HintingInstance, HintingOptions, OutlineGlyphFormat, OutlinePen};
 use skrifa::{GlyphId, MetadataProvider, OutlineGlyphCollection};
 
+/// ngm: where outlines come from for a font skrifa has none for (Apple's
+/// `hvgl` glyphs): the platform's text engine.
+pub trait OutlineSource: Send + Sync {
+    /// Puts the outline of `glyph` at `size` (pixels, y up, as skrifa
+    /// draws it) and the font's variation `coords` into `path`; false if
+    /// it has none.
+    fn outline(&self, font: &FontData, glyph: u32, coords: &[NormalizedCoord], size: f32, path: &mut BezPath) -> bool;
+}
+
+static OUTLINE_SOURCE: std::sync::OnceLock<&'static dyn OutlineSource> = std::sync::OnceLock::new();
+
+/// Sets where outlines come from for fonts skrifa has none for (once).
+pub fn set_outline_source(source: &'static dyn OutlineSource) {
+    let _ = OUTLINE_SOURCE.set(source);
+}
+
 #[derive(Default)]
 pub(crate) struct GlyphCache {
     free_list: Vec<Arc<Encoding>>,
@@ -38,6 +54,7 @@ impl GlyphCache {
     ) -> Option<GlyphCacheSession<'a>> {
         let font_id = font.data.id();
         let font_index = font.index;
+        let font_data = font;
         let font = skrifa::FontRef::from_index(font.data.as_ref(), font.index).ok()?;
         let map = if !coords.is_empty() {
             // This is still ugly in rust. Choices are:
@@ -77,6 +94,7 @@ impl GlyphCache {
         style_bits[0] |= coverage;
         Some(GlyphCacheSession {
             free_list: &mut self.free_list,
+            font: font_data,
             map,
             font_id,
             font_index,
@@ -144,6 +162,7 @@ impl GlyphCache {
 
 pub(crate) struct GlyphCacheSession<'a> {
     free_list: &'a mut Vec<Arc<Encoding>>,
+    font: &'a FontData,
     map: &'a mut GlyphMap,
     font_id: u64,
     font_index: u32,
@@ -185,7 +204,16 @@ impl GlyphCacheSession<'_> {
             entry.serial = self.serial;
             return Some((entry.encoding.clone(), entry.stream_sizes));
         }
-        let outline = self.outlines.get(GlyphId::new(key.glyph_id))?;
+        let outline = self.outlines.get(GlyphId::new(key.glyph_id));
+        // ngm: a glyph skrifa can't read, from the platform.
+        let from_source = outline.is_none() && {
+            let source = OUTLINE_SOURCE.get()?;
+            self.outline_buf.truncate(0);
+            source.outline(self.font, glyph_id, self.coords, self.size.ppem().unwrap_or(0.0), &mut self.outline_buf)
+        };
+        if outline.is_none() && !from_source {
+            return None;
+        }
         let mut encoding = self.free_list.pop().unwrap_or_default();
         let encoding_ptr = Arc::make_mut(&mut encoding);
         encoding_ptr.reset();
@@ -215,10 +243,20 @@ impl GlyphCacheSession<'_> {
         } else {
             DrawSettings::unhinted(self.size, self.coords)
         };
-        let n_path_segments = if self.embolden.amount != peniko::kurbo::Diagonal2::new(0.0, 0.0) {
-            self.outline_buf.truncate(0);
-            let mut path = BezPathOutline(&mut self.outline_buf);
+        let n_path_segments = if from_source && self.embolden.amount == peniko::kurbo::Diagonal2::new(0.0, 0.0) {
+            let mut encoder = encoding_ptr.encode_path(is_fill);
+            encoder.path_elements(self.outline_buf.elements().iter().copied());
+            encoder.finish(false)
+        } else if let Some(outline) = outline.as_ref().filter(|_| self.embolden.amount == peniko::kurbo::Diagonal2::new(0.0, 0.0)) {
+            let mut path = encoding_ptr.encode_path(is_fill);
             outline.draw(draw_settings, &mut path).ok()?;
+            path.finish(false)
+        } else {
+            if let Some(outline) = outline {
+                self.outline_buf.truncate(0);
+                let mut path = BezPathOutline(&mut self.outline_buf);
+                outline.draw(draw_settings, &mut path).ok()?;
+            }
             let path = match self.embolden.frame {
                 Some(m) => super::expand::box_expand(&self.outline_buf, m, self.embolden.amount.xx, self.embolden.amount.yy, self.embolden.shift),
                 None => peniko::kurbo::expand_path(
@@ -232,10 +270,6 @@ impl GlyphCacheSession<'_> {
             let mut encoder = encoding_ptr.encode_path(is_fill);
             encoder.path_elements(path.elements().iter().copied());
             encoder.finish(false)
-        } else {
-            let mut path = encoding_ptr.encode_path(is_fill);
-            outline.draw(draw_settings, &mut path).ok()?;
-            path.finish(false)
         };
         if n_path_segments == 0 {
             encoding_ptr.reset();

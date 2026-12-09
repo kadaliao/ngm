@@ -218,7 +218,8 @@ styled by `::marker` (Tailwind's `marker:`). Counters and pictures in
 of `list-item`, `::first-line` and `::first-letter` stop the render with
 an error, for now.
 
-Fonts load the way a browser loads them: `@font-face` in a sheet (files
+Fonts load the way a browser loads them: `@font-face` in a sheet or a
+`<style>` element (files
 next to it, in `public/`, or on the network), `FontFace` and
 `document.fonts.add()` in code, Google Fonts' CSS `@import`ed in a sheet,
 and ngm's versions of `@remotion/google-fonts/<Name>` (`loadFont`,
@@ -230,7 +231,13 @@ hundred). The first render that uses a font from the network needs the
 network; after that the files are kept in `~/Library/Caches/ngm` (or
 `$NGM_CACHE`), and rendering works offline. A font that can't be had
 stops the render with an error, rather than letting the video come out in
-another font.
+another font. A character no font in the list has comes from the font
+macOS gives Chromium for it from the list's first font (Chinese under a
+serif font in Songti, under a sans-serif in PingFang, under `system-ui`
+in the system's PingFang UI); a family that isn't installed is Times New
+Roman, as in Remotion's Chromium. Where a font has no bold or italic,
+it is made bold or slanted as Chromium makes it (`font-synthesis` turns
+that off).
 [`bench/fonts`](bench/fonts) is the test: about 2.5/255 from Chromium.
 
 What the layout and drawing understand, from stylesheets and inline

@@ -1,5 +1,6 @@
 //! ngm: code-driven video, drawn on the GPU and encoded in the same process.
 
+pub mod coretext;
 pub mod display;
 pub mod dom;
 pub mod encode;

@@ -150,6 +150,8 @@ mod tests;
 pub use linebender_resource_handle::FontData;
 pub use parlance::BaseDirection;
 pub use parley_engine::DictionaryProvider;
+pub use parley_engine::FontInstance;
+pub use parley_engine::shape::is_cjk;
 pub use parley_engine::break_overrides::{
     AsciiLineBreakTable, AsciiLineBreakTableBuilder, CHROMIUM_LINE_BREAK_OVERRIDE,
     LineBreakContext, LineBreakOverrideFn,
@@ -158,6 +160,9 @@ pub use parley_engine::break_overrides::{
 pub use builder::{RangedBuilder, StyleRunBuilder, TreeBuilder};
 pub use context::LayoutContext;
 pub use font::FontContext;
+#[cfg(feature = "std")]
+pub use shape::set_platform;
+pub use shape::Platform;
 pub use inline_box::{FloatedBox, InlineBox};
 #[doc(inline)]
 pub use layout::Layout;

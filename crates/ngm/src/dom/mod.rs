@@ -1650,6 +1650,15 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
     // <style> elements add to the page's sheets.
     let mut inline_sheets = Vec::new();
     collect_style_elements(dom, &mut |css| inline_sheets.push(assets.sheet(css, env)));
+    // Their @font-face rules add fonts, as the page's do.
+    let faces: Vec<crate::fonts::Face> = inline_sheets
+        .iter()
+        .flat_map(|sheet| sheet.font_faces.iter())
+        .filter_map(|decls| crate::fonts::Face::from_decls(decls.iter().map(|d| (d.name.as_str(), d.value.as_str())), None))
+        .collect();
+    if !faces.is_empty() {
+        text.add_faces(faces, &assets.public)?;
+    }
     let styles = if inline_sheets.is_empty() { styles.clone() } else { styles.with(inline_sheets) };
     let tree = Tree::new(dom);
     let generated = generated::generate(dom, &tree, &styles, describe)?;

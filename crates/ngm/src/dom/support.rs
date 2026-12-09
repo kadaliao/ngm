@@ -50,8 +50,9 @@ const INERT: &[&str] = &[
     "scrollPaddingRight", "scrollPaddingTop",
     // Only with something checked on its own: tables, floats, list
     // items, generated content, an offset path, a gap rule's style,
-    // hyphens: auto, anchors, size containment, vertical text, ruby.
-    "borderCollapse", "borderSpacing", "captionSide", "emptyCells", "tableLayout", "webkitBorderHorizontalSpacing",
+    // hyphens: auto, anchors, size containment, vertical text, ruby,
+    // small capitals (font-variant-caps).
+    "fontSynthesisSmallCaps", "borderCollapse", "borderSpacing", "captionSide", "emptyCells", "tableLayout", "webkitBorderHorizontalSpacing",
     "webkitBorderVerticalSpacing", "clear", "shapeImageThreshold", "shapeMargin", "shapeOutside", "listStyleImage",
     "listStylePosition", "listStyleType", "counterIncrement", "counterReset", "counterSet", "quotes", "offsetAnchor",
     "offsetDistance", "offsetPosition", "offsetRotate", "columnRuleBreak", "columnRuleColor", "columnRuleInset",
@@ -131,9 +132,6 @@ const NOT_DONE: &[(&str, &[&str], &str)] = &[
     ("fontOpticalSizing", &["auto"], ""),
     ("fontPalette", &["normal"], ""),
     ("fontSizeAdjust", &["none"], ""),
-    ("fontSynthesisSmallCaps", &["auto"], ""),
-    ("fontSynthesisStyle", &["auto"], ""),
-    ("fontSynthesisWeight", &["auto"], ""),
     ("fontVariantAlternates", &["normal"], ""),
     ("fontVariantEmoji", &["normal"], ""),
     ("grid", &["none"], "use grid-template-columns, grid-template-rows and grid-template-areas"),
@@ -295,13 +293,6 @@ pub fn check(name: &str, value: &str, cx: &Context) -> Result<(), String> {
                 cant("")
             } else {
                 Ok(())
-            }
-        }
-        "fontSynthesis" => {
-            if words.contains(&"weight") && words.contains(&"style") {
-                Ok(())
-            } else {
-                cant("")
             }
         }
         // Taffy's least and greatest sizes are lengths: not sized by

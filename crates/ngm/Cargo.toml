@@ -20,6 +20,10 @@ x264 = []
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 kurbo = "0.13"
 objc2 = "0.6.5"
+objc2-core-foundation = { version = "0.3.2", features = ["CFBase", "CFString", "CFData", "CFArray", "CFDictionary", "CFNumber", "CFURL", "CFCharacterSet", "CFCGTypes"] }
+objc2-core-text = { version = "0.3.2", features = ["CTFont", "CTFontDescriptor", "CTFontManager", "CTFontTraits", "objc2-core-graphics"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGPath", "CGFont"] }
+memmap2 = "0.9"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSString", "NSObject"] }
 objc2-io-surface = "0.3.2"
 objc2-metal = { version = "0.3.2", features = ["objc2-io-surface"] }

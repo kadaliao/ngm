@@ -842,8 +842,13 @@ impl<'a> DrawGlyphs<'a> {
                     };
                     let image = ImageBrush::new(image).multiply_alpha(self.brush_alpha);
                     // Split into multiple statements because rustfmt breaks
-                    let transform =
+                    let mut transform =
                         run_transform.pre_translate(Vec2::new(glyph.x.into(), glyph.y.into()));
+                    // ngm: the glyph transform is in the glyph's space (y up, about its
+                    // origin), as for outlines; the picture is placed in it.
+                    if let Some(glyph_transform) = self.run.glyph_transform {
+                        transform *= Affine::FLIP_Y * glyph_transform.to_kurbo() * Affine::FLIP_Y;
+                    }
 
                     // Logic copied from Skia without examination or careful understanding:
                     // https://github.com/google/skia/blob/61ac357e8e3338b90fb84983100d90768230797f/src/ports/SkTypeface_fontations.cpp#L664
@@ -871,16 +876,13 @@ impl<'a> DrawGlyphs<'a> {
                             x: bitmap.inner_bearing_x.into(),
                             y: (-bitmap.inner_bearing_y).into(),
                         });
-                    let mut transform = match bitmap.placement_origin {
+                    let transform = match bitmap.placement_origin {
                         bitmap::Origin::TopLeft => transform,
                         bitmap::Origin::BottomLeft => transform.pre_translate(Vec2 {
                             x: 0.,
                             y: -f64::from(image.image.height),
                         }),
                     };
-                    if let Some(glyph_transform) = self.run.glyph_transform {
-                        transform *= glyph_transform.to_kurbo();
-                    }
                     self.scene.draw_image(image.as_ref(), transform);
                 }
                 EmojiLikeGlyph::Colr(colr) => {
