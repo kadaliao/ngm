@@ -1270,10 +1270,16 @@ fn in_frame(effects: &[Effect], t: Affine) -> Result<Vec<Effect>, String> {
         Effect::Color { .. } | Effect::Table { .. } => false,
     });
     // Blurred with the mean of the two: an edge's value moves by at most
-    // 0.242 Δσ/σ (at a σ from it), so scales 1% apart are within 0.6/255
-    // of Chromium's blur, which has one σ each way.
-    if blurs && (sx - sy).abs() > 1e-2 * sx.max(sy) {
-        return Err(format!("ngm can't blur a box scaled more one way than the other yet ({:.3} across, {:.3} down)", sx, sy));
+    // 0.242 Δσ/σ (at a σ from it), so scales 10% apart (each σ 5% off the
+    // mean) are within 3/255 of Chromium's blur, which has one σ each
+    // way: a blur a little rounder than it should be, where the look of
+    // it is the same. Further apart it would show.
+    if blurs && (sx - sy).abs() > 0.1 * sx.max(sy) {
+        return Err(format!(
+            "ngm can't blur a box scaled this much more one way than the other yet ({:.3} across, {:.3} down; up to a tenth apart is drawn): \
+             scale it evenly, or blur an element inside or outside the scaled one",
+            sx, sy
+        ));
     }
     Ok(effects
         .iter()
@@ -1434,11 +1440,12 @@ mod tests {
         // Turned a quarter: the shadow's offset turns too.
         let out = in_frame(&e, Affine::rotate(std::f64::consts::FRAC_PI_2)).unwrap();
         assert!(matches!(out[1], Effect::Shadow { x, y, .. } if x.abs() < 1e-9 && (y - 6.0).abs() < 1e-9));
-        // A blur under an uneven scale can't be drawn yet; scales 1% apart
-        // are blurred with their mean.
+        // A blur under an uneven scale can't be drawn yet; scales up to a
+        // tenth apart are blurred with their mean.
         assert!(in_frame(&e, Affine::scale_non_uniform(2.0, 1.0)).is_err());
-        let out = in_frame(&e, Affine::scale_non_uniform(0.800, 0.801)).unwrap();
-        assert!(matches!(out[0], Effect::Blur { radius } if (radius - 8.0 * (0.8f64 * 0.801).sqrt()).abs() < 1e-9));
+        assert!(in_frame(&e, Affine::scale_non_uniform(1.0, 0.88)).is_err());
+        let out = in_frame(&e, Affine::scale_non_uniform(0.808, 0.831)).unwrap();
+        assert!(matches!(out[0], Effect::Blur { radius } if (radius - 8.0 * (0.808f64 * 0.831).sqrt()).abs() < 1e-9));
     }
 
     #[test]

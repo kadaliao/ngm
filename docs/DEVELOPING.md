@@ -811,9 +811,11 @@ machine are noise: look at `uptime` first.
   (as Skia runs a filter: scaled, then turned). Drawn in the frame's
   pixels as given, `blur(4px)` on a box at `scale(2)` was half as soft as
   Chromium's. A blur under an uneven scale (anisotropic in Chromium)
-  stops the render, unless the two are within 1% (a box turned a little
-  in perspective): then it is blurred with their geometric mean, as an
-  edge moves by at most 0.242·Δσ/σ, 0.6/255 there. `drop-shadow()`'s blur length is the standard
+  stops the render, unless the two are within a tenth of each other (a
+  box turned a little in perspective, or squashed a little as it moves):
+  then it is blurred with their geometric mean, as an edge moves by at
+  most 0.242·Δσ/σ, 3/255 at a tenth apart (1% until December 2026; a
+  real project stopped at 0.808 by 0.831). `drop-shadow()`'s blur length is the standard
   deviation (measured: σ ≈ 8 for 8px), twice a box or text shadow's.
 - **A box shadow with one radius all round is worked out per pixel**
   (`outer_shadows`, `Style::blur`): Vello's blurred rounded rect
