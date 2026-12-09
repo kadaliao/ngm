@@ -187,6 +187,18 @@ fn find_name(base: &str, name: &str, kind: npm::Kind) -> Result<String, String> 
     if name.starts_with("node:") || NODE_BUILTINS.contains(&bare.split('/').next().unwrap_or(bare)) {
         return Err(format!("{name} is part of Node, which a video doesn't run in"));
     }
+    // A package's own imports (`#name`, from "imports" in its
+    // package.json). A project may use `#` for a tsconfig alias instead,
+    // so one that isn't there goes on to those.
+    let mut own = None;
+    if name.starts_with('#') {
+        match npm::own_import(Path::new(base), name, kind) {
+            Ok(npm::Swap::File(f)) => return Ok(f.to_string_lossy().into_owned()),
+            Ok(npm::Swap::Module(m)) if m != name => return find_name(base, &m, kind),
+            Ok(_) => return Ok(EMPTY.to_string()),
+            Err(e) => own = Some(e),
+        }
+    }
     // The project's own aliases (tsconfig.json `paths`), as TypeScript
     // and most bundler setups resolve them; where none of an alias's
     // places exists, the name is looked for as usual.
@@ -199,8 +211,9 @@ fn find_name(base: &str, name: &str, kind: npm::Kind) -> Result<String, String> 
         Ok(f) => Ok(f.to_string_lossy().into_owned()),
         Err(e) => npm::from_base_url(Path::new(base), name)
             .map(|f| f.to_string_lossy().into_owned())
-            .ok_or_else(|| match aliased {
-                Some(Err(a)) => a,
+            .ok_or_else(|| match (aliased, own) {
+                (Some(Err(a)), _) => a,
+                (_, Some(own)) => own,
                 _ => e,
             }),
     }
@@ -540,18 +553,23 @@ fn commonjs_wrapper(ctx: &Ctx, path: &str) -> rquickjs::Result<String> {
     let keys: Vec<String> = ctx
         .eval(format!("(() => {{ const m = __ngm_require({path_js}); return m !== null && (typeof m === 'object' || typeof m === 'function') ? Object.keys(m) : []; }})()"))
         .map_err(|e| rquickjs::Error::new_loading_message(path, js_error(ctx, e)))?;
-    let names: Vec<&String> = keys
+    // A reserved word is a fine export name (zod's `enum`), but not a
+    // variable's: those are exported from variables of other names.
+    let (reserved, names): (Vec<&String>, Vec<&String>) = keys
         .iter()
         .filter(|k| {
             k.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
                 && k.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$')
-                && !RESERVED.contains(&k.as_str())
+                && *k != "default"
                 && *k != "__esModule"
         })
-        .collect();
+        .partition(|k| RESERVED.contains(&k.as_str()));
     let mut out = format!("const m = __ngm_require({path_js});\nexport default m && m.__esModule && \"default\" in m ? m.default : m;\n");
     if !names.is_empty() {
         out += &format!("export const {{ {} }} = m;\n", names.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
+    }
+    for (i, name) in reserved.iter().enumerate() {
+        out += &format!("const __ngm_reserved_{i} = m[\"{name}\"];\nexport {{ __ngm_reserved_{i} as {name} }};\n");
     }
     Ok(out)
 }
@@ -1419,11 +1437,21 @@ mod tests {
         // Node module, and swaps one of its files for another.
         let pkg = dir.join("node_modules/media");
         std::fs::create_dir_all(pkg.join("dist")).unwrap();
-        write(&pkg, "package.json", r#"{ "name": "media", "type": "module", "module": "./dist/index.js",
-            "browser": { "./dist/node.js": false, "node:fs/promises": false, "./dist/slow.js": "./dist/fast.js" } }"#);
-        write(&pkg, "dist/index.js", r#"import * as node from "./node.js"; import * as fs from "node:fs/promises";
+        write(&pkg, "package.json", r##"{ "name": "media", "type": "module", "module": "./dist/index.js",
+            "browser": { "./dist/node.js": false, "node:fs/promises": false, "./dist/slow.js": "./dist/fast.js" },
+            "imports": { "#tag": { "node": "./dist/tag.node.js", "default": "./dist/tag.js" } } }"##);
+        write(&pkg, "dist/index.js", r##"import * as node from "./node.js"; import * as fs from "node:fs/promises";
             import { speed } from "./slow.js";
-            export const media = () => `${typeof node.fs}/${typeof fs.readFile} ${speed}`;"#);
+            import { tag } from "#tag";
+            export const media = () => `${typeof node.fs}/${typeof fs.readFile} ${speed} ${tag}`;"##);
+        // Its own import (`#tag`), the file for a browser.
+        write(&pkg, "dist/tag.js", r#"export const tag = "tagged";"#);
+        write(&pkg, "dist/tag.node.js", r#"export const tag = "node";"#);
+        // A CommonJS package with exports named by reserved words.
+        let words = dir.join("node_modules/words");
+        std::fs::create_dir_all(&words).unwrap();
+        write(&words, "package.json", r#"{ "name": "words", "main": "index.js" }"#);
+        write(&words, "index.js", r#"exports.enum = (list) => list.join("|"); exports.delete = "deleted"; exports.plain = "plain";"#);
         write(&pkg, "dist/node.js", r#"export * as fs from "node:fs/promises";"#);
         write(&pkg, "dist/slow.js", r#"export const speed = "slow";"#);
         write(&pkg, "dist/fast.js", r#"export const speed = "fast";"#);
@@ -1448,7 +1476,8 @@ mod tests {
             import { media } from "media";
             import { name } from "@/name";
             import { label } from "~lib/label";
-            const Video = () => <div>{media()} {name} {label}</div>;
+            import { enum as oneOf, delete as gone, plain } from "words";
+            const Video = () => <div>{media()} {name} {label} {oneOf(["a", "b"])} {gone} {plain}</div>;
             registerRoot(() => <Composition id="R" component={Video} width={320} height={180} fps={30} durationInFrames={1} />);"##,
         );
         let script = Script::load(&path).unwrap();
@@ -1456,7 +1485,8 @@ mod tests {
         instance.meta(None, None).unwrap();
         let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
         let json = serde_json::to_string(&dom).unwrap();
-        assert!(json.contains("undefined/undefined fast") && json.contains("aliased") && json.contains("part"), "{json}");
+        assert!(json.contains("undefined/undefined fast tagged") && json.contains("aliased") && json.contains("part"), "{json}");
+        assert!(json.contains("a|b") && json.contains("deleted") && json.contains("plain"), "{json}");
         // An alias whose place doesn't exist says so.
         write(&dir, "src/missing.tsx", r#"import { x } from "@/nowhere"; export const y = x;"#);
         let e = find_name(&dir.join("src/missing.tsx").to_string_lossy(), "@/nowhere", npm::Kind::Import).unwrap_err();

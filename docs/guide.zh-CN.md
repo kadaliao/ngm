@@ -150,7 +150,8 @@ Remotion 项目不用改就能用 ngm 渲染，只要用到的东西 ngm 都支�
 的规则解析：如果实际文件是 `util.ts`，`./util.js` 指的就是它。报错会指向你的源码，带行号、列号和前后几行代码。
 
 **npm 包**从项目的 `node_modules` 导入，解析方式和面向浏览器的打包器一样：先看 `exports`
-条件，再看 `browser`、`module`、`main`；包的 `browser` 字段把某些文件或模块换成别的（或换成空），也照办。ES
+条件，再看 `browser`、`module`、`main`；包的 `browser` 字段把某些文件或模块换成别的（或换成空），也照办；包自己的
+`#name` 导入（它的 `imports` 字段）同样认。ES
 模块原样加载，CommonJS 模块通过 `require()` 加载。组件和工具类的包（lucide-react、clsx、tailwind-merge……）不用改就能用；依赖
 DOM 布局、Node 或 WebGL 的包不行。
 

@@ -124,12 +124,19 @@ fn exports_target(exports: &Value, subpath: &str, kind: Kind) -> Option<Option<S
             m
         }
     };
+    Some(map_target(&map, subpath, kind))
+}
+
+/// What a map of subpaths (`exports`, `imports`) gives for one: its own
+/// key's target, else that of the pattern or folder with the longest
+/// prefix.
+fn map_target(map: &serde_json::Map<String, Value>, subpath: &str, kind: Kind) -> Option<String> {
     if let Some(target) = map.get(subpath) {
-        return Some(pick(target, kind, None));
+        return pick(target, kind, None);
     }
     // Patterns: "./*": "./dist/*.js", and folders: "./lib/": "./lib/".
     let mut best: Option<(usize, &Value, String)> = None;
-    for (key, target) in &map {
+    for (key, target) in map {
         if let Some(star) = key.find('*') {
             let (prefix, suffix) = (&key[..star], &key[star + 1..]);
             if subpath.starts_with(prefix) && subpath.ends_with(suffix) && subpath.len() >= prefix.len() + suffix.len() {
@@ -142,10 +149,34 @@ fn exports_target(exports: &Value, subpath: &str, kind: Kind) -> Option<Option<S
             best = Some((key.len(), target, format!("\u{0}{}", &subpath[key.len()..])));
         }
     }
-    match best {
-        Some((_, target, matched)) => Some(pick(target, kind, Some(&matched))),
-        None => Some(None),
+    best.and_then(|(_, target, matched)| pick(target, kind, Some(&matched)))
+}
+
+/// What `#name` is for a file: an entry of its package's `imports`
+/// (Node's subpath imports; vfile's `#minpath` is its browser file here).
+/// One of the package's files, or another module by name.
+pub fn own_import(file: &Path, spec: &str, kind: Kind) -> Result<Swap, String> {
+    for dir in file.ancestors().skip(1) {
+        if dir.file_name().is_some_and(|n| n == "node_modules") {
+            break;
+        }
+        let Some(pkg) = read_json(&dir.join("package.json")) else { continue };
+        let Some(Value::Object(imports)) = pkg.get("imports") else {
+            // Folders like `lib/esm/` have a package.json that only says `"type"`.
+            if pkg.get("name").is_some() {
+                break;
+            }
+            continue;
+        };
+        return match map_target(imports, spec, kind) {
+            Some(target) if target.starts_with("./") => {
+                find_file(&dir.join(&target)).map(Swap::File).ok_or_else(|| format!("{} doesn't exist (\"imports\" in {})", dir.join(&target).display(), dir.join("package.json").display()))
+            }
+            Some(target) => Ok(Swap::Module(target)),
+            None => Err(format!("\"imports\" in {} has no {spec} for a browser", dir.join("package.json").display())),
+        };
     }
+    Err(format!("{spec} is one of a package's own imports, and the package.json above this file has no \"imports\""))
 }
 
 /// A target with its conditions resolved and `*` filled in.
@@ -544,6 +575,32 @@ mod tests {
         assert_eq!(exports_target(&e, "./icons/check", Kind::Import), Some(Some("./dist/icons/check.js".into())));
         assert_eq!(exports_target(&e, "./nope", Kind::Import), Some(None));
         assert_eq!(exports_target(&json!("./main.js"), ".", Kind::Import), Some(Some("./main.js".into())));
+    }
+
+    #[test]
+    fn own_imports() {
+        let root = std::env::temp_dir().join(format!("ngm-imports-{}", std::process::id()));
+        let pkg = root.join("node_modules/vfile");
+        std::fs::create_dir_all(pkg.join("lib/deep")).unwrap();
+        std::fs::write(
+            pkg.join("package.json"),
+            r##"{ "name": "vfile", "imports": { "#minpath": { "node": "./lib/minpath.js", "default": "./lib/minpath.browser.js" }, "#internal/*": "./lib/deep/*.js", "#dep": "other-package", "#gone": "./lib/gone.js" } }"##,
+        )
+        .unwrap();
+        // A folder's own package.json without a name doesn't end the search.
+        std::fs::write(pkg.join("lib/package.json"), r#"{ "type": "module" }"#).unwrap();
+        for f in ["lib/index.js", "lib/minpath.js", "lib/minpath.browser.js", "lib/deep/a.js"] {
+            std::fs::write(pkg.join(f), "").unwrap();
+        }
+        let from = pkg.join("lib/index.js");
+        assert_eq!(own_import(&from, "#minpath", Kind::Import), Ok(Swap::File(pkg.join("lib/minpath.browser.js"))));
+        assert_eq!(own_import(&from, "#internal/a", Kind::Import), Ok(Swap::File(pkg.join("lib/deep/a.js"))));
+        assert_eq!(own_import(&from, "#dep", Kind::Import), Ok(Swap::Module("other-package".into())));
+        assert!(own_import(&from, "#gone", Kind::Import).unwrap_err().contains("doesn't exist"));
+        assert!(own_import(&from, "#nope", Kind::Import).unwrap_err().contains("has no #nope"));
+        // Not past node_modules: a file outside any package with imports.
+        assert!(own_import(&root.join("node_modules/x.js"), "#minpath", Kind::Import).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

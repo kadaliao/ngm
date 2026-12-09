@@ -186,8 +186,9 @@ source, line and column, with the code around them.
 
 **npm packages** in the project's `node_modules` are imported as a bundler
 for the browser would: `exports` conditions, then `browser`, `module`,
-`main`, and the files and modules a package's `browser` field swaps for
-others (or for nothing). ES modules load as they are; CommonJS ones through
+`main`, the files and modules a package's `browser` field swaps for
+others (or for nothing), and a package's own `#name` imports (its
+`imports`). ES modules load as they are; CommonJS ones through
 `require()`. Packages of components and helpers (lucide-react, clsx,
 tailwind-merge, …) work unchanged; packages that need the DOM's layout,
 Node or WebGL don't.

@@ -297,8 +297,12 @@ machine are noise: look at `uptime` first.
   field as an object swaps its files and the modules its files import
   for others, or for nothing (`false`: `ngm:empty`, an ES module with an
   empty default; `require()` gets `{}`); mediabunny blanks out its Node
-  file that way. The project's tsconfig.json (or jsconfig.json) `paths`
-  are followed, `extends` too; where none of an alias's places exists,
+  file that way. A package's own imports (`#minpath` in vfile, which
+  react-markdown brings in) come from its package.json's `imports`,
+  matched as `exports` are, the browser's file. A CommonJS module's
+  properties are exported by name, those named by reserved words too
+  (zod's `enum`), from variables of other names. The project's
+  tsconfig.json (or jsconfig.json) `paths` are followed, `extends` too; where none of an alias's places exists,
   the name is looked up as usual, as TypeScript does (a `"*"` pattern
   relies on it); `baseUrl` alone only when no package has the name. The
   entry, when not given, is the one package.json's scripts give
