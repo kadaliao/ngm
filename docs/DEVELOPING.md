@@ -783,12 +783,32 @@ are noise: look at `uptime` first.
   BT.709 from 720 rows up, BT.601 below. AVFoundation hands over its
   4:2:0 planes (`420v`, `420f`) untouched; ffmpeg is given the same scale
   filter. Every pixel of every probe matched (H.264, HEVC, VP9, tagged or
-  not, either range). Videos with more bits, other chroma or alpha, and
-  `<Video>` (Chromium's own decoding, chroma interpolated) are made RGB by
-  AVFoundation or ffmpeg as before. A video is letterboxed in its box
+  not, either range). Videos with more bits or other chroma are made RGB
+  by AVFoundation or ffmpeg. A video is letterboxed in its box
   (`object-fit: contain`, Chromium's sheet), `<OffthreadVideo>` too:
   stretched to fill, the clip in Media was 8/255 off. Media went from
   4.45 to 0.49.
+- **`<Video>`'s frames are Chromium's** (`<Html5Video>`; `yuv::Browser`),
+  measured: chroma interpolated bilinearly between the samples' centers
+  (though streams say it is sited left), the matrix in floating point,
+  then the colors managed: clamped, made linear by the video's transfer,
+  into sRGB's primaries, encoded as sRGB. On macOS Chromium takes BT.709's
+  transfer as Apple's, a gamma of 1.961: a gray of 63 is drawn 72, one of
+  4 drawn 1. sRGB's passes through. What a frame's colors are is what
+  VideoToolbox attaches to it (`CVBufferCopyAttachment`), and ngm decodes
+  with the same VideoToolbox: an untagged stream gets its guess (BT.601
+  in SMPTE C primaries at 640×360, BT.709 from 960×540; not Remotion's
+  720 rows), a matrix tag alone leaves the rest out, which Chromium takes
+  as sRGB's transfer and, for BT.601, SMPTE C. Full range comes from it
+  narrowed to video range (chroma filtered down the frame), so ngm asks
+  for video range too. VP8, VP9 and AV1 Chromium decodes itself: their
+  tags, untagged as BT.709, full range narrowed in 8 bits. Where sRGB's
+  encoding takes a power, the GPU's result is a little over the exact one
+  (t · (1 + 5.67e-5) + 0.0096 of a level). Of the probes' channels 99.99%
+  match for BT.709, 98.7% through SMPTE C, none more than a level off but
+  full-range VP9 (3). HDR, wide gamut, more bits, other chroma and VP9 with
+  alpha (Chromium shows those darker in the mid-tones; not measured) are
+  made RGB by AVFoundation or ffmpeg.
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma

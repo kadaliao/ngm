@@ -45,8 +45,15 @@ struct Samples {
     matrix: Option<yuv::Matrix>,
     /// Full range (0 to 255), as tagged; limited if not.
     full: bool,
-    /// 8-bit 4:2:0 with no alpha: what `yuv` makes RGB as Remotion does.
+    /// 8-bit 4:2:0: what `yuv` makes RGB (with no alpha; VP8 and VP9
+    /// with alpha are made RGBA by ffmpeg's scale filter as Remotion's,
+    /// but not by `yuv::Browser`).
     plain: bool,
+    alpha: bool,
+    /// How Chromium shows its colors, if `yuv` can: from ffprobe's tags,
+    /// or for AVFoundation, from the track's, where what VideoToolbox
+    /// attaches to each frame decides (`av::Reader`).
+    shown: Option<yuv::Shown>,
 }
 
 /// Whose decoding a video's frames are to look like.
@@ -59,13 +66,31 @@ pub enum Decode {
     Browser,
 }
 
+/// How a reader makes its frames RGB.
+#[derive(Clone, Copy, Debug)]
+enum Making {
+    /// As the decoder does (AVFoundation's BGRA, ffmpeg's RGBA): videos
+    /// `yuv` doesn't do (more bits, other chroma, alpha, HDR).
+    Decoder,
+    /// swscale's tables, as Remotion's process.
+    Swscale(yuv::Colors),
+    /// As Chromium does.
+    Browser(yuv::Shown),
+}
+
 impl Info {
-    /// How frames are made RGB for `decode`, where `yuv` does it: an
-    /// 8-bit 4:2:0 video for `<OffthreadVideo>`.
-    fn colors(&self, decode: Decode) -> Option<yuv::Colors> {
+    /// How frames are made RGB for `decode`.
+    fn making(&self, decode: Decode) -> Making {
         // The stream's own height, before it is turned upright.
         let rows = if self.turns % 2 == 1 { self.width } else { self.height };
-        (decode == Decode::Offthread && self.samples.plain).then(|| yuv::Colors::remotion(self.samples.matrix, self.samples.full, rows))
+        match (decode, self.samples.plain, self.samples.shown) {
+            (_, false, _) => Making::Decoder,
+            (Decode::Offthread, true, _) => Making::Swscale(yuv::Colors::remotion(self.samples.matrix, self.samples.full, rows)),
+            // Chromium shows a VP9 with alpha another way, unmeasured
+            // (mid-tones darker than `yuv::Browser`'s): ffmpeg's for now.
+            (Decode::Browser, true, Some(shown)) if !self.samples.alpha => Making::Browser(shown),
+            (Decode::Browser, true, _) => Making::Decoder,
+        }
     }
 }
 
@@ -190,18 +215,19 @@ impl VideoReader {
         };
         if restart {
             self.inner = None;
-            let colors = self.info.colors(self.decode);
+            let making = self.info.making(self.decode);
             self.inner = Some(if self.info.ffmpeg.is_none() {
-                Inner::Av(av::Reader::video(&self.path, t, self.info.turns, colors)?)
+                Inner::Av(av::Reader::video(&self.path, t, self.info.turns, making)?)
             } else {
-                Inner::Ff(ff::Reader::video(&self.path, &self.info, t, colors)?)
+                Inner::Ff(ff::Reader::video(&self.path, &self.info, t, making)?)
             });
         }
         let inner = self.inner.as_mut().unwrap();
         let frame = match inner {
-            Inner::Av(r) => r.frame_at(t)?,
-            Inner::Ff(r) => r.frame_at(t)?,
-        };
+            Inner::Av(r) => r.frame_at(t),
+            Inner::Ff(r) => r.frame_at(t),
+        }
+        .map_err(|e| format!("{}: {e}", self.path.display()))?;
         match frame {
             Some((time, f)) => {
                 self.shown = Some((time, f.clone()));
@@ -257,6 +283,17 @@ fn to_rgba(src: &[u8], stride: usize, w: usize, h: usize, turns: u8) -> (Vec<u8>
     turned(w, h, turns, |x, y| {
         let s = &src[y * stride + x * 4..][..4];
         [s[2], s[1], s[0], s[3]]
+    })
+}
+
+/// RGBA turned `turns` quarter turns clockwise.
+fn turn_rgba(rgba: Vec<u8>, w: usize, h: usize, turns: u8) -> (Vec<u8>, u32, u32) {
+    if turns % 4 == 0 {
+        return (rgba, w as u32, h as u32);
+    }
+    turned(w, h, turns, |x, y| {
+        let p = &rgba[(y * w + x) * 4..][..4];
+        [p[0], p[1], p[2], p[3]]
     })
 }
 
@@ -426,6 +463,7 @@ mod av {
         fn CVPixelBufferGetWidth(b: *mut c_void) -> usize;
         fn CVPixelBufferGetHeight(b: *mut c_void) -> usize;
         fn CVPixelBufferGetPixelFormatType(b: *mut c_void) -> u32;
+        fn CVBufferCopyAttachment(b: *mut c_void, key: &NSString, mode: *mut u32) -> *mut AnyObject;
         fn CVPixelBufferGetBaseAddressOfPlane(b: *mut c_void, plane: usize) -> *const u8;
         fn CVPixelBufferGetBytesPerRowOfPlane(b: *mut c_void, plane: usize) -> usize;
         fn CVPixelBufferGetHeightOfPlane(b: *mut c_void, plane: usize) -> usize;
@@ -529,7 +567,10 @@ mod av {
                 && number("Depth").is_none_or(|n| n == 24)
                 && number("BitsPerComponent").is_none_or(|n| n == 8)
                 && number("ContainsAlphaChannel").is_none_or(|n| n == 0);
-            Samples { matrix, full: number("FullRangeVideo") == Some(1), plain }
+            let full = number("FullRangeVideo") == Some(1);
+            let (m, p, t) = (text("CVImageBufferYCbCrMatrix"), text("CVImageBufferColorPrimaries"), text("CVImageBufferTransferFunction"));
+            let shown = yuv::Shown::core_video(m.as_deref(), p.as_deref(), t.as_deref(), full);
+            Samples { matrix, full, plain, alpha: false, shown }
         }
     }
 
@@ -607,9 +648,13 @@ mod av {
     pub struct Reader {
         track: Track,
         turns: u8,
-        /// For frames read as their 4:2:0 samples (`420v`, `420f`), made
-        /// RGB here; BGRA from AVFoundation if none.
+        /// How frames are made RGB: for `Swscale` and `Browser` they are
+        /// read as their 4:2:0 samples (`420v`, `420f`); BGRA from
+        /// AVFoundation otherwise.
+        making: Making,
         tables: Option<yuv::Tables>,
+        /// Chromium's conversion for the colors the last frame had.
+        browser: Option<(yuv::Shown, yuv::Browser)>,
         /// The frame at or before the last time asked, and the one after it.
         held: Option<(f64, SampleBuffer)>,
         ahead: Option<(f64, SampleBuffer)>,
@@ -632,15 +677,38 @@ mod av {
     }
 
     impl Reader {
-        pub fn video(path: &Path, from: f64, turns: u8, colors: Option<yuv::Colors>) -> Result<Reader, String> {
-            let format = match colors {
-                Some(c) if c.full => *b"420f",
-                Some(_) => *b"420v",
-                None => *b"BGRA",
+        pub fn video(path: &Path, from: f64, turns: u8, making: Making) -> Result<Reader, String> {
+            // Chromium has VideoToolbox's frames in video range, a
+            // full-range stream's too (measured: narrowed by it, chroma
+            // filtered down the frame).
+            let format = match making {
+                Making::Swscale(yuv::Colors { full: true, .. }) => *b"420f",
+                Making::Swscale(_) | Making::Browser(_) => *b"420v",
+                Making::Decoder => *b"BGRA",
             };
             let settings = dictionary(&[(unsafe { kCVPixelBufferPixelFormatTypeKey }, number_u32(u32::from_be_bytes(format)))]);
             let track = open(path, unsafe { AVMediaTypeVideo }, settings, from)?;
-            Ok(Reader { track, turns, tables: colors.map(yuv::Tables::new), held: None, ahead: None, done: false, converted: None, from })
+            let tables = match making {
+                Making::Swscale(c) => Some(yuv::Tables::new(c)),
+                _ => None,
+            };
+            Ok(Reader { track, turns, making, tables, browser: None, held: None, ahead: None, done: false, converted: None, from })
+        }
+
+        /// The colors a decoded frame is shown in by Chromium, from what
+        /// VideoToolbox attached to it (an untagged stream's are its
+        /// guess: BT.601 and SMPTE C for small frames, BT.709 from about
+        /// 960×540; the same decoder's guess as Chromium's).
+        unsafe fn shown(img: *mut c_void, full: bool) -> Result<yuv::Shown, String> {
+            let get = |key: &str| unsafe {
+                let v = CVBufferCopyAttachment(img, &NSString::from_str(key), std::ptr::null_mut());
+                Retained::from_raw(v).map(|v| {
+                    let t: Retained<NSString> = msg_send![&*v, description];
+                    t.to_string()
+                })
+            };
+            let (m, p, t) = (get("CVImageBufferYCbCrMatrix"), get("CVImageBufferColorPrimaries"), get("CVImageBufferTransferFunction"));
+            yuv::Shown::core_video(m.as_deref(), p.as_deref(), t.as_deref(), full).ok_or_else(|| format!("a frame in colors ngm doesn't show as Chromium does (matrix {m:?}, primaries {p:?}, transfer {t:?})"))
         }
 
         /// Where the reader is: the time of the frame it holds.
@@ -697,17 +765,26 @@ mod av {
                 CVPixelBufferLockBaseAddress(img, 1);
                 let (w, h) = (CVPixelBufferGetWidth(img), CVPixelBufferGetHeight(img));
                 let format = CVPixelBufferGetPixelFormatType(img).to_be_bytes();
-                let made = match (&self.tables, &format) {
-                    (Some(tables), b"420v" | b"420f") => {
-                        let plane = |i: usize| {
-                            let stride = CVPixelBufferGetBytesPerRowOfPlane(img, i);
-                            (std::slice::from_raw_parts(CVPixelBufferGetBaseAddressOfPlane(img, i), stride * CVPixelBufferGetHeightOfPlane(img, i)), stride)
-                        };
+                let plane = |i: usize| {
+                    let stride = CVPixelBufferGetBytesPerRowOfPlane(img, i);
+                    (std::slice::from_raw_parts(CVPixelBufferGetBaseAddressOfPlane(img, i), stride * CVPixelBufferGetHeightOfPlane(img, i)), stride)
+                };
+                let made = match (self.making, &format) {
+                    (Making::Swscale(_), b"420v" | b"420f") => {
                         let ((luma, luma_stride), (cbcr, stride)) = (plane(0), plane(1));
                         let planes = yuv::Planes { luma, luma_stride, chroma: yuv::Chroma::Interleaved { cbcr, stride } };
-                        Ok(yuv_to_rgba(&planes, tables, w, h, self.turns))
+                        Ok(yuv_to_rgba(&planes, self.tables.as_ref().expect("swscale's tables"), w, h, self.turns))
                     }
-                    (None, b"BGRA") => {
+                    (Making::Browser(_), b"420v" | b"420f") => Reader::shown(img, &format == b"420f").map(|shown| {
+                        if self.browser.as_ref().is_none_or(|(s, _)| *s != shown) {
+                            self.browser = Some((shown, yuv::Browser::new(shown)));
+                        }
+                        let ((luma, luma_stride), (cbcr, stride)) = (plane(0), plane(1));
+                        let planes = yuv::Planes { luma, luma_stride, chroma: yuv::Chroma::Interleaved { cbcr, stride } };
+                        let rgba = self.browser.as_ref().expect("made above").1.frame(&planes, w, h);
+                        turn_rgba(rgba, w, h, self.turns)
+                    }),
+                    (Making::Decoder, b"BGRA") => {
                         let stride = CVPixelBufferGetBytesPerRow(img);
                         let src = std::slice::from_raw_parts(CVPixelBufferGetBaseAddress(img), stride * h);
                         Ok(to_rgba(src, stride, w, h, self.turns))
@@ -854,6 +931,10 @@ mod ff {
         #[serde(default)]
         color_range: String,
         #[serde(default)]
+        color_primaries: String,
+        #[serde(default)]
+        color_transfer: String,
+        #[serde(default)]
         width: u32,
         #[serde(default)]
         height: u32,
@@ -905,10 +986,15 @@ mod ff {
         let (mut width, mut height, mut fps, mut turns, mut decoder, mut samples) = (0, 0, 0.0, 0, None, Samples::default());
         if let Some(v) = video {
             (width, height) = (v.width, v.height);
+            let full = v.color_range == "pc" || v.pix_fmt == "yuvj420p";
             samples = Samples {
                 matrix: yuv::Matrix::from_ffprobe(&v.color_space),
-                full: v.color_range == "pc" || v.pix_fmt == "yuvj420p",
+                full,
                 plain: matches!(v.pix_fmt.as_str(), "yuv420p" | "yuvj420p"),
+                // VP8 and VP9 keep alpha beside the picture; ffprobe tells
+                // it only in the stream's tags.
+                alpha: v.tags.iter().any(|(k, val)| k.eq_ignore_ascii_case("alpha_mode") && val == "1"),
+                shown: yuv::Shown::ffprobe(&v.color_space, &v.color_primaries, &v.color_transfer, full),
             };
             fps = rate(&v.avg_frame_rate);
             if fps <= 0.0 {
@@ -934,6 +1020,10 @@ mod ff {
         from: f64,
         fps: f64,
         size: (u32, u32),
+        /// For Chromium's colors, frames come as their 4:2:0 samples, not
+        /// turned upright, and are made RGB here.
+        browser: Option<yuv::Browser>,
+        turns: u8,
         /// Frames read so far; the next is frame `read`.
         read: u64,
         held: Option<(f64, Frame)>,
@@ -948,24 +1038,44 @@ mod ff {
     }
 
     impl Reader {
-        /// Made RGB as `colors` say by swscale as Remotion has it (nearest
-        /// chroma, accurate rounding: `yuv`), or as ffmpeg does by default.
-        pub fn video(path: &Path, info: &Info, from: f64, colors: Option<yuv::Colors>) -> Result<Reader, String> {
+        /// Made RGB by swscale as Remotion has it (nearest chroma, accurate
+        /// rounding: `yuv`), as Chromium does (`yuv::Browser`, from the
+        /// samples as decoded), or as ffmpeg does by default.
+        pub fn video(path: &Path, info: &Info, from: f64, making: Making) -> Result<Reader, String> {
             let fps = if info.fps > 0.0 { info.fps } else { 30.0 };
             let mut cmd = Command::new(program("ffmpeg")?);
             cmd.args(["-v", "error", "-nostdin"]);
             if let Some(d) = info.ffmpeg.as_ref().and_then(|f| f.decoder) {
                 cmd.args(["-c:v", d]);
             }
+            if let Making::Browser(_) = making {
+                cmd.arg("-noautorotate");
+            }
             cmd.args(["-ss", &format!("{from:.6}")]).arg("-i").arg(path);
             cmd.args(["-an", "-sn", "-r", &format!("{fps}")]);
-            if let Some(c) = colors {
-                let range = if c.full { "pc" } else { "tv" };
-                cmd.args(["-vf", &format!("scale=in_color_matrix={}:in_range={range}:flags=neighbor+accurate_rnd,format=rgba", c.matrix.ffmpeg())]);
+            let mut size = (info.width, info.height);
+            let mut browser = None;
+            match making {
+                Making::Swscale(c) => {
+                    let range = if c.full { "pc" } else { "tv" };
+                    cmd.args(["-vf", &format!("scale=in_color_matrix={}:in_range={range}:flags=neighbor+accurate_rnd", c.matrix.ffmpeg())]);
+                    cmd.args(["-pix_fmt", "rgba"]);
+                }
+                // The decoder's own samples (yuv420p or yuvj420p), as
+                // stored: the stream's size before it is turned.
+                Making::Browser(shown) => {
+                    if info.turns % 2 == 1 {
+                        size = (size.1, size.0);
+                    }
+                    browser = Some(yuv::Browser::new(shown));
+                }
+                Making::Decoder => {
+                    cmd.args(["-pix_fmt", "rgba"]);
+                }
             }
-            cmd.args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"]);
+            cmd.args(["-f", "rawvideo", "-"]);
             let child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("ffmpeg: {e}"))?;
-            Ok(Reader { child, from, fps, size: (info.width, info.height), read: 0, held: None, done: false })
+            Ok(Reader { child, from, fps, size, browser, turns: info.turns, read: 0, held: None, done: false })
         }
 
         pub fn position(&self) -> f64 {
@@ -977,15 +1087,26 @@ mod ff {
         }
 
         pub fn frame_at(&mut self, t: f64) -> Result<Option<(f64, Frame)>, String> {
-            let (w, h) = self.size;
+            let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+            let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+            let bytes = if self.browser.is_some() { w * h + 2 * cw * ch } else { w * h * 4 };
             while !self.done && (self.held.is_none() || self.time(self.read) <= t + 1e-4) {
-                let mut buf = vec![0u8; w as usize * h as usize * 4];
+                let mut buf = vec![0u8; bytes];
                 let stdout = self.child.stdout.as_mut().ok_or("ffmpeg: no output")?;
                 match stdout.read_exact(&mut buf) {
                     Ok(()) => {
                         let time = self.time(self.read);
                         self.read += 1;
-                        self.held = Some((time, Frame { rgba: Arc::new(buf), width: w, height: h }));
+                        let (rgba, fw, fh) = match &self.browser {
+                            Some(browser) => {
+                                let (luma, chroma) = buf.split_at(w * h);
+                                let (cb, cr) = chroma.split_at(cw * ch);
+                                let planes = yuv::Planes { luma, luma_stride: w, chroma: yuv::Chroma::Planar { cb, cr, stride: cw } };
+                                turn_rgba(browser.frame(&planes, w, h), w, h, self.turns)
+                            }
+                            None => (buf, w as u32, h as u32),
+                        };
+                        self.held = Some((time, Frame { rgba: Arc::new(rgba), width: fw, height: fh }));
                     }
                     Err(_) => self.done = true,
                 }

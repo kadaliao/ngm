@@ -292,8 +292,9 @@ Video and sound: `<Video>` and `<OffthreadVideo>` draw the file's frame
 at the time the frame calls for, laid out like an `<img>` (`object-fit`
 and the rest apply), letterboxed unless told otherwise, as in a browser.
 `<OffthreadVideo>`'s frames have the colors Remotion's own process gives
-them, pixel for pixel (8-bit 4:2:0 video: H.264, HEVC, VP9); `<Video>`
-and other videos come close to Chromium's. `<Audio>` and the videos' sound
+them, pixel for pixel, and `<Video>`'s Chromium's, color management
+included, within a level (8-bit 4:2:0 video: H.264, HEVC, VP9); videos
+with more bits, alpha or HDR come close. `<Audio>` and the videos' sound
 are mixed into an AAC track. `trimBefore`/`trimAfter` (and the older
 `startFrom`/`endAt`), `playbackRate`, `loop`, `muted` and `volume` (a number
 or a function of the frame) work as Remotion documents them. Files come from

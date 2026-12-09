@@ -14,7 +14,9 @@ fn main() {
                 continue;
             }
         }
-        if let Ok(mut r) = ngm::media::VideoReader::open(path, ngm::media::Decode::Offthread) {
+        // NGM_DECODE=browser: frames as Chromium's <video> has them.
+        let decode = if std::env::var("NGM_DECODE").as_deref() == Ok("browser") { ngm::media::Decode::Browser } else { ngm::media::Decode::Offthread };
+        if let Ok(mut r) = ngm::media::VideoReader::open(path, decode) {
             let mut n = 0;
             for k in 0..60 {
                 let f = r.frame_at(k as f64 / 30.0).unwrap();
