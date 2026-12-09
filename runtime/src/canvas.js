@@ -952,7 +952,8 @@ export class CanvasRenderingContext2D extends PathMethods(Object) {
     };
     // Canvas text is one line: its white space breaks nothing.
     const line = String(text).replace(/[\t\n\f\r]/g, " ");
-    const node = { text: line, size: f.size, weight: f.weight, italic: f.style === "italic", font: f.family.map(familyName).join(", "), letterSpacing: spacing("letterSpacing") };
+    // Chromium shapes a canvas's text a word at a time (`words`).
+    const node = { text: line, size: f.size, weight: f.weight, italic: f.style === "italic", font: f.family.map(familyName).join(", "), letterSpacing: spacing("letterSpacing"), words: true };
     const word = spacing("wordSpacing");
     if (word) Object.assign(node, { text: "", spans: [{ text: line, wordSpacing: word }] });
     return node;

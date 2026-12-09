@@ -637,6 +637,9 @@ impl<'d> Builder<'d, '_> {
             node.align = Some("right".into());
             Ok(node)
         };
+        if let list::Mark::Text(t) = &mark {
+            ms.spacing_trim.check(t).map_err(at)?;
+        }
         let (mark, line) = match mark {
             list::Mark::Text(t) if !outside => {
                 let mut p = Piece::new(t, ms.clone(), &Rc::default());
@@ -1024,6 +1027,7 @@ impl<'d> Builder<'d, '_> {
         for k in kids {
             let ok = match k {
                 Child::Text(t, s) => {
+                    s.spacing_trim.check(&t).map_err(|e| format!("{e}, on {}", describe(el)))?;
                     let mut p = Piece::new(t.into_owned(), s, &decos);
                     p.valign = raised;
                     p.alpha = alpha;
@@ -1228,7 +1232,10 @@ impl<'d> Builder<'d, '_> {
             let mut out_of_flow = Vec::new();
             for k in kids {
                 match k {
-                    Child::Text(t, s) => pieces.push(Piece::new(t.into_owned(), s, &Rc::default())),
+                    Child::Text(t, s) => {
+                        s.spacing_trim.check(&t).map_err(|e| format!("{e}, on {}", describe(el)))?;
+                        pieces.push(Piece::new(t.into_owned(), s, &Rc::default()));
+                    }
                     Child::Element(e, s) => {
                         if flow && self.inline(e, &s, &style, display::VAlign::Baseline, 1.0, i, &mut pieces, &Rc::default(), None)? {
                             continue;
@@ -1858,6 +1865,7 @@ fn text_node(spans: Vec<display::Span>, inlines: Vec<display::Inline>, block: &C
             (style::Writing::VerticalRl | style::Writing::VerticalLr, style::Orientation::Upright) => Some(display::Upright::All),
             _ => None,
         },
+        words: false,
     }
 }
 

@@ -78,7 +78,7 @@ default-features = false
 
 [dependencies.icu_segmenter]
 version = "~2.4.0"
-features = ["compiled_data"]
+features = ["compiled_data", "unstable"]
 default-features = false
 
 [dependencies.linebender_resource_handle]

@@ -1034,6 +1034,24 @@ pub(crate) fn blink_raised(data: &[u8], index: u32) -> bool {
 
 /// ngm: where the table `tag` of the face at `index` in a font file
 /// starts, if it has one.
+/// ngm: marks the characters at `offsets` (from the start of the run pushed
+/// last) as not safe to break before: a line starting there is shaped
+/// again (`shape::han`).
+impl ShapedText {
+    pub(crate) fn unsafe_to_break(&mut self, offsets: &[u32]) {
+        let Some(run) = self.runs.last() else {
+            return;
+        };
+        let start = run.characters_range.start;
+        let clusters = run.shaped_clusters_range.start as usize..run.shaped_clusters_range.end as usize;
+        for cluster in &mut self.shaped_clusters[clusters] {
+            if offsets.contains(&(cluster.chars_range.start - start)) {
+                cluster.flags = cluster.flags.with_safe_to_break_before(false);
+            }
+        }
+    }
+}
+
 pub(crate) fn table(data: &[u8], index: u32, tag: &[u8; 4]) -> Option<usize> {
     let u16_at = |i: usize| data.get(i..i + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
     let u32_at = |i: usize| data.get(i..i + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));

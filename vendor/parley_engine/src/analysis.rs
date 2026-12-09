@@ -263,10 +263,12 @@ fn line_segmenter_impl(opt: LineBreakOptions<'_>) -> LineSegmenterBorrowed<'stat
     LineSegmenter::new_dictionary(opt)
 }
 
+// ngm: Unicode 17's rules, as Chromium's ICU has them (a quotation mark next to East Asian
+// characters is a break opportunity, LB19a).
 #[cfg(not(feature = "complex-scripts"))]
 #[inline(always)]
 fn line_segmenter_impl(opt: LineBreakOptions<'_>) -> LineSegmenterBorrowed<'static> {
-    LineSegmenter::new_for_non_complex_scripts(opt)
+    LineSegmenter::new_17_for_non_complex_scripts(opt)
 }
 
 /// The line segmenter configuration for a [`LineBreakConfig`].

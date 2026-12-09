@@ -274,6 +274,10 @@ pub struct TextNode {
     /// horizontal text and text all turned sideways.
     #[serde(default)]
     pub upright: Option<Upright>,
+    /// A canvas's text, which Chromium shapes a word at a time: fullwidth
+    /// punctuation isn't trimmed for a character of another word.
+    #[serde(default)]
+    pub words: bool,
 }
 
 /// Which characters of vertical text stand upright.

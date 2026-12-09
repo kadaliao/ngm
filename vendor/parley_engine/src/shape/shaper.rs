@@ -97,6 +97,10 @@ pub struct Shaper {
     buffer: harfrust::Buffer,
     features: Vec<harfrust::Feature>,
     char_cluster: CharCluster,
+    // ngm: text-spacing-trim (`shape::han`).
+    han: super::han::Cache,
+    halts: Vec<u32>,
+    unsafe_before: Vec<u32>,
 }
 
 impl Default for Shaper {
@@ -109,6 +113,9 @@ impl Default for Shaper {
             buffer: harfrust::Buffer::new(),
             features: Vec::new(),
             char_cluster: CharCluster::default(),
+            han: Default::default(),
+            halts: Vec::new(),
+            unsafe_before: Vec::new(),
         }
     }
 }
@@ -328,6 +335,7 @@ fn shape_segment(
     let hb_script = script_to_harfrust(segment.script);
     let language = language_to_harfrust(options.language.as_ref());
     features_to_harfrust(options.features, &mut scx.features);
+    contextual_spacing(options.features, &mut scx.features);
 
     // Shape a run of the segment with a single font, appending it to `shaped_text`.
     let mut shape_run = |font: &FontInstance, range: TextRange| {
@@ -353,6 +361,31 @@ fn shape_segment(
             },
         );
 
+        // ngm: fullwidth punctuation trimmed (`shape::han`): `halt` on
+        // characters, which the plan needs to know of (a placeholder, as
+        // harfrust only compares whether a feature is global).
+        let vertical = upright.then(|| super::Vertical::of(font.font.data.data(), font.font.index, instance, options.font_size));
+        let shaper_font = harfrust::ShaperFont::new(instance)
+            .with_scale(super::subunits_per_em(instance.units_per_em()))
+            .with_font_funcs(vertical.as_ref().map(|v| v as &dyn harfrust::FontFuncs));
+        let han = scx.han.get(font.font.data.id(), font.font.index, shaper_font.normalized_coords(), upright, || {
+            super::han::FontData::of(font.font.data.data(), font.font.index, &shaper_font, instance, language.as_ref(), upright)
+        });
+        super::han::trims(
+            text,
+            range.byte_range.start..range.byte_range.end,
+            &han,
+            options.features,
+            false,
+            false,
+            &mut scx.halts,
+            &mut scx.unsafe_before,
+        );
+        let halt = harfrust::Tag::new(if upright { b"vhal" } else { b"halt" });
+        let base_features = scx.features.len();
+        if !scx.halts.is_empty() {
+            scx.features.push(harfrust::Feature::new(halt, 1, 0..1));
+        }
         let plan_key = harfrust::ShapePlanKey::new(instance, Some(hb_script), direction)
             .language(language.as_ref())
             .features(&scx.features);
@@ -401,11 +434,12 @@ fn shape_segment(
         buffer.set_script(Some(hb_script));
         buffer.set_language(language.clone());
 
-        let vertical = upright.then(|| super::Vertical::of(font.font.data.data(), font.font.index, instance, options.font_size));
+        if !scx.halts.is_empty() {
+            scx.features.truncate(base_features);
+            scx.features.extend(scx.halts.iter().map(|&i| super::han::on(halt, i)));
+        }
         harfrust::shape(
-            &harfrust::ShaperFont::new(instance)
-                .with_scale(super::subunits_per_em(instance.units_per_em()))
-                .with_font_funcs(vertical.as_ref().map(|v| v as &dyn harfrust::FontFuncs)),
+            &shaper_font,
             buffer,
             HarfShapeOptions::new()
                 .plan(Some(shaper_plan))
@@ -413,6 +447,7 @@ fn shape_segment(
                 .point_size(Some(options.point_size)),
         )
         .expect("buffer direction and script match the shape plan");
+        scx.features.truncate(base_features);
 
         shaped_text.push_run(
             text,
@@ -426,6 +461,7 @@ fn shape_segment(
             buffer,
             instance,
         );
+        shaped_text.unsafe_to_break(&scx.unsafe_before);
     };
 
     // This is the run being accumulated, i.e., consecutive graphemes for which `select_font`
@@ -513,6 +549,14 @@ fn variations_iter<'a>(
 
 pub(crate) fn language_to_harfrust(language: Option<&Language>) -> Option<harfrust::Language> {
     language.and_then(|lang| lang.as_str().parse::<harfrust::Language>().ok())
+}
+
+/// ngm: `chws` (`vchw` in vertical text set upright) for the whole text, as
+/// Blink turns it on (`shape::han::contextual_on`).
+pub(crate) fn contextual_spacing(features: &[FontFeature], out: &mut Vec<harfrust::Feature>) {
+    if let Some(tag) = super::han::contextual_on(features, super::marked(features, super::CENTRAL)) {
+        out.push(harfrust::Feature::new(harfrust::Tag::new(&tag), 1, ..));
+    }
 }
 
 pub(crate) fn features_to_harfrust(features: &[FontFeature], out: &mut Vec<harfrust::Feature>) {

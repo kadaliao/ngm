@@ -122,7 +122,7 @@ And for text drawn as Chromium draws it on macOS:
 
 [Parley](https://github.com/linebender/parley)'s shaping engine (MIT or
 Apache-2.0, see `parley_engine/LICENSE-MIT` and `LICENSE-APACHE`), as
-published on crates.io, with three changes (marked `ngm:`):
+published on crates.io, with five changes (marked `ngm:`):
 
 - Text is shaped in 64ths of a font unit (`shape::subunits_per_em`),
   not font units. harfrust rounds each scaled advance; in font units a
@@ -147,12 +147,32 @@ published on crates.io, with three changes (marked `ngm:`):
   baseline: its ascent and descent are each half its height, unrounded
   (`FontMetrics::central`), and its sideways glyphs are moved down to
   their alphabetic baseline (`ShapedRun::shift`).
+- Fullwidth punctuation trimmed, as Blink's `HanKerning` does
+  (`src/shape/han.rs`, ngm's own): what a font's brackets, quotes and
+  dots are is read from its glyphs' ink, and where two meet (`（「`,
+  `」，`) one is shaped with `halt` (`vhal` upright) on it alone, if the
+  font has the feature. The shaper and reshaper ask `han::trims` which
+  characters of a run to trim, with the characters around it (not the
+  one before at a line's start; with `trim`, the run's last too, for a
+  line end), and mark the place before each unsafe to break, so a line
+  starting or ending there is reshaped. `chws`/`vchw` are turned on as
+  Blink turns them on; a font with them trims only at the run's edges.
+  Two marks among the font features: `ngmS` (`space-all`) trims
+  nothing, `ngmW` (a canvas's text, which Blink shapes a word at a time)
+  trims nothing across a word's end. harfrust's `Feature::new` takes a
+  range's end as inclusive but applies it as exclusive: a feature on
+  `i..i + 1` is on nothing, so `han::on` gives `i..=i + 1`.
+- Lines broken by Unicode 17's rules (`src/analysis.rs`, ICU4X's
+  `new_17_for_non_complex_scripts`, behind its `unstable` feature), as
+  Chromium's ICU breaks them: the published one used older rules, with
+  no break beside a quotation mark between Chinese characters (`晓”夜`;
+  LB19a).
 
 ## parley 0.14.0
 
 [Parley](https://github.com/linebender/parley) (MIT or Apache-2.0, see
 `parley/LICENSE-MIT` and `LICENSE-APACHE`), as published on crates.io,
-with two changes (marked `ngm:`):
+with three changes (marked `ngm:`):
 
 - Lines start where the lines above end, as in Blink, whose line boxes
   are in 1/64 px, also when quantizing (`src/layout/line_break.rs`).
@@ -165,3 +185,9 @@ with two changes (marked `ngm:`):
   `layout/style_metrics.rs` and `style/mod.rs`), and a run says whether
   it is set upright and how far its font's alphabetic baseline is from
   the central one (`Run::upright`, `Run::shift`).
+- A closing bracket or quote that overflows a line fits trimmed to half
+  its width, when the line can end after it (`BreakLines::trimmed_end`,
+  as Blink's `ShapingLineBreaker` does): it goes on the line, which ends
+  there (the next line starts after it, unless the text ends with it),
+  and is reshaped with its end trimmed (`LineState::trim_end`,
+  parley_engine's `Reshaper::measure_end_trimmed`).

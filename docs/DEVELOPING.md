@@ -186,6 +186,7 @@ until explained:
 | Lists | bench/remotion | 0 | 0.15 |
 | Patterns | bench/remotion | 0 | 0.16 |
 | Vertical | bench/remotion | 0 | 0.20 |
+| Punctuation | bench/remotion | 0 | 0.43 |
 
 The largest left are Decorations and Perspective. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
@@ -858,6 +859,27 @@ are noise: look at `uptime` first.
   less half its height, so CJK falling back from Arial is centered half
   a pixel off the line's middle (`shifted`). Glyphs upright are on
   quarter pixels across and whole ones down, as horizontal text is.
+- **Fullwidth punctuation is trimmed as Blink trims it**
+  (`text-spacing-trim`, Blink's `HanKerning`), measured with PingFang
+  SC, Hiragino Sans GB, Hiragino Sans and Mincho, across and upright
+  (the vendored parley_engine's `han.rs`, parley's `trimmed_end`).
+  What a font's brackets, quotes and dots are is read from their ink
+  (shaped as Han: ink in one half is closing or opening, in the middle
+  a middle dot), and only a font with `halt` (`vhal` upright) is
+  trimmed: PingFang has no `vhal`, so its upright punctuation stays
+  whole; Songti has neither. With `normal`, an opening bracket is
+  trimmed after another, a middle dot or a closing one, and a closing
+  one before another or a middle dot (in a Chinese font `。` counts as
+  closing); a line's first character isn't trimmed against the line
+  above; a closing bracket or quote (not a dot) that overflows a line
+  fits in trimmed where the line can end after it. `space-all` trims
+  nothing; `space-first` and `trim-start`, which trim an opening one at
+  a line's start, stop the render. A canvas's text Blink shapes a word
+  at a time (`PlainTextNode`), its words ending between a CJK
+  character and one that isn't (a curly quote isn't), so `“你` is
+  trimmed on the page but not in a canvas. Chromium's ICU breaks lines
+  by Unicode 17's rules, where a quotation mark between Chinese
+  characters is a break opportunity (`晓”|夜`); parley's were older.
 - **A transformed box starts on a whole pixel** when its transform is
   more than a move: Chromium drops the fraction of its place, which the
   transform couldn't carry, and turns it about its own size's origin
@@ -922,6 +944,8 @@ are noise: look at `uptime` first.
 - `subgrid` and `masonry` (Taffy has neither); they stop the render.
 - A gradient of more than 168 color stops (a ramp row holds the stops);
   it stops the render.
+- `text-spacing-trim: space-first` and `trim-start` (an opening bracket
+  or quote trimmed at a line's start); they stop the render.
 - A line broken at a soft hyphen (Chromium adds the hyphen and makes room
   for it), `hyphens: auto`; `min-content` and the other keywords in
   `min-`/`max-` sizes (Taffy takes lengths there). All stop the render.

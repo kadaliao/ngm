@@ -17,7 +17,7 @@ use crate::{
     shape::{
         ShapedCluster, cache,
         shaped_text::push_glyph_buffer,
-        shaper::{features_to_harfrust, language_to_harfrust, script_to_harfrust},
+        shaper::{contextual_spacing, features_to_harfrust, language_to_harfrust, script_to_harfrust},
     },
 };
 
@@ -194,6 +194,8 @@ pub struct LineEnd<'a> {
     ///
     /// Source clusters' advances are counted on the line that contains its first character.
     advance_delta: f32,
+    /// ngm: the line's last character is trimmed to fit (`shape::han`).
+    trim: bool,
 }
 
 impl LineEnd<'_> {
@@ -321,6 +323,10 @@ struct Fragment {
     run: u32,
     /// The range of characters covered, including those replaced by an [`Edit`].
     chars: (u32, u32),
+    /// ngm: the fragment starts a line, so its first character isn't trimmed for the one before
+    /// it, and the line's last character is trimmed to fit (`shape::han`).
+    line_start: bool,
+    trim: bool,
 }
 
 #[derive(Debug, Default)]
@@ -346,10 +352,11 @@ impl FragmentCache {
     const STARTS: usize = 0;
     const ENDS: usize = 1;
 
-    /// The slot holding the fragment shaped from `chars` with `edits`, if any.
-    fn find(&self, chars: (u32, u32), edits: [Option<Edit<'_>>; 2]) -> Option<usize> {
+    /// The slot holding `fragment` shaped with `edits`, if any.
+    fn find(&self, fragment: Fragment, edits: [Option<Edit<'_>>; 2]) -> Option<usize> {
         self.slots.iter().position(|slot| {
-            slot.chars == Some(chars)
+            slot.chars == Some(fragment.chars)
+                && slot.flags == (fragment.line_start, fragment.trim)
                 && (slot.edits.iter().zip(edits)).all(|((replaced, inserted), edit)| {
                     *replaced == edit.map(Edit::replaced_chars)
                         && inserted == edit.map_or("", |edit| edit.inserted)
@@ -362,6 +369,8 @@ impl FragmentCache {
 struct CachedFragment {
     /// The characters `fragment` was shaped from, or `None` for an empty slot.
     chars: Option<(u32, u32)>,
+    /// ngm: [`Fragment::line_start`] and [`Fragment::trim`].
+    flags: (bool, bool),
     /// The replaced character count and inserted text of the edits `fragment` was shaped with.
     edits: [(Option<u32>, String); 2],
     /// The fragment, as the only run.
@@ -426,6 +435,11 @@ pub struct Reshaper {
     features: Vec<harfrust::Feature>,
 
     cache: FragmentCache,
+
+    // ngm: text-spacing-trim (`shape::han`).
+    han: super::han::Cache,
+    halts: Vec<u32>,
+    unsafe_before: Vec<u32>,
 }
 
 impl Default for Reshaper {
@@ -439,6 +453,10 @@ impl Default for Reshaper {
             features: Vec::new(),
 
             cache: FragmentCache::default(),
+
+            han: Default::default(),
+            halts: Vec::new(),
+            unsafe_before: Vec::new(),
         }
     }
 }
@@ -483,7 +501,7 @@ impl Reshaper {
             .unwrap();
         let cache = &self.cache;
         let slice = start.start_fragment.map(|fragment| {
-            let slot = (cache.find(fragment.chars, [edit, None]))
+            let slot = (cache.find(fragment, [edit, None]))
                 .expect("measuring the start just reshaped its fragment");
             cache.slots[slot].fragment.run_slice(shaped, 0)
         });
@@ -505,7 +523,19 @@ impl Reshaper {
         line_end_char: u32,
         edit: Option<Edit<'e>>,
     ) -> LineEnd<'e> {
-        self.reshape_line_end(text, shaped, line_end_char, edit, SpliceMode::Fast, None)
+        self.reshape_line_end(text, shaped, line_end_char, edit, SpliceMode::Fast, None, false)
+            .expect("an unbounded line end can't overlap a line start")
+    }
+
+    /// ngm: measure ending a line at `line_end_char` with its last character trimmed to half its
+    /// width, as Blink fits a closing bracket or quote at a line's end (`shape::han`).
+    pub fn measure_end_trimmed<'e>(
+        &mut self,
+        text: &str,
+        shaped: &ShapedText,
+        line_end_char: u32,
+    ) -> LineEnd<'e> {
+        self.reshape_line_end(text, shaped, line_end_char, None, SpliceMode::Fast, None, true)
             .expect("an unbounded line end can't overlap a line start")
     }
 
@@ -605,6 +635,7 @@ impl Reshaper {
                 end.end_edit,
                 SpliceMode::Exact,
                 Some(&start),
+                end.trim,
             ) {
                 Some(end) => line.end = end,
                 // The reshaped start and end would overlap, so reshape the whole line as one piece.
@@ -744,6 +775,8 @@ impl Reshaper {
                 let fragment = Fragment {
                     run: run_index as u32,
                     chars: (line_start_char, first_char_idx_of_cluster(splice_cluster)),
+                    line_start: true,
+                    trim: false,
                 };
                 line_start.start_fragment = Some(fragment);
                 break self
@@ -768,6 +801,8 @@ impl Reshaper {
                     line_start_char,
                     first_char_idx_of_cluster(next_splice_cluster),
                 ),
+                line_start: true,
+                trim: false,
             };
             let (slot, advance) =
                 self.shape(text, shaped, FragmentCache::STARTS, fragment, [edit, None]);
@@ -815,6 +850,7 @@ impl Reshaper {
         edit: Option<Edit<'e>>,
         splice: SpliceMode,
         line_start: Option<&LineStart<'_>>,
+        trim: bool,
     ) -> Option<LineEnd<'e>> {
         let source_clusters_end = shaped
             .shaped_clusters()
@@ -826,6 +862,7 @@ impl Reshaper {
             end_fragment: None,
             source_clusters_end,
             advance_delta: 0.,
+            trim,
         };
 
         if line_end_char == 0 {
@@ -863,6 +900,10 @@ impl Reshaper {
 
         let mut splice_cluster = run_start_cluster
             + match edit {
+                // ngm: a trimmed last character is shaped again, as an edit would be.
+                None if trim => run_clusters
+                    .partition_point(|cluster| cluster.chars_range().start < line_end_char)
+                    .saturating_sub(1),
                 None if line_end_char == run.characters_range.end => run_clusters.len(),
                 None => {
                     run_clusters
@@ -882,6 +923,7 @@ impl Reshaper {
         // With no `edit`, the line end needs no reshaping when at a cluster that is safe to break
         // before.
         if edit.is_none()
+            && !trim
             && first_char_idx_of_cluster(splice_cluster) == line_end_char
             && can_splice_before(splice_cluster, SpliceMode::Fast)
         {
@@ -901,6 +943,8 @@ impl Reshaper {
             let fragment = Fragment {
                 run: run_index as u32,
                 chars: (first_char_idx_of_cluster(splice_cluster), line_end_char),
+                line_start: false,
+                trim,
             };
             let (slot, advance) =
                 self.shape(text, shaped, FragmentCache::ENDS, fragment, [None, edit]);
@@ -956,6 +1000,8 @@ impl Reshaper {
                 .partition_point(|run| run.characters_range.end <= start.line_start_char)
                 as u32,
             chars: (start.line_start_char, end.line_end_char),
+            line_start: true,
+            trim: end.trim,
         };
         let (_, advance) = self.shape(
             text,
@@ -1000,21 +1046,13 @@ impl Reshaper {
             (line.start.start_edit).filter(|_| fragment.chars.0 == line.start.line_start_char),
             (line.end.end_edit).filter(|_| fragment.chars.1 == line.end.line_end_char),
         ];
-        match self.cache.find(fragment.chars, edits) {
+        match self.cache.find(fragment, edits) {
             Some(slot) => {
                 let cached = &self.cache.slots[slot].fragment;
                 debug_assert_eq!(cached.runs.len(), 1, "a cache slot holds one fragment");
                 reshaped.extend_from(cached)
             }
-            None => self.reshape(
-                text,
-                shaped,
-                fragment.run,
-                fragment.chars.0..fragment.chars.1,
-                edits[0],
-                edits[1],
-                reshaped,
-            ),
+            None => self.reshape(text, shaped, fragment, edits[0], edits[1], reshaped),
         }
     }
 
@@ -1030,25 +1068,18 @@ impl Reshaper {
         fragment: Fragment,
         edits: [Option<Edit<'_>>; 2],
     ) -> (usize, f32) {
-        let slot = match self.cache.find(fragment.chars, edits) {
+        let slot = match self.cache.find(fragment, edits) {
             Some(slot) => slot,
             None => {
                 // Take the slot of the pair that wasn't used last.
                 let slot = 2 * pair + 1 - self.cache.recent[pair];
                 let mut reshaped_fragment = mem::take(&mut self.cache.slots[slot].fragment);
                 reshaped_fragment.clear();
-                self.reshape(
-                    text,
-                    shaped,
-                    fragment.run,
-                    fragment.chars.0..fragment.chars.1,
-                    edits[0],
-                    edits[1],
-                    &mut reshaped_fragment,
-                );
+                self.reshape(text, shaped, fragment, edits[0], edits[1], &mut reshaped_fragment);
                 let cached = &mut self.cache.slots[slot];
                 cached.fragment = reshaped_fragment;
                 cached.chars = Some(fragment.chars);
+                cached.flags = (fragment.line_start, fragment.trim);
                 for ((replaced, inserted), edit) in cached.edits.iter_mut().zip(edits) {
                     *replaced = edit.map(Edit::replaced_chars);
                     inserted.clear();
@@ -1071,12 +1102,13 @@ impl Reshaper {
         &mut self,
         text: &str,
         shaped: &ShapedText,
-        run_index: u32,
-        chars: Range<u32>,
+        fragment: Fragment,
         start_edit: Option<Edit<'_>>,
         end_edit: Option<Edit<'_>>,
         reshaped: &mut ReshapedText,
     ) -> u32 {
+        let run_index = fragment.run;
+        let chars = fragment.chars.0..fragment.chars.1;
         let run = &shaped.runs()[run_index as usize];
         let char_count = chars.len() as u32;
 
@@ -1116,7 +1148,7 @@ impl Reshaper {
         self.buffer.set_pre_context(&text[..bytes.start]);
         self.buffer.set_post_context(&text[bytes.end..]);
 
-        let font_unit_scale = self.shape_like_run(shaped, run);
+        let font_unit_scale = self.shape_like_run(text, shaped, run, bytes.clone(), fragment);
         let (shaped_clusters_range, glyphs_range) = push_glyph_buffer(
             &mut reshaped.shaped_clusters,
             &mut reshaped.glyphs,
@@ -1129,6 +1161,13 @@ impl Reshaper {
             run.upright,
             if run.upright { 0.0 } else { run.shift },
         );
+        for cluster in &mut reshaped.shaped_clusters
+            [shaped_clusters_range.start as usize..shaped_clusters_range.end as usize]
+        {
+            if self.unsafe_before.contains(&(cluster.chars_range.start - chars.start)) {
+                cluster.flags = cluster.flags.with_safe_to_break_before(false);
+            }
+        }
 
         reshaped.runs.push(ReshapedRun {
             run: ShapedRun {
@@ -1153,7 +1192,14 @@ impl Reshaper {
     /// The buffer's characters and pre/post context must already be set.
     ///
     /// Returns the font unit scale.
-    fn shape_like_run(&mut self, shaped: &ShapedText, run: &ShapedRun) -> f32 {
+    fn shape_like_run(
+        &mut self,
+        text: &str,
+        shaped: &ShapedText,
+        run: &ShapedRun,
+        bytes: Range<usize>,
+        fragment: Fragment,
+    ) -> f32 {
         let font = &shaped.fonts()[run.font_index];
         let face = cache::ShapeDataKey::new(font.font.data.id(), font.font.index);
         let base_font = self.shape_data_cache.entry(face, || {
@@ -1180,7 +1226,33 @@ impl Reshaper {
         };
         let hb_script = script_to_harfrust(run.script);
         let language = language_to_harfrust(run.language.as_ref());
-        features_to_harfrust(&shaped.features()[run.features_range], &mut self.features);
+        let features = &shaped.features()[run.features_range];
+        features_to_harfrust(features, &mut self.features);
+        contextual_spacing(features, &mut self.features);
+        // ngm: fullwidth punctuation trimmed, as in the shaper (`shape::han`).
+        let vertical = run
+            .upright
+            .then(|| super::Vertical::of(font.font.data.data(), font.font.index, &instance, run.font_size));
+        let shaper_font = harfrust::ShaperFont::new(&instance)
+            .with_scale(super::subunits_per_em(instance.units_per_em()))
+            .with_font_funcs(vertical.as_ref().map(|v| v as &dyn harfrust::FontFuncs));
+        let han = self.han.get(font.font.data.id(), font.font.index, shaper_font.normalized_coords(), run.upright, || {
+            super::han::FontData::of(font.font.data.data(), font.font.index, &shaper_font, &instance, language.as_ref(), run.upright)
+        });
+        super::han::trims(
+            text,
+            bytes,
+            &han,
+            features,
+            fragment.line_start,
+            fragment.trim,
+            &mut self.halts,
+            &mut self.unsafe_before,
+        );
+        let halt = harfrust::Tag::new(if run.upright { b"vhal" } else { b"halt" });
+        if !self.halts.is_empty() {
+            self.features.push(harfrust::Feature::new(halt, 1, 0..1));
+        }
         // Ensure that this logic is the same as in parley_engine/src/shape/shaper.rs
         let plan_key = harfrust::ShapePlanKey::new(&instance, Some(hb_script), direction)
             .language(language.as_ref())
@@ -1210,13 +1282,12 @@ impl Reshaper {
         buffer.set_script(Some(hb_script));
         buffer.set_language(language);
 
-        let vertical = run
-            .upright
-            .then(|| super::Vertical::of(font.font.data.data(), font.font.index, &instance, run.font_size));
+        if !self.halts.is_empty() {
+            self.features.pop();
+            self.features.extend(self.halts.iter().map(|&i| super::han::on(halt, i)));
+        }
         harfrust::shape(
-            &harfrust::ShaperFont::new(&instance)
-                .with_scale(super::subunits_per_em(instance.units_per_em()))
-                .with_font_funcs(vertical.as_ref().map(|v| v as &dyn harfrust::FontFuncs)),
+            &shaper_font,
             buffer,
             HarfShapeOptions::new()
                 .plan(Some(shaper_plan))

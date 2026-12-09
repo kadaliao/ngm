@@ -71,7 +71,7 @@ const INERT: &[&str] = &[
     "webkitMaskBoxImageSlice", "webkitMaskBoxImageWidth", "perspectiveOrigin", "webkitPerspectiveOriginX",
     "webkitPerspectiveOriginY", "mathDepth", "mathShift", "mathStyle",
     // Text: what macOS's Chromium draws the same either way.
-    "textRendering", "webkitFontSmoothing", "textSizeAdjust", "textJustify", "textAutospace", "textSpacingTrim",
+    "textRendering", "webkitFontSmoothing", "textSizeAdjust", "textJustify", "textAutospace",
     "textDecorationSkipInk", "webkitLineBreak", "webkitLocale", "webkitRtlOrdering", "webkitTextDecorationsInEffect",
     // Tab stops: only tabs in preserved white space use them, and
     // Tailwind's preflight sets tab-size on every page.

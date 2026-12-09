@@ -95,6 +95,10 @@ struct LineState {
     /// These are the line's justification opportunities, before subtracting those that end up in
     /// the line's hanging whitespace.
     num_word_separators: u32,
+
+    /// ngm: the line ends with a closing bracket or quote trimmed to half its width to fit, as
+    /// Blink fits one (`text-spacing-trim`; [`BreakLines::trimmed_end`]).
+    trim_end: bool,
 }
 
 impl LineState {
@@ -102,6 +106,7 @@ impl LineState {
     fn reset(&mut self) {
         self.x = 0.0;
         self.in_reshaped_start = false;
+        self.trim_end = false;
         self.box_metrics.reset();
         self.num_word_separators = 0;
     }
@@ -1054,6 +1059,9 @@ pub struct BreakLines<'a, B: Brush> {
     layout: &'a mut Layout<B>,
     lines: LineLayout,
     reshaper: Reshaper,
+    /// ngm: measures line ends trimmed ([`BreakLines::trimmed_end`]) while `reshaper` may hold the
+    /// line's reshaped start.
+    trim_reshaper: Option<Reshaper>,
     state: BreakerState,
     prev_state: Option<BreakerState>,
     /// Reshaping a line at a break can cause it to overflow `max_advance`. When that happens, we
@@ -1079,6 +1087,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             layout,
             lines,
             reshaper: Reshaper::default(),
+            trim_reshaper: None,
             state: BreakerState::default(),
             prev_state: None,
             step_back_max_advance: f32::INFINITY,
@@ -1114,6 +1123,40 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             line.in_reshaped_start = true;
             state.cluster_idx = start.shaped_clusters_range().start;
         }
+    }
+
+    /// ngm: where the line would end with `cluster` on it trimmed, if it fits, and whether the
+    /// text ends with it: Blink fits a
+    /// closing bracket or quote that overflows a line at its end, trimmed to half its width by
+    /// the font's `halt` (`vhal` upright), when a line can end after it (`ShapingLineBreaker`,
+    /// `text-spacing-trim` other than `space-all`, which trims nothing).
+    #[cold]
+    #[inline(never)]
+    fn trimmed_end(
+        reshaper: &mut Reshaper,
+        data: &LayoutData<B>,
+        line: &LineState,
+        cluster: &ShapedCluster,
+        advance: f32,
+        fit_max_advance: f32,
+    ) -> Option<(f32, bool)> {
+        if line.text_wrap_mode != TextWrapMode::Wrap || cluster.char_len() != 1 {
+            return None;
+        }
+        let characters = data.shaped_text.characters();
+        let chars = cluster.chars_range();
+        let start = characters[chars.start as usize].text_byte_start as usize;
+        let ch = data.text[start..].chars().next()?;
+        if !parley_engine::shape::maybe_close(ch) {
+            return None;
+        }
+        let next = characters.get(chars.end as usize);
+        if next.is_some_and(|next| !next.flags.is_soft_wrap_opportunity()) {
+            return None;
+        }
+        let end = reshaper.measure_end_trimmed(&data.text, &data.shaped_text, chars.end);
+        let x = line.x + advance + end.advance_delta();
+        (x <= fit_max_advance).then_some((x, next.is_none()))
     }
 
     /// Returns whether the line ended at the current position would no longer fit once reshaped.
@@ -1568,6 +1611,36 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                             is_separator,
                         );
                     }
+                    // ngm: Case: the shaped cluster is a closing bracket or quote that fits trimmed
+                    // to half its width, and the line can end after it.
+                    //
+                    // We append it to the line and end the line there (unless the text ends with
+                    // it), its end reshaped trimmed.
+                    else if let Some((next_x, last)) = Self::trimmed_end(
+                        self.trim_reshaper.get_or_insert_with(Reshaper::default),
+                        &self.layout.data,
+                        &self.state.line,
+                        cluster,
+                        advance,
+                        fit_max_advance,
+                    ) {
+                        if max_height_exceeded {
+                            return self.max_height_break_data(line_height);
+                        }
+                        self.state.append_shaped_cluster_to_line(
+                            cluster,
+                            cluster_idx,
+                            next_x,
+                            slice.characters_in(cluster.chars_range()),
+                            &self.layout.data,
+                            is_separator,
+                        );
+                        self.state.line.trim_end = true;
+                        if last {
+                            continue;
+                        }
+                        return self.start_new_line(BreakReason::Regular, max_advance, line_indent);
+                    }
                     // Case: we have previously encountered a REGULAR line-breaking opportunity in the current line
                     //
                     // We "take" the line-breaking opportunity by starting a new line and resetting our
@@ -1975,10 +2048,12 @@ fn commit_line<B: Brush>(
     state.clusters.end = state.clusters.end.min(shaped_clusters.len() as u32);
     state.items.end = state.items.end.min(layout.data.runs.len());
 
-    // Reshape the line if its edges fell at positions that are unsafe to break at.
+    // Reshape the line if its edges fell at positions that are unsafe to break at, or its end is
+    // trimmed (ngm).
     let (reshaped_line, reshaped_advance) =
         (edge_is_unsafe_to_break(shaped_text, state.chars.start, state.clusters.start)
-            || edge_is_unsafe_to_break(shaped_text, state.chars.end, state.clusters.end))
+            || edge_is_unsafe_to_break(shaped_text, state.chars.end, state.clusters.end)
+            || state.trim_end)
         .then(
             #[inline(never)]
             || {
@@ -2233,7 +2308,11 @@ fn reshape_line(
         // We walked the whole reshaped start (including if there is no reshaped start).
         _ => start.advance_delta(),
     };
-    let end = reshaper.measure_end(text, shaped_text, line.chars.end, None);
+    let end = if line.trim_end {
+        reshaper.measure_end_trimmed(text, shaped_text, line.chars.end)
+    } else {
+        reshaper.measure_end(text, shaped_text, line.chars.end, None)
+    };
     let pending = reshaper.line(text, shaped_text, &start, &end);
     (
         pending,

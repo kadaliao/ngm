@@ -57,6 +57,7 @@ struct Key {
     indent: Option<(u32, u32, bool, bool)>,
     wrap: WrapStyle,
     upright: Option<Upright>,
+    words: bool,
     /// The inline elements: size, weight, font, italic, vertical-align,
     /// line height, parent.
     inlines: Vec<(u32, u32, String, bool, Option<u32>, (u8, u32), (u8, u32), Option<u32>)>,
@@ -188,10 +189,11 @@ fn runs(node: &TextNode) -> Vec<Run> {
 /// first (parley_engine's `shape::CENTRAL`, `UPRIGHT`): set about the
 /// central baseline, and upright.
 fn marks(node: &TextNode, upright: bool, given: Option<&str>) -> FontFeatures<'static> {
-    let mark = match node.upright {
-        None => None,
-        Some(_) if upright => Some("\"ngmC\" 1, \"ngmU\" 1"),
-        Some(_) => Some("\"ngmC\" 1"),
+    let mark = match (node.upright, node.words) {
+        (None, false) => None,
+        (None, true) => Some("\"ngmW\" 1"),
+        (Some(_), _) if upright => Some("\"ngmC\" 1, \"ngmU\" 1"),
+        (Some(_), _) => Some("\"ngmC\" 1"),
     };
     match (mark, given) {
         (None, None) => FontFeatures::empty(),
@@ -1003,6 +1005,7 @@ impl Text {
             indent: node.indent.map(|i| (i.px.to_bits(), i.fraction.to_bits(), i.each_line, i.hanging)),
             wrap: node.wrap,
             upright: node.upright,
+            words: node.words,
             inlines: node.inlines.iter().map(|e| (e.size.to_bits(), e.weight.to_bits(), e.font.clone(), e.italic, e.stretch.map(f32::to_bits), valign_key(e.valign), leading_key(e.leading), e.parent.map(|p| p as u32))).collect(),
         };
         if self.cache.len() >= CACHE_LIMIT && !self.cache.contains_key(&key) {
@@ -1326,6 +1329,7 @@ impl Text {
             wrap: WrapStyle::Auto,
             inlines: Vec::new(),
             upright: None,
+            words: false,
         };
         let layout = self.layout(&node);
         let m = layout
@@ -1380,6 +1384,7 @@ impl Text {
                     indent: None,
                     inlines: Vec::new(),
                     upright: None,
+                    words: false,
                     ..node.clone()
                 };
                 if let Some((a, d, _)) = self.font_metrics(&probe) {

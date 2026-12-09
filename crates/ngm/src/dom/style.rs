@@ -1042,6 +1042,57 @@ impl Orientation {
     }
 }
 
+/// text-spacing-trim: whether fullwidth punctuation next to other
+/// punctuation is trimmed to half its width (Chromium's values).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SpacingTrim {
+    /// Adjacent punctuation trimmed, and a closing bracket or quote that
+    /// fits a line's end only trimmed.
+    #[default]
+    Normal,
+    SpaceAll,
+    /// Also an opening one starting a line, but the first.
+    SpaceFirst,
+    /// Also an opening one starting any line.
+    TrimStart,
+}
+
+impl SpacingTrim {
+    fn of(v: &str) -> Option<SpacingTrim> {
+        Some(match v.trim() {
+            "normal" | "initial" => SpacingTrim::Normal,
+            "space-all" => SpacingTrim::SpaceAll,
+            "space-first" => SpacingTrim::SpaceFirst,
+            "trim-start" => SpacingTrim::TrimStart,
+            _ => return None,
+        })
+    }
+
+    /// Stops the render where `text` could have a line start trimmed:
+    /// ngm trims only where Chromium's `normal` does. An opening
+    /// fullwidth bracket or quote (Blink's `MaybeHanKerningOpen`) is what
+    /// these values trim at a line's start.
+    pub fn check(self, text: &str) -> Result<(), String> {
+        use icu_properties::{CodePointMapData, props::GeneralCategory};
+        let value = match self {
+            SpacingTrim::Normal | SpacingTrim::SpaceAll => return Ok(()),
+            SpacingTrim::SpaceFirst => "space-first",
+            SpacingTrim::TrimStart => "trim-start",
+        };
+        let opens = |c: char| {
+            matches!(c, '\u{2018}' | '\u{201C}')
+                || (matches!(u32::from(c), 0x3000..=0x301F | 0xFF08..=0xFF60)
+                    && CodePointMapData::<GeneralCategory>::new().get(c) == GeneralCategory::OpenPunctuation)
+        };
+        match text.chars().find(|&c| opens(c)) {
+            Some(c) => Err(format!(
+                "ngm can't trim an opening bracket or quote at the start of a line yet (`text-spacing-trim: {value}`, with {c:?} in the text); use normal or space-all"
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WhiteSpace {
     Normal,
@@ -1176,6 +1227,8 @@ pub struct Computed {
     /// writing-mode and text-orientation (inherited).
     pub writing: Writing,
     pub orientation: Orientation,
+    /// text-spacing-trim (inherited).
+    pub spacing_trim: SpacingTrim,
     pub white_space: WhiteSpace,
     pub text_shadows: Rc<Vec<Shadow>>,
     /// list-style-type, list-style-image and list-style-position,
@@ -1278,6 +1331,7 @@ impl Computed {
             text_transform: "none".into(),
             writing: Writing::Horizontal,
             orientation: Orientation::Mixed,
+            spacing_trim: SpacingTrim::Normal,
             white_space: WhiteSpace::Normal,
             text_shadows: Rc::new(Vec::new()),
             list_style: Rc::new(("disc".into(), "none".into(), "outside".into())),
@@ -1641,6 +1695,7 @@ impl Computed {
             text_transform: get("textTransform").map_or_else(|| parent.text_transform.clone(), Rc::from),
             writing: get("writingMode").and_then(Writing::of).unwrap_or(parent.writing),
             orientation: get("textOrientation").and_then(Orientation::of).unwrap_or(parent.orientation),
+            spacing_trim: get("textSpacingTrim").and_then(SpacingTrim::of).unwrap_or(parent.spacing_trim),
             white_space,
             text_shadows: match get("textShadow") {
                 Some(v) => Rc::new(css::shadows(v)),
@@ -1756,6 +1811,10 @@ impl Computed {
         }
         if &**settings != "normal" {
             out.extend(feature_settings(settings));
+        }
+        // ngm's mark for parley: nothing trimmed.
+        if self.spacing_trim == SpacingTrim::SpaceAll {
+            out.push(("ngmS".into(), 1));
         }
         Ok((!out.is_empty()).then(|| out.iter().map(|(t, v)| format!("\"{t}\" {v}")).collect::<Vec<_>>().join(", ")))
     }
@@ -1887,6 +1946,18 @@ pub(crate) fn font_family(v: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spacing_trim_values() {
+        assert_eq!(SpacingTrim::of("normal"), Some(SpacingTrim::Normal));
+        assert_eq!(SpacingTrim::of("space-all"), Some(SpacingTrim::SpaceAll));
+        assert_eq!(SpacingTrim::of("trim-both"), None);
+        // An opening bracket or quote is what space-first and trim-start would trim.
+        assert!(SpacingTrim::TrimStart.check("他说：「你好」").is_err());
+        assert!(SpacingTrim::SpaceFirst.check("“你好”").is_err());
+        assert!(SpacingTrim::TrimStart.check("你好。」").is_ok());
+        assert!(SpacingTrim::Normal.check("「你好」").is_ok());
+    }
 
     #[test]
     fn generic_families_as_headless_chromium() {
