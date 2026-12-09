@@ -16,3 +16,11 @@ Working on it:
 - Never run or copy Remotion's own code; write from its public docs.
 - Errors over substitutes: anything missing stops the render with a
   message that says what, where, and how to fix it.
+- Docs for users come in English and Chinese: README.md and README.zh-CN.md,
+  docs/guide, support and benchmark (`.md` and `.zh-CN.md`). Change both
+  languages together. docs/DEVELOPING.zh-CN.md has only the stable parts
+  (principles, layout, building, checking); the number table and "Things
+  learned the hard way" are kept in English only.
+- The README doesn't list per-composition numbers; they live in the table
+  in DEVELOPING.md. Speed numbers (README, benchmark docs, the chart in
+  docs/images) change only after a fresh `bench/run.py`.

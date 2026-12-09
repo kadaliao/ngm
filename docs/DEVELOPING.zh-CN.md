@@ -1,0 +1,259 @@
+# 开发说明
+
+[English](DEVELOPING.md) · **简体中文**
+
+这一页讲原则、代码结构、构建和对照检查，写给要改 ngm 的人；怎么用 ngm 见 [README](../README.zh-CN.md)。
+
+有两部分只在英文版里维护，因为几乎每次提交都会改到它们：
+
+- 每个对照合成和 Remotion 的差异数字：[Checking against Remotion](DEVELOPING.md#checking-against-remotion)
+- 实测 Chromium 行为得出的规则，也就是“踩过的坑”：[Things learned the hard way](DEVELOPING.md#things-learned-the-hard-way)（本页末尾有一份中文索引）
+
+## 原则
+
+- **现有的 Remotion 项目应当不改就能渲染**，而且看起来要和 Remotion 自己（headless Chromium）渲染的一样。差异用 `bench/compare.py` 量出来，不靠猜。
+- **好用优先。** 不追求和每个 `@remotion/*` 包对齐；清楚的报错、快的预览和快的渲染才是目标。
+- **不运行任何 Remotion 许可的代码。** `remotion`、`remotion/*` 和 `@remotion/*` 只会解析到 ngm 自己照 Remotion 公开文档写的实现。没写的就报错，哪怕原包已经装了。没有开关可以改跑原版。
+- **绝不悄悄替换。** 拿不到的字体（下载失败、文件缺失）、一直没有 continue 的 `delayRender()`、抛异常的组件：每一种都会让渲染停下并报错，说明是什么、在哪里。错的视频比没有视频更糟。
+- **界线在哪：Remotion 的 Chromium 画这一帧会不会不一样？** 只有会，ngm 才停下。所以：
+  1. Chromium 丢弃的 CSS（拼错的值、它不认识的属性、它解析不了的选择器），ngm 同样丢弃：这条声明作废，层叠回落到它之前的值。绝不报错：在 Remotion 里能渲染的项目，在 ngm 里也必须能渲染。ngm 靠对照 Chromium 核对过的规则（`CSS.supports`、`dom/css-data.mjs`）区分写错和没实现；分不清的算没实现。
+  2. 不改变画面的 CSS 放行：`cursor`、`user-select`、`transition`（它只在两帧之间样式变化时起作用，而 Remotion 的文档说明它在渲染中本来就不可用）。
+  3. 会改变画面、而 ngm 画不了的 CSS，渲染会停下并报错，指出属性、值和元素。用系统外观绘制的元素（没加样式的 `<button>`、表单控件）和 CSS 动画也一样：CSS 动画按页面加载后的时钟走，在 Remotion 里元素会动，只是不跟帧同步；在 ngm 里它根本不会动。
+- 目前只支持 Apple 芯片的 macOS。
+
+## 代码结构
+
+```
+crates/ngm/src/
+  main.rs            命令行：render、still、preview
+  script/            JavaScript 这一侧
+    mod.rs           Script（用 oxc 编译 TS/JSX，保留 source map，把报错
+                     映射回源码）、Instance（一个 QuickJS 运行时：PRELUDE、
+                     web.js、运行时、入口）、等待 promise/计时器/delayRender
+                     的 settle 循环、原生函数（__ngm_*）
+    web.js           计时器（虚拟时间）、TextEncoder/Decoder、atob/btoa、
+                     fetch/Headers/Response、console；用 include_str! 嵌入
+    intl.js          Intl（NumberFormat、DateTimeFormat、PluralRules）和
+                     toLocaleString，数据来自 intl.data 的各地区表
+    intl-data.mjs    从 Remotion 的 Chromium 生成 intl.data，并拿它核对
+                     intl.js（node intl-data.mjs）
+    runtime.js       由 runtime/ 构建而来（已提交；不要手改）
+    npm.rs           包解析（exports、browser、module、main）、
+                     CommonJS 识别、路径规范化
+    styles.rs        CSS 导入、远程样式表
+    tailwind.rs      运行项目自带的 tailwindcss
+  dom/               浏览器那部分
+    mod.rs           把序列化后的 React 树降为盒子；<video>、媒体提示
+    sheet.rs select.rs  样式表、选择器、层叠
+    generated.rs     作为元素的 ::before 和 ::after、content、引号
+    list.rs          列表标记：计数器样式、项目符号的几何
+    style.rs         计算样式；UA 默认值；font-family 映射；
+                     简写和别名到实际读取的长属性
+    support.rs       Chromium 认识的每个 CSS 属性：读取、无影响、或
+                     未实现（除非设成无害的值，否则报错）；
+                     以及这些属性里 Chromium 会丢弃哪些值
+    css-data.mjs     生成 css.data：Chromium 对一批值的 CSS.supports()
+                     结果，support.rs 的测试拿它核对
+    css.rs           值：长度、颜色、渐变、calc()
+    paint.rs         Taffy 排版 -> 显示列表；行内盒子
+    svg.rs           内联 <svg>
+  text.rs            parley 排版；Web 字体注册和按需加载；
+                     Chromium 在 macOS 上的字体度量特例
+  fonts.rs google.rs fetch.rs   @font-face、Google Fonts、下载（curl）
+  media.rs           音视频解码：AVFoundation（objc2）、ffmpeg
+  yuv.rs             把视频采样转成 RGB，和 Remotion 的进程转出来的一样
+                     （swscale 的查找表）
+  render/            Vello 绘制、特效层（compute）、输出（YUV）
+  encode/            pipeline.rs（线程、分块、VT+x264 混合编码、
+                     预览）、vt.rs、x264.rs、mp4.rs（封装）、audio.rs（混音）、
+                     aac.rs（AudioToolbox）
+  preview.rs .html   `ngm preview`：只用 std 的 HTTP 服务器和页面
+runtime/src/         嵌入的 JS：host.js（React reconciler 的 host）、
+                     element.js（ref 拿到的东西：活的属性和样式）、
+                     index.js（合成、帧）、video.js（Remotion API）、
+                     fonts.js、draw.js、canvas.js（<canvas> 和它的 2D
+                     上下文，保存为渲染器的节点）
+vendor/taffy         带 calc() 的 Taffy 0.16（见 vendor/README.md）
+vendor/parley*       parley 0.14：行位于小数像素位置、Blink 额外的 ascent
+vendor/vello*        Vello 0.12：曲线展平更细、检查工作缓冲区、
+                     字形照 Chromium 加粗和弯曲（vendor/README.md）
+bench/               对照项目（每个都是 Remotion 项目）和工具
+docs/                本文件；面向用户的文档，各有英文（x.md）和中文
+                     （x.zh-CN.md）两版；images/ 放 README 的图
+```
+
+### 一帧从头到尾
+
+1. `Script::load` 编译入口文件（被 import 到时再编译更多文件）。
+2. `Instance::new` 在 QuickJS 里执行运行时和入口；`meta()` 调用 `__ngm_meta`（calculateMetadata、lazyComponent）。
+3. `frame(i)` 调用 `__ngm_frame`：React 渲染成普通对象，再序列化成 JSON。如果有未结束的 `delayRender()`，`settle()` 会运行 promise 任务和计时器，直到它结束。
+4. `dom::lower`：层叠、Taffy 排版、文字、绘制 -> 显示列表。
+5. `render::Painter` 用 Vello 把它画出来（特效是 compute pass）；`render/output.rs` 转成 YUV，交给 VideoToolbox 和/或 x264。
+6. 最后一帧之后：`encode/audio.rs` 混合每帧列出的声音，`aac.rs` 编码，`mp4.rs` 写出两条轨。
+
+## 构建
+
+```sh
+brew install x264            # 默认构建会静态链接它（GPL）
+cargo build --release
+cargo test --release -p ngm
+```
+
+改了 `runtime/src/` 里的任何文件，先重建 bundle，再跑 cargo：
+
+```sh
+(cd runtime && npm install && npm run build)   # 写出 crates/ngm/src/script/runtime.js
+cargo build --release
+```
+
+`crates/ngm/src/script/web.js` 和 `src/preview.html` 由 cargo 直接嵌入，不需要 npm 这一步。
+
+objc2 只在 debug 构建里检查 `msg_send!` 的类型编码。改了 `media.rs`（AVFoundation）之后，还要在 debug 下跑它的测试：`cargo test -p ngm --lib media`。
+
+## 和 Remotion 对照
+
+`bench/` 下每个带 `package.json` 的目录都是一个 Remotion 项目（先在里面 `npm install` 一次）。`compare.py` 用两边各渲染几帧，报告平均差（/255）和相差超过 16 的像素占比；图片写到 `out/compare/<id>/`（`pair-N.png`：上面是 Remotion）。
+
+```sh
+python3 bench/compare.py Features --frames 60
+python3 bench/compare.py Showcase --project bench/tailwind --frames 60
+```
+
+合成名和 `--project` 要分成两个参数传（用引号括在一起，会建出一个以整串命名的目录）。
+
+`python3 bench/all.py` 跑对照表的每一行，并标出变动的数字（`bench/all.py Canvas` 只跑名字以它开头的）。大约十分钟，改了任何和绘制有关的东西之后都要跑。
+
+当前数字在英文版的[对照表](DEVELOPING.md#checking-against-remotion)里。哪个数字变大了，在解释清楚之前都算回退。这张表就是 `bench/all.py` 的清单（它读的是英文版 DEVELOPING.md），所以新增对照合成要在那张表里加一行；数字因为已知原因变了，也要更新那张表。
+
+### 测量新东西
+
+“踩过的坑”里的规则是这样找出来的，下一条也照这样找：
+
+1. 探针：在一个临时的 Remotion 项目里写一个合成（把 `bench/remotion` 复制到仓库外，在里面 `npm install`），每种情况画在各自的位置，彼此隔开几百像素。两边各渲染一次：`npx remotion still src/index.ts Probe p.png --frame=0 --gl=angle` 和 `target/release/ngm still src/index.ts Probe n.png --frame 0`。`python3 bench/regions.py p.png n.png a=x0,y0,x1,y1 ...` 给出每种情况的差异，以及墨迹落在哪里。
+2. 隔离。要弄清某个效果做了什么，把同样的东西不加这个效果再画一遍（另一个合成），然后在 Python 里拟合出从一张到另一张的模型，按通道统计完全相等的比例。按 1:1 画在整像素上，避免重采样；一张包含每个字节值的图（256×256，横竖各一个通道）一次就能拿到一个运算的完整查找表。应当期望完全吻合：吻合 80% 的模型一定在某处错了（单精度还是双精度、截断还是舍入、步骤之间有没有钳制），不是噪声。
+3. 读 Chromium 的源码来确定要模拟什么（BSD 许可；可以读，不要抄）：文件以 base64 形式从 `https://chromium.googlesource.com/chromium/src/+/refs/heads/main/<path>?format=TEXT` 获取。Blink 在 `third_party/blink/renderer/`，合成器在 `cc/`，Skia 在 `third_party/skia/`。算数的是 Remotion 的 Chromium 实际怎么做；源码和测量对不上时，以测量为准。
+4. 然后把探针做成一个对照合成（放进 `bench/remotion/src/`，在对照表里加一行），并把规则写进英文版的 [Things learned the hard way](DEVELOPING.md#things-learned-the-hard-way)。`bench/media` 要先生成素材（`./make-assets.sh`，需要 ffmpeg）。测速：`python3 bench/run.py`（Remotion 用调优过的参数：`--concurrency=8 --gl=angle`）。机器忙时测的时间是噪声：先看 `uptime`。
+
+## 踩过的坑一览
+
+每条的细节、数字和代码位置见英文版的 [Things learned the hard way](DEVELOPING.md#things-learned-the-hard-way)。下面按主题分组，顺序和英文版不同。
+
+**运行时与脚本**
+
+- React 19 的 reconciler 没有同步的 legacy root，`flush()` 先跑到期的计时器
+- ref 拿到的元素，属性和内联样式是活的
+- React 会吞掉 `onUncaughtError` 抛出的错误，要自己保存再抛
+- 计时器用虚拟时间，只在帧等待时推进
+- `spring()` 阻尼达到临界及以上时，按临界阻尼计算
+- QuickJS 没有 `Intl`，用从 Chromium 读出的表来格式化
+- 模块解析照面向浏览器的打包器做（`browser` 字段、tsconfig `paths`）
+- 模块路径要规范化，同一文件只算一个模块
+
+**排版**
+
+- Taffy 在父节点里排绝对定位盒子，要挪到包含块
+- 定位盒子由层叠上下文绘制，不归父节点
+- 原版 Taffy 让宽高比压过给定高度，已打补丁
+- `width: 100%` 的图片不撑宽按内容定宽的盒子
+- 文字要把基线告诉 Taffy
+- 行内的盒子（inline-block、图片）先单独排版
+- `text-indent` 作用于元素的第一行
+- `order` 决定排版和绘制顺序
+- 合成的子元素是一列和视频一样大的 flex 项
+
+**文字与字体**
+
+- headless Chromium 的通用字体不是 Chrome 那套，Times、Helvetica、Courier 多 15% ascent
+- Chromium 用 `roundf` 取整，一半时远离零
+- 断行位置和 Chromium 一致
+- `text-wrap` 的 balance 和 pretty（实测）
+- 文字装饰线（实测）
+- 用关键字定字号的等宽字体更小
+- 行高按 CSS 的规则继承
+- 行的位置和 Blink 一致，精确到 1/64 px
+- 行内元素在 parley 里按页面嵌套
+- 行内元素的背景和它自己的文字一样高
+- 字形落在 Skia 放的位置：沿行四分之一像素，基线整像素
+- 字形栅格化照 macOS 上的 Skia：先加粗轮廓，再弯曲覆盖率
+- 可变字体照 Chromium 设置，advance 保留小数
+- 竖排是转了 90° 的文字块
+- 竖排中的直立字符照 Blink 排
+- 全角标点挤压照 Blink（`text-spacing-trim`）
+- 字体回退照 macOS 上的 Chromium（CoreText）
+- 没有粗体、斜体时照 Chromium 生成伪粗体、伪斜体
+
+**绘制与特效**
+
+- 画得不一样的都不会漏过：`support.rs` 给每个属性分了类
+- 写错不等于没实现：先照 Chromium 丢弃无效值
+- Vello 的渐变色带从第一个色标开始，要补两端
+- 顶层有混合时，先和透明页面混合
+- Vello 的每个层都隔离，裁剪层也是，混合时要把裁剪压后
+- 渐变的过渡提示画成曲线上的九个色标
+- `clip-path` 是带路径的裁剪
+- 变换列表先在 3D 里相乘，再拍平
+- 边框样式（实测）
+- 透视中的盒子先平着画，再投影
+- `preserve-3d` 拆成平面，从后往前画
+- `::before` 和 `::after` 在排版前生成为元素
+- 列表标记（实测）
+- 盒子自身的不透明度归它的组，文字不重复淡化
+- Chromium 把盒子对齐到整像素绘制
+- 带变换的盒子从整像素开始
+- 图片缩放照 Chromium：放大双线性，缩小用逐级减半的副本
+- 滤镜在元素自己的空间里计算
+- 渐变（实测）：插值、抖动、8 位图层
+- CSS 滤镜在 sRGB 编码值上计算，不是线性光
+- 曲线展平到 0.05px
+- Vello 的工作缓冲区大小固定且不检查，用完要重画
+
+**画布**
+
+- 画布保存为渲染器的节点
+- 画布文字（实测）
+- 画布上的图片（实测）
+- 画布上的视频帧
+- 画布按 Chromium 的合成方式画到页面
+- 非 over 的合成层作用于裁剪碰到的每个 16px 瓦片
+- 画布的 `width`、`height` 属性是位图尺寸
+- 画布的 `filter`（实测）
+
+**SVG**
+
+- `<svg>` 里的元素也参与层叠
+- SVG 的裁剪路径和蒙版作用于组
+- 作为图片的 SVG 文件是独立的文档
+- SVG 滤镜按原语组合出的效果来识别
+- SVG 文字是一行 span
+
+**音视频与输出**
+
+- 声音照 Remotion 的混法：单声道 -3 dB 进两侧，去掉编码延迟
+- 同一文件同时在两处播放，各要一个解码器
+- `<OffthreadVideo>` 的帧照 swscale 转换
+- `<Video>` 的帧照 Chromium 转换，含色彩管理
+- 任意偶数尺寸都能渲染
+- 帧率就是合成给的数，按比例交给容器和编码器
+- 静帧直接取图，不经过视频帧
+
+**工具**
+
+- Remotion 的 chrome-headless-shell 没有 `--screenshot`，截预览页走 DevTools 协议
+- 浏览器会预先开连接却不发数据，预览服务器每个连接一个线程
+
+## 还没做的
+
+接下来按顺序大概是：画布阴影（`shadowBlur`、`shadowOffsetX/Y`；源码里 Blink 把它做成每次绘制上的一个图像滤镜，见 `CanvasRenderingContext2DState`，所以 `__draw` 可以像加 `filter` 那样加上它；模糊量还要实测），画布图案（`createPattern`），SVG 的 `feComponentTransfer`（`display::Transfer` 已有 Blink 的查找表；SVG 滤镜在线性光下计算，图层的步骤做不到，所以要走特效 pass），然后是下面其余各项。
+
+- SVG 滤镜：同一图片下多个阴影或发光（Figma 的叠加阴影）、内阴影（`arithmetic`）、`feTurbulence`（颗粒）、`feMorphology`、`feComponentTransfer`、光照、置换、normal 以外的混合、子区域；`<svg>` 之外的元素上的 SVG 滤镜（`filter: url(#…)`）。都会让渲染停下并报错。
+- 画布上：`strokeText`；字号或字重相对画布元素而定的字体（`em`、`%`、`larger`、`bolder`），或带 small-caps、stretch、从右到左的文字；画在画布上的 SVG 图片或 ImageBitmap（`drawImage`）、图案、阴影、SVG 滤镜（`url()`）、`isPointInPath`，以及 `clip()` 内的 `source-in`、`source-out` 或 `destination-atop`：都会让渲染停下并报错。读回像素做不到。Chromium 的解码缓存会跨帧保留图片的上传结果（`canvas.js` `uploadFor`）；ngm 每帧都会忘掉，所以在 Chromium 里复用前面帧上传结果的那次绘制，在 ngm 里会按该帧第一次绘制它来画。
+- 计数器（`content` 里的 `counter()`，以及作用于 `list-item` 的 `counter-reset`、`-increment` 或 `-set`，它们会给列表项重新编号）、`content` 里的图片、`::first-line`、`::first-letter`、英语以外的 `lang` 的引号：都会让渲染停下并报错。图片列表标记（`list-style-image`）、其他计数器样式（armenian、cjk……）、从右到左、伪元素上的列表标记，以及找不到第一行的列表项外侧的标记（以 flex 盒子或图片开头，或者只有空块的项）也一样。
+- `subgrid` 和 `masonry`（Taffy 都没有）；会让渲染停下并报错。
+- 超过 168 个色标的渐变（色标存在色带的一行里）；会让渲染停下并报错。
+- `text-spacing-trim: space-first` 和 `trim-start`（行首的开括号或开引号要挤压）；会让渲染停下并报错。
+- 在软连字符处断行（Chromium 会补上连字符并为它留出位置）、`hyphens: auto`；`min-`、`max-` 尺寸里的 `min-content` 等关键字（Taffy 那里只接受长度）。都会让渲染停下并报错。
+- 日文的 `word-break: keep-all`：ICU4X 会在 々 和小假名之间断开，Chromium 不会。
+- `preserve-3d` 里互相穿插的盒子、透视中跑到观察者身后的盒子、浮动（见 [README](../README.zh-CN.md)）。
+- 在层叠上下文里，常规流是逐个盒子画的（先背景，再它的文字）；Chromium 是先画所有块的背景，再画所有文字。只有后面的块盖住前面的文字时两者才不同。
+- 同类特效层没有合并成一次 dispatch；每个 Vello 渲染器不论场景都预留约 165 MB。
+- 其他平台。

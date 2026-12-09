@@ -1,0 +1,167 @@
+<h1 align="center">ngm</h1>
+
+<p align="center">
+  <b>用 GPU 渲染你的 Remotion 项目，不开浏览器。</b><br>
+  React 代码不用改，画面和 Remotion 一样，CPU 和内存只用一小部分，只需一个 25 MB 的可执行文件。
+</p>
+
+<p align="center"><a href="README.md">English</a> · <b>简体中文</b></p>
+
+<p align="center">
+  <img src="docs/images/hero.png" alt="同一帧画面，左边由 Remotion 在 headless Chromium 中渲染，右边由 ngm 渲染：深色标题页和三张功能卡片" width="100%">
+</p>
+<p align="center"><sub>一个照 Remotion 模板搭的 Tailwind 4 项目（<a href="bench/tailwind">bench/tailwind</a>）中的一帧。左半边是 Remotion 在 headless Chromium 里渲染的，右半边是 ngm 渲染的。两边像素平均相差 0.4/255。</sub></p>
+
+```sh
+cd my-remotion-project
+ngm render MyComp            # 原来是：npx remotion render MyComp
+```
+
+## 为什么用 ngm
+
+- **画面一样。** 用 34 个测试合成和 Remotion 自带的 Chromium 逐像素对比：每个的平均差都在 0.8/255 以内，多数在 0.3 以内。文字、字体、渐变、滤镜、视频颜色都照着 Chromium 实测过、对齐过。
+- **项目原样能用。** React 19，Tailwind 3 和 4，CSS 文件和 CSS Modules，npm 包，Web 字体和 Google Fonts，视频和音频，SVG，`<canvas>`。`import { … } from "remotion"` 照常写。
+- **省机器。** 绘制、特效和颜色转换都在 GPU 上做，帧不经拷贝直接交给硬件编码器。用硬件编码器渲染 20 秒 1080p 只花 3.5 到 9 秒 CPU 时间，同样设置下调优后的 Remotion 要 23 到 30 秒；内存只要它的三分之一到五分之一。渲染时可以照常干活，也可以同时渲染好几个视频。
+- **快。** 一帧存成 PNG 只要 0.4 秒，而 Remotion 光启动浏览器就要 2.2 秒。整段视频的渲染速度是 Remotion 默认设置的 2 到 4 倍，最高是调到最快的 Remotion 的 1.3 倍；用 ngm 自己的绘图 API 写的场景是 2.2 到 2.4 倍。
+- **一个文件。** 一个 25 MB 的可执行文件，Remotion 则要 700 多 MB 的 `node_modules`，里面带着一个浏览器。
+- **不会悄悄画错。** 暂时画不了的东西，渲染会停下并报错，指出是哪个属性、哪个值、哪个元素。字体拿不到就报错，不会换成别的字体凑合。
+- **开源。** MIT 或 Apache-2.0，谁都能用。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-dark.zh-CN.svg">
+    <img src="docs/images/speed.zh-CN.svg" alt="用 x264 渲染 20 秒 1080p 视频的耗时。轻场景：ngm 渲染 Remotion 项目 7.6 秒，ngm 绘图 API 3.7 秒，调优后的 Remotion 8.1 秒，默认设置的 Remotion 14.8 秒。重场景：分别是 8.7、4.7、11.3 和 34.9 秒。" width="760">
+  </picture>
+</p>
+
+| 重场景，20 秒 1080p | ngm | Remotion（调优） |
+|---|---:|---:|
+| 渲染耗时，x264 | **8.7 秒** | 11.3 秒 |
+| CPU 时间，硬件编码 | **9.2 秒** | 30.1 秒 |
+| 内存峰值，硬件编码 | **0.7 GB** | 3.3 GB |
+| 单独一帧 | **0.4 秒** | 2.2 秒 |
+| 安装内容 | **一个 25 MB 的文件** | 700 多 MB |
+
+这里 ngm 渲染的是同一个 Remotion 项目，没做任何改动。测试机是基础款 Apple M2，测法和全部数字见[性能对比](docs/benchmark.zh-CN.md)。
+
+## 能画什么
+
+<p align="center">
+  <img src="docs/images/gallery.jpg" alt="ngm 渲染的九帧画面：Tailwind 标题页；全屏模糊下的 24 张阴影卡片；Google Fonts 和中文；混合模式、蒙版和渐变；3D 透视的盒子；文字效果；canvas 绘图；中日文竖排；按数据画的柱状图" width="100%">
+</p>
+<p align="center"><sub>都由 ngm 从 <a href="bench">bench/</a> 里的 Remotion 项目渲染，每张都和 Remotion 的渲染结果对比过。从左到右：Tailwind 4 加 lucide-react · 全屏模糊下的阴影卡片 · Google Fonts 和中文 · 混合模式、蒙版、渐变 · 3D 透视 · 文字效果 · canvas · 中日文竖排 · 按数据画的图表。</sub></p>
+
+| | |
+|---|---|
+| **Remotion API** | `useCurrentFrame`、`useVideoConfig`、`interpolate`、`spring`、`Sequence`、`Series`、`Loop`、`AbsoluteFill`、`Img`、`Video`、`OffthreadVideo`、`Audio`、`staticFile`、带 `calculateMetadata` 的 `Composition`、`delayRender` 等（[完整列表](docs/guide.zh-CN.md#可以导入什么)） |
+| **样式** | CSS 文件和 CSS Modules、行内样式、Tailwind 3 和 4（用项目自己装的那份）、选择器、`@layer`、`@media`、嵌套、自定义属性 |
+| **布局** | block、flexbox、grid（含命名区域）、定位和 `z-index`、文字行里的行内盒子、竖排 |
+| **文字** | Web 字体、Google Fonts、`@remotion/google-fonts`，字体回退和断行都和 Chromium 一致，`text-wrap: balance`、文字装饰线、文字阴影、可变字体，中文和日文（标点挤压、竖排） |
+| **特效** | 2D 和 3D 变换、透视和 `preserve-3d`、滤镜、混合模式、`clip-path`、蒙版、任意色彩空间的渐变、阴影 |
+| **图片和媒体** | PNG、JPEG、WebP、GIF、AVIF、SVG 文件；视频（H.264、HEVC、ProRes、VP8、VP9、AV1），颜色和 Remotion 一致；声音混成 AAC |
+| **图形** | 内联 SVG（渐变、裁剪路径、蒙版、滤镜、文字），`<canvas>` 2D（路径、文字、图片、视频帧、滤镜） |
+| **代码和数据** | TypeScript、npm 包、`tsconfig` 路径别名、`fetch`、计时器、78 种语言区域的 `Intl` |
+
+逐项细节和对应的测试见[支持范围](docs/support.zh-CN.md)。
+
+## 快速上手
+
+需要一台 Apple 芯片的 Mac，装好 [Rust](https://rustup.rs)。
+
+```sh
+brew install x264
+git clone https://github.com/kadaliao/ngm && cd ngm
+cargo build --release
+cp target/release/ngm /usr/local/bin/     # 放进 PATH 里任意目录都行：就一个文件，不依赖别的
+```
+
+试一下：
+
+```sh
+ngm render examples/hello.tsx -o hello.mp4         # 3 秒 1080p，大约 1 秒渲染完
+ngm still examples/hello.tsx --time 1.5 -o hello.png
+```
+
+在 Remotion 项目里（先 `npm install`），把 `npx remotion` 换成 `ngm`：
+
+| Remotion | ngm |
+|---|---|
+| `npx remotion studio` | `ngm preview` |
+| `npx remotion render MyComp` | `ngm render MyComp`（输出到 `out/MyComp.mp4`） |
+| `npx remotion render MyComp out.mp4 --props='{"title":"Hi"}'` | `ngm render MyComp out.mp4 --props '{"title":"Hi"}'` |
+| `npx remotion still MyComp --frame=30` | `ngm still MyComp --frame 30`（输出到 `out/MyComp.png`） |
+
+ngm 找入口文件的方式和 Remotion 一样（`package.json` 的 scripts、`remotion.config.ts`
+里的 `setEntryPoint`，或者 `src/index.ts`）。不指定合成时，渲染第一个。
+
+`ngm preview` 会在浏览器里打开一个页面：选合成、拖动和播放、改 props、直接渲染。保存文件后画面自动刷新，出错时显示报错对应的源码行。
+
+<details>
+<summary><b>渲染选项</b></summary>
+
+| 选项 | |
+|---|---|
+| `--encoder hybrid\|hardware\|x264` | 编码器：两个同时用（默认）、只用 VideoToolbox，或只用 x264 |
+| `--crf N`、`--preset NAME` | x264 的画质（默认 18）和速度（默认 `veryfast`） |
+| `--bitrate MBPS` | 硬件编码器的码率（1080p30 默认 12，按尺寸和帧率换算） |
+| `--workers N` | 画帧线程数（默认 2） |
+| `--chunk N` | 每段多少帧，每段从关键帧开始（默认 60） |
+| `--props JSON\|FILE` | 输入的 props，覆盖合成的 `defaultProps` |
+| `-o PATH` | 视频或图片输出到哪里 |
+
+</details>
+
+其余内容见[使用指南](docs/guide.zh-CN.md)：素材、字体、视频、数据，以及 ngm 自己的绘图 API。
+
+## 暂不支持
+
+- **只支持 Apple 芯片的 macOS**，只输出 **H.264 MP4**（带 AAC 音频）。
+- 下面这些还画不了，遇到时渲染会停下并报错：float、多栏布局、断词连字符、CSS 动画（`@keyframes`）、CSS 计数器、`subgrid`；`<canvas>` 上的阴影和图案填充、读回
+  canvas 像素；WebGL 和 three.js、Lottie。
+- `@remotion/*` 包里只支持 `@remotion/google-fonts` 和 `@remotion/fonts`（ngm 自己实现的版本，见下文），导入其他的会报错。
+- WebM、MKV、Ogg、Opus、FLAC 文件需要装 ffmpeg（`brew install ffmpeg`）。MP4、MOV、M4A、MP3、WAV、AAC 不需要。
+
+ngm 从不运行 Remotion 的代码。Remotion 和它的 `@remotion/*` 包用的是 Remotion
+License，不是开源许可证。`"remotion"` 和上面两个包解析到的都是 ngm 自己照 Remotion
+公开文档写的实现，即使项目里装了原版也一样。
+
+## 原理
+
+基于浏览器的渲染器，每一帧都要在 headless Chromium 里排一遍网页、截图，再把像素交给另一个进程里的编码器。ngm 保留了写视频的方式（React 组件，每一帧是帧号的函数），其余都在一个进程里完成：
+
+```
+你的 .tsx ─► QuickJS + React 19 ─► 元素 ─► CSS 层叠、布局（Taffy）、排版（parley）
+          ─► 绘制列表 ─► Vello 在 GPU 上绘制，特效用 compute pass
+          ─► 在 GPU 上转成 NV12 / I420 ─► VideoToolbox 和 x264 同时编码 ─► MP4
+```
+
+- 多个线程并行画帧，每个线程有自己的一份合成（一个 QuickJS 实例启动约 2 毫秒）。
+- 绘制、特效和颜色转换都在 GPU 上做，帧直接写进硬件编码器的缓冲区，不经过拷贝，所以
+  CPU 几乎闲着。
+- 视频切成若干段，硬件编码器和 x264 谁空下来谁接着编。
+- 大半径的模糊和阴影在缩小的分辨率上计算，尺寸校正并进卷积核（误差最多 2/255），比全尺寸算便宜 20 倍以上。
+- Chromium 有自己特别做法的地方（行高怎么取整、字形怎么栅格化、渐变怎么抖动、视频颜色怎么转换），ngm 都对着它实测过，做法保持一致。
+
+## 文档
+
+| | |
+|---|---|
+| [使用指南](docs/guide.zh-CN.md) | 安装、命令、入口文件、预览、素材、字体、视频、数据、`ngm/draw` API |
+| [支持范围](docs/support.zh-CN.md) | CSS、SVG、canvas 和媒体的逐项细节，每项对应的测试，以及哪些情况会中止渲染 |
+| [性能对比](docs/benchmark.zh-CN.md) | 和 Remotion 比速度、CPU、内存、画质；怎么测的；怎么自己跑 |
+| [开发说明](docs/DEVELOPING.zh-CN.md) | 代码结构、构建、和 Remotion 对照检查 |
+
+英文版：[Guide](docs/guide.md) · [What's supported](docs/support.md) ·
+[Benchmark](docs/benchmark.md) · [Developing](docs/DEVELOPING.md)。
+
+## 许可证
+
+ngm 采用 [Apache License 2.0](LICENSE-APACHE) 或 [MIT](LICENSE-MIT) 双许可，任选其一。
+
+运行时内嵌了 [React](https://react.dev) 和 react-reconciler（MIT，Copyright (c)
+Meta Platforms, Inc. and affiliates），它们的许可声明保留在打包后的运行时里（`crates/ngm/src/script/runtime.js`）。
+
+默认构建会链接 [x264](https://www.videolan.org/developers/x264.html)，它是
+GPL-2.0-or-later，所以带 `x264` 特性（默认开启）构建出的程序整体受 GPL 约束。用
+`cargo build --release --no-default-features` 构建则只用系统的硬件编码器，仍是
+MIT 或 Apache-2.0。

@@ -1,8 +1,11 @@
 # Developing ngm
 
+**English** · [简体中文](DEVELOPING.zh-CN.md)
+
 How the code is laid out, how to build and check it, and what has been
-learned the hard way. The README is for people using ngm; this is for
-people changing it.
+learned the hard way. The README and the guides beside this file
+(`guide.md`, `support.md`, `benchmark.md`) are for people using ngm; this
+is for people changing it.
 
 ## Principles
 
@@ -99,6 +102,8 @@ vendor/vello*        Vello 0.12: curves flattened finer, working buffers
                      checked, glyphs grown and bent as Chromium's
                      (vendor/README.md)
 bench/               comparison projects (each a Remotion project) and tools
+docs/                this file; the user guides, each in English (x.md) and
+                     Chinese (x.zh-CN.md); images/ for the README
 ```
 
 ### A frame, end to end

@@ -1,0 +1,301 @@
+# 使用指南
+
+[English](guide.md) · **简体中文**
+
+这里讲怎么安装、怎么运行 ngm，以及合成里能用哪些东西。CSS、SVG 和 canvas
+各项功能的细节见[支持范围](support.zh-CN.md)。
+
+- [安装](#安装)
+- [命令](#命令)
+- [从 Remotion 迁移](#从-remotion-迁移)
+- [可以导入什么](#可以导入什么)
+- [源文件 npm 包与样式](#源文件-npm-包与样式)
+- [字体](#字体)
+- [图片](#图片)
+- [视频和声音](#视频和声音)
+- [数据 fetch 与计时器](#数据-fetch-与计时器)
+- [数字和日期](#数字和日期)
+- [ref 和 effect](#ref-和-effect)
+- [遇到不支持的内容时](#遇到不支持的内容时)
+- [绘图 API ngm/draw](#绘图-api-ngmdraw)
+- [环境变量](#环境变量)
+
+## 安装
+
+需要一台 Apple 芯片的 Mac（在 macOS 27 上开发，更早的版本没有测过），以及较新的稳定版 [Rust](https://rustup.rs)。
+
+```sh
+brew install x264
+git clone https://github.com/kadaliao/ngm && cd ngm
+cargo build --release
+```
+
+编出来的程序是 `target/release/ngm`，只有这一个文件，不依赖别的东西。把它放进
+PATH 里的任意目录即可，例如 `sudo cp target/release/ngm /usr/local/bin/`。
+
+`cargo build --release --no-default-features` 编出的版本不带 x264，只用硬件编码器（也就不受
+x264 的 GPL 约束，见 [README](../README.zh-CN.md#许可证)）。
+
+渲染本身不需要 ffmpeg，ngm 也不自带。只有用到 WebM、MKV、Ogg、Opus 或 FLAC
+文件的合成才需要它（`brew install ffmpeg`，或者把 `$NGM_FFMPEG` 设成某个 ffmpeg
+程序）。没装的话，这类渲染会停下并报错，说明是哪个文件、该怎么装。MP4、MOV、M4A、MP3、WAV
+和 AAC 由 macOS 解码。
+
+## 命令
+
+```
+ngm render  [entry.tsx] [composition-id] [out.mp4] [options]
+ngm still   [entry.tsx] [composition-id] [out.png] [--frame N | --time SECONDS]
+ngm preview [entry.tsx] [composition-id] [--port N] [--open no]
+```
+
+每一部分都可以省略：
+
+- **入口文件**：注册合成的文件，和 Remotion 项目的一样（`registerRoot` 加
+  `<Composition>`、`<Still>`、`<Folder>`），或者直接导出一个合成。不给时，ngm 按
+  Remotion 的顺序去找：先看 `package.json` 的 scripts 里交给 `remotion` 的入口（`remotion
+  studio src/video/index.ts`），再看 `remotion.config.ts` 设的入口（`Config.setEntryPoint`），最后是
+  `src/index.ts`（或 `.tsx`、`.js`、`.jsx`；也会找 `src/remotion/` 和 `remotion/` 下面）。
+- **合成 id**：选渲染哪个合成；不给就渲染第一个。
+- **输出**：默认是项目里的 `out/<id>.mp4`（静帧是 `out/<id>.png`）。可以作为第三个参数给，也可以用
+  `-o PATH`。
+
+```sh
+ngm render                                   # 第一个合成，输出到 out/<id>.mp4
+ngm render Intro                             # 名为 "Intro" 的合成
+ngm render src/index.ts Intro intro.mp4      # 三项都给
+ngm render Intro --props '{"title": "Hi"}'   # props 写成 JSON……
+ngm render Intro --props props.json          # ……或者从文件读
+ngm still Intro --frame 30                   # 一帧，存成 PNG
+ngm still Intro --time 1.5 -o cover.png
+ngm preview                                  # 在浏览器里打开预览页
+```
+
+选项写成 `--name value` 或 `--name=value` 都可以。
+
+| 选项 | 适用命令 | |
+|---|---|---|
+| `--props JSON\|FILE` | 全部 | 输入的 props，覆盖合成的 `defaultProps` |
+| `-o PATH` | render、still | 视频或图片的输出位置 |
+| `--frame N`、`--time SECONDS` | still | 取哪一帧（默认 0） |
+| `--encoder hybrid\|hardware\|x264` | render | 由谁编码：两者同时（默认）、VideoToolbox，或 x264 |
+| `--crf N` | render | x264 的画质（默认 18，越小越好） |
+| `--preset NAME` | render | x264 的速度档（默认 `veryfast`） |
+| `--bitrate MBPS` | render | 硬件编码器的码率（1080p30 默认 12，按尺寸和帧率换算） |
+| `--workers N` | render | 画帧的线程数（默认 2） |
+| `--chunk N` | render | 每段的帧数，每段从关键帧开始（默认 60） |
+| `--port N` | preview | 端口（默认 3100，被占用就用下一个空闲的） |
+| `--open no` | preview | 只打印地址，不打开浏览器 |
+
+在终端里运行时，`render` 会显示已完成的帧数和预计剩余时间。任何偶数尺寸都能渲染（1080×1920
+也行），帧率也不限（29.97 也行）。奇数尺寸会报错停下，因为 H.264 的 4:2:0 色度放不下。输出是
+MP4 封装的 H.264，标记为 BT.709；合成里有声音时再带一条 AAC 音轨。
+
+`--encoder hybrid` 把视频切成若干段，每段从关键帧开始；硬件编码器和 x264 谁空下来谁就接下一整段，最后由
+MP4 写入器按顺序拼回去。通常这样最快。`hardware` 几乎不占 CPU；`x264` 在同等画质下文件最小。
+
+### 预览
+
+`ngm preview` 在浏览器里打开一个页面（地址是 127.0.0.1，端口 3100 或下一个空闲端口），列出入口文件里的合成：
+
+- 选一个合成，拖动或逐帧查看（方向键，按住 Shift 一次走十帧），按空格播放；
+- 以 JSON 形式编辑它的 props；
+- 把它渲染到项目里的 `out/<id>.mp4`。
+
+预览页的帧和正式渲染用的是同一套代码，在 GPU 上一次画一帧（720p 一帧大约 10 ms）。代码读过的文件、样式表、`public/`
+或 Tailwind 配置一有改动，页面就显示新代码画出的帧。出错时，页面上会显示错误以及对应的源码行。
+
+## 从 Remotion 迁移
+
+Remotion 项目不用改就能用 ngm 渲染，只要用到的东西 ngm 都支持。需要知道的几点：
+
+- **命令一样，位置一样。** `ngm render`、`ngm still` 和 `ngm preview` 接受的参数和
+  `npx remotion render`、`still`、`studio` 一样：入口文件、合成 id、输出位置、`--props`。`public/`
+  里的文件就是 `staticFile()`，和 Remotion 相同。
+- **`remotion.config.ts` 只读取 `setEntryPoint`。** 其他设置（编码格式、并发数、图片格式、webpack
+  覆盖）属于 Remotion，对 ngm 不起作用。webpack 覆盖也用不着：Tailwind 和 `tsconfig.json`
+  的 paths 不靠它们也能用。
+- **`remotion` 是 ngm 自己实现的。** ngm 从不运行 Remotion 的代码（Remotion
+  的许可证不是开源许可证）。`"remotion"`、`@remotion/google-fonts` 和 `@remotion/fonts` 都解析到
+  ngm 根据 Remotion 公开文档自己写的版本，即使项目里装了原包也一样。其他 `@remotion/*`
+  包（`transitions`、`media-utils`、`paths`、`three`、`lottie`……）一律报错；从 `"remotion"`
+  导入 ngm 没有的名字也会报错（[清单见这里](#可以导入什么)）。
+- **页面就是 Remotion 的页面。** 合成的子元素和在 Remotion 里一样排布：放在一个和视频一样大的纵向
+  flex 容器里，作为 flex 项目。盒子默认 `border-box`，和 Remotion 的页面一致。通用字体族用的是
+  Remotion 所用 headless Chromium 的设置（sans-serif 是 Arial，serif 是 Times New
+  Roman，monospace 是 Menlo），不是 Chrome 的。
+- **宁可报错，也不出错误的视频。** 遇到 Remotion 能画、ngm 暂时画不了的东西，ngm
+  会停下来说明是什么（见[下文](#遇到不支持的内容时)）。
+
+## 可以导入什么
+
+| 模块 | |
+|---|---|
+| `"remotion"`、`"ngm"` | `useCurrentFrame`、`useVideoConfig`、`interpolate`、`interpolateColors`、`spring`、`measureSpring`、`Easing`、`random`、`AbsoluteFill`、`Sequence`、`Series`、`Loop`、`Freeze`、`Img`、`Video`、`OffthreadVideo`、`Audio`、`staticFile`（`public/` 里的文件）、`registerRoot`、`Composition`（支持 `calculateMetadata` 和 `lazyComponent`）、`Still`、`Folder`、`getInputProps`、`delayRender`、`continueRender`、`cancelRender`、`useDelayRender`、`getRemotionEnvironment`、`useRemotionEnvironment`、`prefetch`、`VERSION`（项目里安装的 `remotion` 的版本） |
+| `"@remotion/google-fonts/<Name>"` | `loadFont`、`loadVariableFont`、`fontFamily`、`getInfo`；`getAvailableFonts` 从 `"@remotion/google-fonts"` 导入 |
+| `"@remotion/fonts"` | `loadFont` |
+| `"react"` | React 19，由运行时内置 |
+| `"ngm/draw"` | 绘图 API（[见下文](#绘图-api-ngmdraw)） |
+| 项目自己的文件 | `.ts`、`.tsx`、`.js`、`.jsx`、CSS、图片、视频、音频、字体、JSON |
+| npm 包 | 来自项目的 `node_modules`（[见下文](#源文件-npm-包与样式)） |
+
+从 `"remotion"` 导入了不在清单里的名字，渲染会停下并报错，指出是哪个文件、哪一行导入的。
+
+## 源文件 npm 包与样式
+
+**TypeScript 和 JSX** 在加载文件时编译（[oxc](https://oxc.rs)）。导入路径按 TypeScript
+的规则解析：如果实际文件是 `util.ts`，`./util.js` 指的就是它。报错会指向你的源码，带行号、列号和前后几行代码。
+
+**npm 包**从项目的 `node_modules` 导入，解析方式和面向浏览器的打包器一样：先看 `exports`
+条件，再看 `browser`、`module`、`main`；包的 `browser` 字段把某些文件或模块换成别的（或换成空），也照办。ES
+模块原样加载，CommonJS 模块通过 `require()` 加载。组件和工具类的包（lucide-react、clsx、tailwind-merge……）不用改就能用；依赖
+DOM 布局、Node 或 WebGL 的包不行。
+
+**路径别名**：会读取 `tsconfig.json`（或 `jsconfig.json`）里的 `paths`（比如
+`"@/*": ["./src/*"]`，这在 Remotion 里要靠 webpack 覆盖才能用）、`extends` 和 `baseUrl`。
+
+**CSS 文件**的导入方式和 Remotion 的 webpack 一样：`import "./index.css"` 应用这份样式表，`import
+styles from "./x.module.css"` 得到类名。`<style>` 元素和内联样式也都算数。
+
+**Tailwind**：样式表里有 `@import "tailwindcss"`（v4），或者项目里有 `tailwind.config.js`（v3）时，ngm
+调用项目自己的 `tailwindcss`，根据合成文件里出现的类名生成样式表，效果和 `@remotion/tailwind-v4`
+或 `@remotion/tailwind` 一样。v4 在 ngm 内部运行；v3 需要 Node。
+
+层叠和绘制支持哪些 CSS，见[支持范围](support.zh-CN.md)。
+
+## 字体
+
+字体的加载方式和浏览器一样：
+
+- 样式表或 `<style>` 元素里的 `@font-face`，字体文件可以放在旁边、放在 `public/`，也可以在网上；
+- 代码里的 `FontFace` 和 `document.fonts.add()`；
+- 在样式表里 `@import` 的 Google Fonts CSS；
+- `@remotion/google-fonts/<Name>` 和 `@remotion/fonts`（ngm 自己的版本）。
+
+支持 WOFF2、WOFF、TTF 和 OTF，也支持 `unicode-range`：只覆盖部分 Unicode 的字体文件，要等文字真用到其中的字符才下载（从
+Google Fonts 加载中文字体只下几个文件，不会下一百个）。
+
+第一次渲染用到网络字体时需要联网；下载的文件保存在 `~/Library/Caches/ngm`（或
+`$NGM_CACHE`），之后离线也能渲染。**拿不到的字体会让渲染停下并报错**，不会让视频换成别的字体出来。
+
+字体列表里没有任何一个字体包含的字符，会用 macOS 给 Chromium 的那个字体来显示（serif
+字体下的中文用宋体，sans-serif 下用苹方，`system-ui` 下用 PingFang UI）。没装的字体族显示为
+Times New Roman，和 Remotion 的 Chromium 一样。字体没有粗体或斜体时，会像 Chromium
+那样生成伪粗体、伪斜体（`font-synthesis` 可以关掉）。
+
+## 图片
+
+支持 PNG、JPEG、WebP、GIF 和 AVIF，来源可以是 `staticFile()`、URL（下载一次后保存，和字体一样）、`data:`
+URL，也可以作为文件导入：`import logo from "./logo.png"` 得到它的路径。缩放方式和 Chromium
+一样：放大时用双线性插值；缩到一半或更小时，从逐次减半的副本里取最合适的一张，所以大图缩小显示时不会闪烁；设了
+`image-rendering: pixelated` 时，每个像素画成一个方块。
+
+`<img>` 里的 SVG 文件按矢量绘制，放多大都清晰。它是一份独立的文档，只受自己的 `<style>`
+样式表影响，尺寸取自它的 `width` 和 `height`，由 `object-fit` 和 viewBox 决定怎么放进框里，和
+Chromium 一致。作为 CSS 背景图或蒙版图（文件，或 `data:image/svg+xml` URL，图案和 Iconify
+风格的图标常这么用）时，按 `background-size` 或 `mask-size` 给出的尺寸逐个平铺绘制。SVG
+文件里有文字，或者 `<img>` 里的 SVG 只有 viewBox 又没给尺寸，渲染会停下并报错。
+
+## 视频和声音
+
+`<Video>` 和 `<OffthreadVideo>` 画出文件在当前帧对应时刻的画面，排版方式和 `<img>`
+一样（`object-fit` 等属性都适用），默认像浏览器那样加黑边保持比例。取帧是精确的：显示的是在该时刻或之前开始的那一帧。
+
+- `<OffthreadVideo>` 的帧和 Remotion 自己的进程给出的颜色逐像素一致；`<Video>` 的帧和
+  Chromium 一致，包括色彩管理，误差在一个色阶以内（8 位 4:2:0 视频：H.264、HEVC、VP9）。位深更高、带
+  alpha 或 HDR 的视频也很接近。
+- `<Audio>` 和视频里的声音按 Remotion 的方式混成一条 AAC 音轨（单声道放到左右两边，各降 3 dB）。
+- `trimBefore` / `trimAfter`（以及旧的 `startFrom` / `endAt`）、`playbackRate`、`loop`、`muted`
+  和 `volume`（数字，或随帧变化的函数）都按 Remotion 文档的说明工作。播放速率不是 1 时，音调会随速度改变。
+- 文件来源可以是 `staticFile()`、导入或 URL（下载一次，和字体一样）。
+- MP4、MOV、M4A、MP3、WAV 和 AAC 由 macOS 解码（H.264、HEVC 和 ProRes
+  走硬件解码）；WebM（VP8、VP9 和 AV1，支持 alpha）、MKV、Ogg、Opus 和 FLAC 由 ffmpeg 解码，用到这些格式需要自己安装 ffmpeg。
+
+视频的帧也可以画到 `<canvas>` 上（用 `onVideoFrame`，或者把视频的 ref 交给 `drawImage`），见[支持范围](support.zh-CN.md#画布)。
+
+## 数据 fetch 与计时器
+
+加载数据和在网页里一样：
+
+- `fetch()` 能读项目里的文件（`staticFile()` 给出的名字）和 URL；每个 GET 请求在一次渲染里只发一次。
+- `calculateMetadata()` 可以根据数据设置时长、尺寸和 props。
+- 组件可以在 effect 里加载数据，配合 `delayRender()`：这一帧会一直等到 `continueRender()`。
+
+计时器用的是虚拟时间：一帧在等 `delayRender()` 时，会立刻按顺序执行它的 promise
+回调和计时器（`setTimeout`、`setInterval`），所以 2 秒的 `setTimeout` 不花时间。某个句柄一直没有被
+continue，超过 30 秒或已经没有可执行的东西时，渲染会停下并报错，报出它的标签。
+
+`console.log` 等输出打印到终端。`TextEncoder`、`TextDecoder`、`atob` 和 `btoa` 也都能用。
+
+## 数字和日期
+
+数字和日期的格式和 Chromium 写出来的一样：`toLocaleString()`（数字和日期上的）、`toLocaleDateString()`、`toLocaleTimeString()`、`Intl.NumberFormat`（小数、百分比和货币；紧凑、科学和工程计数法；位数、舍入、分组和正负号）、`Intl.DateTimeFormat`（各个字段、`dateStyle`、`timeStyle`、12
+小时和 24 小时制，时区可以是本机时区、UTC 或固定偏移）以及 `Intl.PluralRules`。
+
+共 78 个区域设置：英语、德语、法语、西班牙语、意大利语、葡萄牙语、荷兰语、北欧诸语言、波兰语、捷克语、匈牙利语、罗马尼亚语、希腊语、俄语、乌克兰语、土耳其语、希伯来语、日语、中文、韩语、印尼语、马来语、越南语、印地语和阿拉伯语（拉丁数字），以及泰语的数字，并包括它们的常见地区。用到不支持的区域设置、选项或时区时，渲染会停下并说明原因，不会换一种写法把数字写出来。
+
+## ref 和 effect
+
+元素的 ref 就是一个元素，和在网页里一样：effect 在它上面设的东西（`ref.current.style.filter
+= …`、`style.setProperty()`、`textContent`、`setAttribute()`、`classList`）都会画出来，并一直保留，直到
+React 改了同一项。effect 里设置的 state 在同一帧就会画出来，和 Chromium 的截图一致。
+
+需要页面完成布局才能拿到的东西（`getBoundingClientRect`、`offsetWidth`、`getBBox`、`getTotalLength`）、`element.animate()`
+和滚动，都会让渲染停下并报错。
+
+## 遇到不支持的内容时
+
+ngm 宁可停下来，也不交出一个和 Remotion 不一样的视频。判断标准是：**Remotion 的 Chromium
+画这一帧会不会画得不一样？**
+
+- Chromium 会丢掉的 CSS（拼错的值，比如 `display: flexx`，或者它不认识的函数），ngm
+  也同样丢掉，从不报错：在 Remotion 里能渲染的项目，在 ngm 里也能渲染。
+- 对视频画面没有影响的 CSS（`cursor`、`user-select`、`transition`）直接放过。
+- 会改变画面、而 ngm 暂时画不了的 CSS，会让渲染停下并报错，指出属性、值和元素：
+
+  ```
+  ngm can't do `float: left` yet (use flex or grid), on <div class="card">
+  ```
+
+  CSS 动画（`@keyframes`，它按时钟走，而不是按帧走）和 Chromium 用系统外观绘制的元素（表单控件、自己没设背景或边框的
+  `<button>`）也一样。
+- 拿不到的字体、读不了的图片或视频、一直没有 continue 的 `delayRender()`、抛出异常的组件：都会让渲染停下并报错，说明是什么、在哪里，并对应到你的源码。
+
+## 绘图 API ngm/draw
+
+不需要排版的时候，可以用 `"ngm/draw"`：它是一个从时间到图形的函数（类型声明在 `types/ngm.d.ts`）：
+
+```ts
+import { composition, group, rect, shadow, spring, text } from "ngm/draw";
+
+export default composition({
+  width: 1920, height: 1080, fps: 30, duration: 3, background: "#0b1023",
+  render: (t) => {
+    const s = spring(t - 0.2);
+    return group({ y: (1 - s) * 80, opacity: s, effects: [shadow({ y: 20, blur: 40, color: "#000a" })] }, [
+      rect({ x: 660, y: 390, width: 600, height: 300, radius: 32, fill: "#1e293b" }),
+      text("Hello", { x: 960, y: 480, size: 96, weight: 800, align: "center", color: "#f8fafc" }),
+    ]);
+  },
+});
+```
+
+| | |
+|---|---|
+| 图形 | `rect`、`circle`、`path`（SVG 路径数据）、`text` |
+| 结构 | `group`，可设 `x`、`y`、`rotate`、`scale`、`opacity`、`effects`、`blend`（CSS 的混合模式）、`isolate` 和 `mask` |
+| 特效 | `blur`、`shadow`、`glow` |
+| 填充 | 纯色；`linear`、`radial` 和 `sweep` 渐变，可重复也可不重复 |
+| 动效 | `progress`、`interpolate`、`spring`、`ease.*`、`mix`、`clamp`、`random(seed)` |
+| 成片调色 | 合成上的 `contrast`、`saturation`、`vignette`、`grain` |
+
+[`examples/hello.ts`](../examples/hello.ts) 是一个更长的例子，[`examples/hello.tsx`](../examples/hello.tsx)
+是同样思路的 React 写法。
+
+## 环境变量
+
+| | |
+|---|---|
+| `NGM_CACHE` | 下载的字体、图片和视频存放的位置（默认 `~/Library/Caches/ngm`） |
+| `NGM_FFMPEG` | 解码 WebM、MKV、Ogg、Opus 和 FLAC 用的 ffmpeg（默认先找 PATH，再找 Homebrew 的） |
+| `NGM_FFPROBE` | 使用的 ffprobe（默认先找 `NGM_FFMPEG` 旁边的，再找 PATH） |

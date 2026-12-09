@@ -1,0 +1,163 @@
+# 支持范围
+
+[English](support.md) · **简体中文**
+
+这里详细列出 ngm 能画什么，以及哪些情况会让渲染停下。怎么使用 ngm 见[指南](guide.zh-CN.md)。
+
+每一类都有对应的测试：[`bench/`](../bench) 里的一个合成，把各种情况都画一遍，分别用 ngm 和 Remotion 渲染，再逐像素比较（`python3 bench/compare.py <Composition>`）。每个测试当前的差异见 [DEVELOPING.md 里的表](DEVELOPING.md#checking-against-remotion)（这张数字表只在英文版里维护）。34 个测试的平均差都在 0.8/255 以内。
+
+- [样式和层叠](#样式和层叠)
+- [布局](#布局)
+- [盒子](#盒子)
+- [文字](#文字)
+- [特效](#特效)
+- [列表和生成内容](#列表和生成内容)
+- [图片](#图片)
+- [内联 SVG](#内联-svg)
+- [画布](#画布)
+- [视频和声音](#视频和声音)
+- [哪些情况会停下渲染](#哪些情况会停下渲染)
+- [测试](#测试)
+
+## 样式和层叠
+
+- 样式表来源：CSS 文件、CSS modules、`<style>` 元素、Tailwind 3 和 4、内联样式。
+- 选择器：`:is`、`:where`、`:not`、`:has`、`:nth-child`、属性选择器、组合符；优先级、`@layer`、`!important`、嵌套、`@media`（按视频尺寸判断）、`@supports`、`@import`、`@property`。
+- 颜色：颜色名、十六进制、`rgb()`、`hsl()`、`oklch()`、`color-mix()` 等；`calc()`、`min()`、`max()`、`clamp()`；自定义属性和 `var()`。
+- Chromium 会丢弃的 CSS（拼错的值、不认识的函数），ngm 也同样丢弃；Chromium 接受哪些值，是拿 Chromium 本身核对过的。
+
+## 布局
+
+- 块、flexbox 和 grid（[Taffy](https://github.com/DioxusLabs/taffy)）；按名称放置的网格（`grid-template-areas`、命名网格线、`grid` 和 `grid-template` 简写）；`order`。
+- `position` 的 relative、absolute 和 fixed，都和浏览器一样放在各自的包含块里；`z-index` 和层叠上下文，按浏览器的顺序绘制。
+- 外边距、内边距、边框、`box-sizing`；按内容定尺寸（`min-content`、`max-content`、`fit-content`、`stretch`），`min-` 和 `max-` 尺寸，`aspect-ratio`；`display: none` 和 `contents`。
+- 嵌在文字行里的 `inline-block`、`inline-flex` 和图片，支持 `vertical-align`。
+- 合成的子元素和 Remotion 一样，是一列 flex 项目，容器和视频一样大。
+
+## 盒子
+
+- 背景：颜色、渐变（linear、radial 和 conic，重复或不重复，支持过渡提示点）和图片，可设尺寸、位置和平铺（`background-size`、`-position`、`-repeat`）。
+- 各种样式的边框（solid、dashed、dotted、double、groove、ridge、inset、outset，明暗和 Chromium 一致），每条边可分别设颜色和样式；`border-radius`（包括椭圆角）。
+- `box-shadow`（包括 inset）；`outline`（各种样式）和 `outline-offset`；`overflow: hidden`。
+- 在 Chromium 对齐整像素的地方，边缘同样对齐到整像素。
+
+## 文字
+
+- 一个段落里带内联元素（`<b>`、`<span style>`…）的文字，内联元素带背景、边框或内边距也可以。
+- 字体族、字号、字重、样式；`line-height`、`letter-spacing`、`word-spacing`、`text-align`、`text-indent`、`text-transform`、`white-space`。每行的位置和 Chromium 一致，精确到 1/64 像素。
+- 断行位置和 Chromium 一致（URL 的 `/` 后面不断），支持 `word-break`、`overflow-wrap`、`line-break` 和 `text-wrap: balance` 或 `pretty`（行长的均衡方式和 Chromium 相同）。
+- `text-decoration`：下划线、上划线和删除线；solid、double、dotted、dashed 和 wavy；颜色、粗细和 `text-underline-offset`；遇到下伸部分会断开。
+- `text-shadow`、`-webkit-text-stroke`（支持 `paint-order`）、`text-overflow: ellipsis`、`-webkit-line-clamp`、`background-clip: text`。
+- OpenType 特性：`font-variant-numeric`（`tabular-nums`…）、`font-variant-ligatures`、`font-kerning`、`font-feature-settings`；`font-stretch`；可变字体的轴（`font-variation-settings`）。
+- 字体回退和 macOS 上的 Chromium 一致；字体没有粗体或斜体时，按 Chromium 的方式生成伪粗体、伪斜体。
+- 字形按 macOS 上 Chromium 的 Skia 的方式栅格化，所以文字的粗细和边缘都一样。
+- 中文和日文：
+  - 竖排（`writing-mode: vertical-rl`、`sideways-rl`、`sideways-lr`，以及单行的 `vertical-lr`），字符直立时使用字体的竖排字形和度量（`text-orientation: mixed` 或 `upright`）；
+  - 全角标点按 Chromium 的方式做标点挤压（`text-spacing-trim: normal` 或 `space-all`）。
+
+## 特效
+
+- `opacity`；`transform`、`translate`、`rotate` 和 `scale`，支持 `transform-origin`。
+- 3D：变换和 Chromium 一样压平到页面上，或者以透视呈现（父元素的 `perspective` 和 `perspective-origin`，或 `perspective()`）；用 `transform-style: preserve-3d` 共享同一个 3D 空间的盒子，从后往前画；`backface-visibility`。
+- `filter`：`blur`、`drop-shadow`、`brightness`、`contrast`、`saturate`、`grayscale`、`sepia`、`invert`、`hue-rotate`、`opacity`。
+- `mix-blend-mode`（所有混合模式）和 `isolation`。
+- `clip-path`，支持 `inset()`、`rect()`、`xywh()`、`circle()`、`ellipse()`、`polygon()`、`path()` 和盒子。
+- 蒙版：用渐变或图片做 `mask-image`，`mask-size`、`-position`、`-repeat`、`-origin`、`-clip`、`-composite` 和 `-mode`，`mask` 简写，以及 `-webkit-` 前缀的写法。
+- 任意色彩空间里的渐变（`in oklab`），抖动方式和 Chromium 一致。
+
+## 列表和生成内容
+
+- 带 `content` 的 `::before` 和 `::after`（字符串、`attr()`、引号，`<q>` 的引号也算），和普通元素一样排版：行内、块、flex 或 grid 项目、定位的覆盖层。
+- 列表标记的位置和大小和 Chromium 画的一致：实心圆、空心圆和方块，数字（十进制、带前导零、罗马数字、字母、希腊字母）和字符串，放在列表项外面或里面；编号按列表的 `start`、`reversed` 和列表项的 `value` 计算，样式由 `::marker` 决定（Tailwind 的 `marker:`）。
+
+## 图片
+
+- `<img>`，支持 `object-fit`、`object-position` 和 `image-rendering: pixelated`（或 `crisp-edges`）。
+- PNG、JPEG、WebP、GIF、AVIF；放大用双线性插值，缩小时先按能减半的次数逐级减半再取样，和 Chromium 一样。
+- SVG 文件按矢量绘制，可以放在 `<img>` 里，也可以做背景图或蒙版图，尺寸和适配方式和 Chromium 一致。
+
+## 内联 SVG
+
+- 形状、路径、分组、嵌套视口、变换；描边的端点、连接、斜接和虚线；`paint-order`。
+- 线性和径向渐变（支持焦点）、裁剪路径、蒙版、`<use>`、`<symbol>` 和 `<image>`。
+- 带 `<tspan>` 的文字、`text-anchor` 和 `dominant-baseline`。
+- 滤镜：模糊、发光和阴影（`feDropShadow`、用基本滤镜拼出的同样效果、Figma 导出的写法），颜色矩阵，CSS 的滤镜函数。
+- 样式表规则和 Tailwind 类对 SVG 里的元素同样生效；CSS 变换以 `transform-origin` 为原点。
+
+## 画布
+
+`<canvas>` 及其 2D 上下文：
+
+- 路径（圆弧、曲线、`roundRect`、`Path2D`，也支持 SVG 路径数据），填充和描边（端点、连接、斜接、虚线），变换。
+- 线性、径向和锥形渐变，裁剪，`globalAlpha` 和各种合成操作。
+- 文字：`fillText`（支持 `textAlign`、`textBaseline`、`maxWidth`、`letterSpacing`）和 `measureText`，返回的数字和 Chromium 一致，精确到字体单位。
+- 图片：`drawImage` 画 `new Image()`、`<img>`、另一个画布或 `OffscreenCanvas`，整张或局部，支持 `imageSmoothingEnabled` 和 `imageSmoothingQuality`，取样和缩小方式和 Chromium 一致。
+- 视频帧（`<OffthreadVideo>` 和 `<Video>` 的 `onVideoFrame`，颜色分别和 Chromium 对这两者的处理一致）。
+- `filter`，支持所有 CSS 滤镜函数。
+
+设为 `src` 的图片会立刻读取（读不到就渲染会停下并报错），它的 `load` 事件在下一轮触发，`<img>` 的 `onLoad` 也一样。
+
+## 视频和声音
+
+见[指南](guide.zh-CN.md#视频和声音)：`<Video>`、`<OffthreadVideo>` 和 `<Audio>`，颜色和混音都和 Remotion 一致。
+
+## 哪些情况会停下渲染
+
+遇到下面这些，渲染会停下并报错，说明是什么、在哪里。大多数已在计划中；不会用错误的画法代替。
+
+**布局和 CSS**
+
+- 浮动、多栏布局、`subgrid`、`masonry`。
+- 断词连字符（在软连字符处断行、`hyphens: auto`）；`min-` 和 `max-` 尺寸里的 `min-content` 等关键字。
+- CSS 动画（`@keyframes`）：它按时钟走，不按帧走。
+- 计数器（`content` 里的 `counter()`、`counter-reset` 等），`content` 里的图片，`::first-line`、`::first-letter`；图片形式或其他计数样式的列表标记。
+- `preserve-3d` 里互相穿插的盒子；透视中跑到观察者身后的盒子。
+- 更多竖排情形：竖排文字里的盒子、flex 或 grid，多行 `vertical-lr`，`text-combine-upright`。
+- `text-spacing-trim: space-first` 和 `trim-start`。
+- ngm 画不了的背景图或蒙版图（`image-set()`、`cross-fade()`），`<svg>` 之外的 `clip-path: url(#…)` 和 `filter: url(#…)`。
+- 超过 168 个色标的渐变。
+- Chromium 用系统外观绘制的元素：表单控件，以及自身没有背景或边框的 `<button>`。
+
+**SVG**
+
+- `<textPath>`、单独定位的 `<tspan>`、`<foreignObject>`、标记（marker）、图案（pattern）、SVG 自带的动画（`<animate>`）。
+- ngm 不画的基本滤镜（`feTurbulence`、`feMorphology`、`feComponentTransfer`、光照、置换），或组合方式不同的滤镜（一张图下面不止一个阴影、内阴影）。
+
+**画布**
+
+- `strokeText`；字号或字重相对画布元素来定的字体（`2em`、`larger`、`bolder`），small-caps，从右到左的文字。
+- 图案（`createPattern`）、阴影（`shadowBlur`…）、SVG 滤镜（`url()`），在画布上画 SVG 图片或 ImageBitmap，`isPointInPath`。
+- 读回像素（`getImageData`、`toDataURL`）：ngm 是在这一帧生成之后才在 GPU 上绘制的。
+- WebGL。
+
+**代码**
+
+- 需要页面已完成布局的接口：`getBoundingClientRect`、`offsetWidth`、`getBBox`、`getTotalLength`；`element.animate()`；滚动。
+- 除 `@remotion/google-fonts` 和 `@remotion/fonts` 以外的 `@remotion/*` 包。
+
+## 测试
+
+| 范围 | 测试 |
+|---|---|
+| CSS 特性，每项一格 | [`Features.tsx`](../bench/remotion/src/Features.tsx) |
+| Tailwind 4 和 3、lucide-react、clsx、tailwind-merge | [`bench/tailwind`](../bench/tailwind), [`bench/tailwind3`](../bench/tailwind3) |
+| Web 字体、Google Fonts、`@remotion/fonts` | [`bench/fonts`](../bench/fonts) |
+| 字体族、回退、伪粗体和伪斜体 | [`Families.tsx`](../bench/data/src/Families.tsx), [`Fallback.tsx`](../bench/remotion/src/Fallback.tsx) |
+| 文字：字重、字号、间距 | [`Typography.tsx`](../bench/remotion/src/Typography.tsx) |
+| 断行、行高 | [`Breaks.tsx`](../bench/remotion/src/Breaks.tsx), [`Leading.tsx`](../bench/remotion/src/Leading.tsx) |
+| 文字装饰线 | [`Decorations.tsx`](../bench/remotion/src/Decorations.tsx) |
+| 竖排、中日韩标点 | [`Vertical.tsx`](../bench/remotion/src/Vertical.tsx), [`Punctuation.tsx`](../bench/remotion/src/Punctuation.tsx) |
+| 混合模式、蒙版、渐变 | [`Compositing.tsx`](../bench/remotion/src/Compositing.tsx) |
+| 包含块、z-index | [`Positioning.tsx`](../bench/remotion/src/Positioning.tsx) |
+| `clip-path` | [`Clipping.tsx`](../bench/remotion/src/Clipping.tsx) |
+| 变换、透视、`preserve-3d` | [`Transforms.tsx`](../bench/remotion/src/Transforms.tsx), [`Perspective.tsx`](../bench/remotion/src/Perspective.tsx) |
+| 边框和轮廓 | [`Borders.tsx`](../bench/remotion/src/Borders.tsx) |
+| 按名称放置的网格、`order` | [`Grids.tsx`](../bench/remotion/src/Grids.tsx) |
+| `::before`、`::after`、列表标记 | [`Generated.tsx`](../bench/remotion/src/Generated.tsx), [`Lists.tsx`](../bench/remotion/src/Lists.tsx) |
+| 合成自身的布局 | [`Stage.tsx`](../bench/remotion/src/Stage.tsx) |
+| 图片、SVG 文件做背景 | [`Pictures.tsx`](../bench/remotion/src/Pictures.tsx), [`Patterns.tsx`](../bench/remotion/src/Patterns.tsx) |
+| 内联 SVG | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx) |
+| 画布 | [`Canvas.tsx`](../bench/remotion/src/Canvas.tsx), [`CanvasText.tsx`](../bench/remotion/src/CanvasText.tsx), [`CanvasImages.tsx`](../bench/remotion/src/CanvasImages.tsx), [`CanvasFilters.tsx`](../bench/remotion/src/CanvasFilters.tsx) |
+| 视频、声音、画在画布上的视频帧 | [`bench/media`](../bench/media)（素材由 `./make-assets.sh` 生成） |
+| 数据、`fetch`、`calculateMetadata`、图表 | [`bench/data`](../bench/data) |
+| 测速用的场景 | [`Cards.tsx`](../bench/remotion/src/Cards.tsx), [`Dense.tsx`](../bench/remotion/src/Dense.tsx) |

@@ -1,0 +1,252 @@
+# What's supported
+
+**English** · [简体中文](support.zh-CN.md)
+
+What ngm draws, in detail, and what stops a render. For how to use ngm, see
+the [guide](guide.md).
+
+Each area has a test: a composition in [`bench/`](../bench) that draws
+every case, rendered by both ngm and Remotion and compared pixel by pixel
+(`python3 bench/compare.py <Composition>`). The current difference for each
+is in [the table in DEVELOPING.md](DEVELOPING.md#checking-against-remotion);
+all 34 are within 0.8/255 on average.
+
+- [Styles and the cascade](#styles-and-the-cascade)
+- [Layout](#layout)
+- [Boxes](#boxes)
+- [Text](#text)
+- [Effects](#effects)
+- [Lists and generated content](#lists-and-generated-content)
+- [Pictures](#pictures)
+- [Inline SVG](#inline-svg)
+- [Canvas](#canvas)
+- [Video and sound](#video-and-sound)
+- [What stops a render](#what-stops-a-render)
+- [Tests](#tests)
+
+## Styles and the cascade
+
+- Sheets from CSS files, CSS modules, `<style>` elements, Tailwind 3 and 4,
+  and inline styles.
+- Selectors: `:is`, `:where`, `:not`, `:has`, `:nth-child`, attributes,
+  combinators; specificity, `@layer`, `!important`, nesting, `@media`
+  (against the video's size), `@supports`, `@import`, `@property`.
+- Colors: names, hex, `rgb()`, `hsl()`, `oklch()`, `color-mix()` and the
+  rest; `calc()`, `min()`, `max()`, `clamp()`; custom properties and `var()`.
+- CSS that Chromium drops (a misspelled value, an unknown function) is
+  dropped the same way; which values Chromium takes is checked against
+  Chromium itself.
+
+## Layout
+
+- Block, flexbox and grid ([Taffy](https://github.com/DioxusLabs/taffy));
+  grids placed by name (`grid-template-areas`, named lines, the `grid` and
+  `grid-template` shorthands); `order`.
+- `position` relative, absolute and fixed, each placed in its containing
+  block as in a browser; `z-index` and stacking contexts, painted in a
+  browser's order.
+- Margins, padding, borders, `box-sizing`; sizes by content
+  (`min-content`, `max-content`, `fit-content`, `stretch`), `min-` and
+  `max-` sizes, `aspect-ratio`; `display: none` and `contents`.
+- `inline-block`, `inline-flex` and pictures standing in lines of text, with
+  `vertical-align`.
+- A composition's children are flex items in a column as big as the video,
+  as in Remotion.
+
+## Boxes
+
+- Backgrounds: colors, gradients (linear, radial and conic, repeating or
+  not, with transition hints) and pictures, sized, placed and tiled
+  (`background-size`, `-position`, `-repeat`).
+- Borders of every style (solid, dashed, dotted, double, groove, ridge,
+  inset, outset, shaded as Chromium shades them), per-side colors and
+  styles; `border-radius` (elliptical too).
+- `box-shadow` (inset too); `outline` (every style) and `outline-offset`;
+  `overflow: hidden`.
+- Edges snapped to whole pixels where Chromium snaps them.
+
+## Text
+
+- Runs of text with inline elements (`<b>`, `<span style>`…) in one
+  paragraph, those with backgrounds, borders or padding too.
+- Font family, size, weight, style; `line-height`, `letter-spacing`,
+  `word-spacing`, `text-align`, `text-indent`, `text-transform`,
+  `white-space`. Lines are where Chromium puts them, to 1/64 of a pixel.
+- Lines broken where Chromium breaks them (not after the `/` of a URL),
+  with `word-break`, `overflow-wrap`, `line-break` and `text-wrap: balance`
+  or `pretty` (evened out as Chromium evens them).
+- `text-decoration`: underline, overline and line-through; solid, double,
+  dotted, dashed and wavy; color, thickness and `text-underline-offset`;
+  broken around descenders.
+- `text-shadow`, `-webkit-text-stroke` (with `paint-order`),
+  `text-overflow: ellipsis`, `-webkit-line-clamp`, `background-clip: text`.
+- OpenType features: `font-variant-numeric` (`tabular-nums`…),
+  `font-variant-ligatures`, `font-kerning`, `font-feature-settings`;
+  `font-stretch`; variable fonts' axes (`font-variation-settings`).
+- Fonts fall back as Chromium's do on macOS, and bold and italic are made
+  up where a font has none, as Chromium makes them.
+- Glyphs are rasterized as Chromium's Skia does on macOS, so text has the
+  same weight and the same edges.
+- Chinese and Japanese:
+  - vertical text (`writing-mode: vertical-rl`, `sideways-rl`,
+    `sideways-lr`, and `vertical-lr` in one line), characters set upright
+    with the fonts' vertical forms and metrics (`text-orientation: mixed`
+    or `upright`);
+  - fullwidth punctuation trimmed as Chromium trims it
+    (`text-spacing-trim: normal` or `space-all`).
+
+## Effects
+
+- `opacity`; `transform`, `translate`, `rotate` and `scale` with
+  `transform-origin`.
+- 3D: transforms flattened onto the page as Chromium does, or seen in
+  perspective (the parent's `perspective` and `perspective-origin`, or
+  `perspective()`); boxes sharing one 3D space with `transform-style:
+  preserve-3d`, drawn back to front; `backface-visibility`.
+- `filter`: `blur`, `drop-shadow`, `brightness`, `contrast`, `saturate`,
+  `grayscale`, `sepia`, `invert`, `hue-rotate`, `opacity`.
+- `mix-blend-mode` (every mode) and `isolation`.
+- `clip-path` with `inset()`, `rect()`, `xywh()`, `circle()`, `ellipse()`,
+  `polygon()`, `path()` and boxes.
+- Masks: `mask-image` with gradients or pictures, `mask-size`,
+  `-position`, `-repeat`, `-origin`, `-clip`, `-composite` and `-mode`, the
+  `mask` shorthand, and the `-webkit-` names.
+- Gradients in any color space (`in oklab`), dithered as Chromium dithers
+  them.
+
+## Lists and generated content
+
+- `::before` and `::after` with `content` (strings, `attr()`, quotation
+  marks, `<q>`'s too), laid out like any element: inline, as blocks, flex
+  or grid items, positioned overlays.
+- List markers placed and sized as Chromium draws them: discs, circles and
+  squares, numbers (decimal, with a leading zero, roman, alphabetic, Greek)
+  and strings, outside or inside the item, numbered by the list's `start`
+  and `reversed` and the items' `value`, styled by `::marker` (Tailwind's
+  `marker:`).
+
+## Pictures
+
+- `<img>` with `object-fit`, `object-position` and `image-rendering:
+  pixelated` (or `crisp-edges`).
+- PNG, JPEG, WebP, GIF, AVIF; scaled up bilinearly, shrunk from copies
+  halved as often as fits, as Chromium does.
+- SVG files drawn as vectors, in an `<img>` or as a background or mask
+  picture, sized and fitted as Chromium does.
+
+## Inline SVG
+
+- Shapes, paths, groups, nested viewports, transforms; strokes with caps,
+  joins, miters and dashes; `paint-order`.
+- Linear and radial gradients (with focal points), clip paths, masks,
+  `<use>`, `<symbol>` and `<image>`.
+- Text with `<tspan>`s, `text-anchor` and `dominant-baseline`.
+- Filters: blurs, glows and shadows (`feDropShadow`, the same made of
+  primitives, Figma's), color matrices, CSS's filter functions.
+- Style sheet rules and Tailwind classes on the elements in it; CSS
+  transforms about `transform-origin`.
+
+## Canvas
+
+`<canvas>` with its 2D context:
+
+- Paths (arcs, curves, `roundRect`, `Path2D`, SVG path data too), fills and
+  strokes (caps, joins, miters, dashes), transforms.
+- Linear, radial and conic gradients, clips, `globalAlpha` and the
+  composite operations.
+- Text: `fillText` (with `textAlign`, `textBaseline`, `maxWidth`,
+  `letterSpacing`) and `measureText`, whose numbers are Chromium's to the
+  font unit.
+- Pictures: `drawImage` of a `new Image()`, an `<img>`, another canvas or an
+  `OffscreenCanvas`, whole or in part, with `imageSmoothingEnabled` and
+  `imageSmoothingQuality`, sampled and shrunk as Chromium draws them.
+- Video frames (`onVideoFrame` of `<OffthreadVideo>` and `<Video>`, in
+  Chromium's colors for each).
+- `filter`, with every CSS filter function.
+
+A picture set as `src` is read at once (one that can't be had stops the
+render) and its `load` fires on the next turn, an `<img>`'s `onLoad` too.
+
+## Video and sound
+
+See the [guide](guide.md#video-and-sound): `<Video>`, `<OffthreadVideo>` and
+`<Audio>`, with Remotion's colors and Remotion's mix.
+
+## What stops a render
+
+These stop the render with an error that names what and where. Most are
+planned; none is drawn wrong instead.
+
+**Layout and CSS**
+
+- Floats, multi-column layout, `subgrid`, `masonry`.
+- Hyphenation (a line broken at a soft hyphen, `hyphens: auto`);
+  `min-content` and other keywords in `min-` and `max-` sizes.
+- CSS animations (`@keyframes`): they run on a clock, not on the frame.
+- Counters (`counter()` in `content`, `counter-reset` and the rest),
+  pictures in `content`, `::first-line`, `::first-letter`; list markers
+  that are pictures or of other counter styles.
+- Boxes in `preserve-3d` that cut through each other; a box in perspective
+  that passes behind the viewer.
+- More of vertical writing: boxes, flex or grid inside vertical text,
+  several lines of `vertical-lr`, `text-combine-upright`.
+- `text-spacing-trim: space-first` and `trim-start`.
+- Background or mask pictures ngm can't draw (`image-set()`,
+  `cross-fade()`), `clip-path: url(#…)` and `filter: url(#…)` outside an
+  `<svg>`.
+- A gradient of more than 168 color stops.
+- Elements Chromium draws with the system's look: form controls, a
+  `<button>` with no background or border of its own.
+
+**SVG**
+
+- `<textPath>`, a `<tspan>` placed on its own, `<foreignObject>`, markers,
+  patterns, SVG's own animations (`<animate>`).
+- Filter primitives ngm doesn't draw (`feTurbulence`, `feMorphology`,
+  `feComponentTransfer`, lighting, displacement) or combines differently
+  (more than one shadow under one picture, inner shadows).
+
+**Canvas**
+
+- `strokeText`; a font sized or weighted from the canvas element's (`2em`,
+  `larger`, `bolder`), small-caps, right-to-left text.
+- Patterns (`createPattern`), shadows (`shadowBlur`…), SVG filters
+  (`url()`), an SVG picture or an ImageBitmap drawn on a canvas,
+  `isPointInPath`.
+- Reading pixels back (`getImageData`, `toDataURL`): ngm draws on the GPU
+  after the frame is made.
+- WebGL.
+
+**Code**
+
+- What needs the page laid out: `getBoundingClientRect`, `offsetWidth`,
+  `getBBox`, `getTotalLength`; `element.animate()`; scrolling.
+- `@remotion/*` packages other than `@remotion/google-fonts` and
+  `@remotion/fonts`.
+
+## Tests
+
+| Area | Test |
+|---|---|
+| CSS features, one tile each | [`Features.tsx`](../bench/remotion/src/Features.tsx) |
+| Tailwind 4 and 3, lucide-react, clsx, tailwind-merge | [`bench/tailwind`](../bench/tailwind), [`bench/tailwind3`](../bench/tailwind3) |
+| Web fonts, Google Fonts, `@remotion/fonts` | [`bench/fonts`](../bench/fonts) |
+| Font families, fallback, synthesized bold and italic | [`Families.tsx`](../bench/data/src/Families.tsx), [`Fallback.tsx`](../bench/remotion/src/Fallback.tsx) |
+| Text: weight, size, spacing | [`Typography.tsx`](../bench/remotion/src/Typography.tsx) |
+| Line breaking, line heights | [`Breaks.tsx`](../bench/remotion/src/Breaks.tsx), [`Leading.tsx`](../bench/remotion/src/Leading.tsx) |
+| Text decorations | [`Decorations.tsx`](../bench/remotion/src/Decorations.tsx) |
+| Vertical text, CJK punctuation | [`Vertical.tsx`](../bench/remotion/src/Vertical.tsx), [`Punctuation.tsx`](../bench/remotion/src/Punctuation.tsx) |
+| Blend modes, masks, gradients | [`Compositing.tsx`](../bench/remotion/src/Compositing.tsx) |
+| Containing blocks, z-index | [`Positioning.tsx`](../bench/remotion/src/Positioning.tsx) |
+| `clip-path` | [`Clipping.tsx`](../bench/remotion/src/Clipping.tsx) |
+| Transforms, perspective, `preserve-3d` | [`Transforms.tsx`](../bench/remotion/src/Transforms.tsx), [`Perspective.tsx`](../bench/remotion/src/Perspective.tsx) |
+| Borders and outlines | [`Borders.tsx`](../bench/remotion/src/Borders.tsx) |
+| Grids by name, `order` | [`Grids.tsx`](../bench/remotion/src/Grids.tsx) |
+| `::before`, `::after`, list markers | [`Generated.tsx`](../bench/remotion/src/Generated.tsx), [`Lists.tsx`](../bench/remotion/src/Lists.tsx) |
+| The composition's own layout | [`Stage.tsx`](../bench/remotion/src/Stage.tsx) |
+| Pictures, SVG files as backgrounds | [`Pictures.tsx`](../bench/remotion/src/Pictures.tsx), [`Patterns.tsx`](../bench/remotion/src/Patterns.tsx) |
+| Inline SVG | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx) |
+| Canvas | [`Canvas.tsx`](../bench/remotion/src/Canvas.tsx), [`CanvasText.tsx`](../bench/remotion/src/CanvasText.tsx), [`CanvasImages.tsx`](../bench/remotion/src/CanvasImages.tsx), [`CanvasFilters.tsx`](../bench/remotion/src/CanvasFilters.tsx) |
+| Video, sound, video frames on a canvas | [`bench/media`](../bench/media) (`./make-assets.sh` makes its files) |
+| Data, `fetch`, `calculateMetadata`, charts | [`bench/data`](../bench/data) |
+| Scenes for speed | [`Cards.tsx`](../bench/remotion/src/Cards.tsx), [`Dense.tsx`](../bench/remotion/src/Dense.tsx) |
