@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, TryRecvError, channel, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 use vello::wgpu;
@@ -492,7 +492,16 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
                         let next = if held.is_none() {
                             work_rx.lock().unwrap().recv().ok()
                         } else {
-                            let polled = work_rx.lock().unwrap().try_recv();
+                            // A thread that holds the queue is waiting for
+                            // work, so there is none for this one either.
+                            // Waiting for the lock with a frame held waited
+                            // for ever: the encoders take frames in order,
+                            // and work comes only as they take them.
+                            let polled = match work_rx.try_lock() {
+                                Ok(rx) => rx.try_recv(),
+                                Err(TryLockError::WouldBlock) => Err(TryRecvError::Empty),
+                                Err(TryLockError::Poisoned(e)) => panic!("{e}"),
+                            };
                             match polled {
                                 Ok(w) => Some(w),
                                 Err(TryRecvError::Disconnected) => None,
