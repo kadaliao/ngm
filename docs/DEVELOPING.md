@@ -243,8 +243,10 @@ find the next one:
 4. Then a bench composition from the probe (`bench/remotion/src/`, a row
    in the table) and the rule written up below. `bench/media` needs its files
 made first (`./make-assets.sh`, needs ffmpeg). Speed: `python3 bench/run.py`
-(Remotion tuned: `--concurrency=8 --gl=angle`). Timings on a busy machine
-are noise: look at `uptime` first.
+(Remotion tuned: `--concurrency=8 --gl=angle`) and `bench/resources.py`,
+then `bench/chart.py` and `bench/docs.py`, which write the README's chart
+and docs/benchmark*.md (their words are in bench/docs/). Timings on a busy
+machine are noise: look at `uptime` first.
 
 ## Things learned the hard way
 

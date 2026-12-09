@@ -3,6 +3,9 @@
 
     python3 bench/resources.py [--scene cards|dense] [--only ngm|project|remotion]
 
+Prints a table and keeps it in out/bench/<scene>/resources.json (with
+--only, over the other configurations' rows of the last), for bench/docs.py.
+
 Runs each configuration once and samples its whole process tree (for
 Remotion: Node, Chromium and its helpers, ffmpeg) about every 100 ms. Peak
 memory is the largest total `phys_footprint` seen at once (from
@@ -13,13 +16,14 @@ less than a sample apart can be missed, so both are lower bounds.
 """
 
 import argparse
+import json
 import os
 import subprocess
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from run import CONFIGS, OUT, SCENE, SCENES, command  # noqa: E402
+from run import CONFIGS, OUT, SCENE, SCENES, command, merged  # noqa: E402
 
 
 def seconds(t):
@@ -86,12 +90,19 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     print("| | time | peak memory | CPU time |")
     print("|---|---:|---:|---:|")
+    rows = []
     for kind in kinds:
         for i, (label, args) in enumerate(CONFIGS[kind]):
             out = os.path.join(OUT, f"res-{kind}-{i}.mp4")
             cmd, cwd = command(kind, args, out)
             t, mb, cpu = measure(cmd, cwd)
+            rows.append({"label": label, "seconds": t, "mb": mb, "cpu": cpu})
             print(f"| {label} | {t:.1f} s | {mb:.0f} MB | {cpu:.1f} s |", flush=True)
+    # Kept for bench/docs.py; with --only, over the other rows of the last.
+    path = os.path.join(OUT, "resources.json")
+    rows, _ = merged(path, kinds, rows, {})
+    with open(path, "w") as f:
+        json.dump({"scene": SCENE, "results": rows}, f, indent=2)
 
 
 if __name__ == "__main__":

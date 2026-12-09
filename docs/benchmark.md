@@ -3,8 +3,7 @@
 **English** · [简体中文](benchmark.zh-CN.md)
 
 How fast ngm renders, what it costs the machine, and how close its picture
-is to Remotion's. Every number here was measured on one machine: Apple M2
-(8 cores, base model), macOS 27.3, Remotion 4.0.549, December 2026.
+is to Remotion's. Every number here was measured on one machine: Apple M2 (8 cores), macOS 27.3, Remotion 4.0.549, December 2026.
 
 - [The scenes](#the-scenes)
 - [Speed](#speed)
@@ -67,9 +66,9 @@ Rendering the same Remotion project with the same encoder, ngm is
 2.6× and 2.8× as fast as tuned Remotion.
 
 Part of every Remotion time is a fixed cost: starting it (the browser and its
-tabs) took 2.2 s, measured by rendering a single frame, against about
-0.1 s for ngm. On long videos, expect the ratios to move toward the
-frames-per-second ones.
+tabs) took 2.2 s, measured by rendering a single frame; ngm's still of a
+frame took 0.2 s, start to finish. On long videos, expect the ratios to
+move toward the frames-per-second ones.
 
 These are ngm's defaults. With `--exact`, which draws color filters and
 gradients exactly as Chromium does (each a level or so of 255 apart
@@ -125,8 +124,7 @@ File size and PSNR (against a near-lossless render from the same renderer, see [
 | | ngm | Remotion |
 |---|---|---|
 | What it installs | one 25 MB executable | `node_modules` of over 700 MB, 459 MB of it Chrome Headless Shell |
-| Startup | 0.1 s | 2.2 s (opening the browser and its tabs) |
-| One frame | 0.4 s (`ngm still`, to PNG) | about 2.2 s (a one-frame render) |
+| One frame | 0.2 s (`ngm still`, to PNG) | about 2.2 s (a one-frame render) |
 | Color tags | BT.709, the standard for HD video | none by default (`--color-space=bt709` adds them) |
 | License | MIT or Apache-2.0, for everyone | source-available: free for individuals, non-profits and companies of up to three people; larger for-profit companies need a paid company license |
 
@@ -141,9 +139,8 @@ an error at anything else.
 
 ngm is checked against Remotion's own Chromium frame by frame: 34 test
 compositions, each drawing one area (text, borders, blend modes, 3D, canvas,
-video…) case by case, rendered by both and compared pixel by pixel. All are
-within 1/255 on average (0.8 with `--exact`), most within 0.3. The current
-number for each is in
+video…) case by case, rendered by both and compared pixel by pixel.
+All 34 are within 1/255 on average (0.8 with `--exact`), most within 0.3. The current number for each is in
 [the table in DEVELOPING.md](DEVELOPING.md#checking-against-remotion), which
 is updated with every change that moves one; [What's supported](support.md#tests)
 says which test covers what.
@@ -178,9 +175,12 @@ The two speed scenes themselves: ngm's render of the Cards project is within 0.7
 cargo build --release
 (cd bench/remotion && npm install)
 python3 bench/run.py --scene cards          # or dense; --runs N, --only ngm|project|remotion
-python3 bench/resources.py --scene dense    # CPU time and peak memory
+python3 bench/resources.py --scene cards    # CPU time and peak memory; dense too
 python3 bench/chart.py                      # the README's chart, from the last runs
+python3 bench/docs.py                       # this page and its Chinese one
 ```
 
-`run.py` prints a table like the ones above and keeps the details in
-`out/bench/<scene>/results.json`.
+`run.py` and `resources.py` print tables like the ones above and keep the
+details in `out/bench/<scene>/`; with `--only`, they keep the other
+configurations' last rows. `docs.py` writes this page from those and from
+the table in DEVELOPING.md, its words from `bench/docs/`.

@@ -22,7 +22,7 @@ ngm render MyComp            # instead of: npx remotion render MyComp
 
 - **Fast.** Whole videos render about twice as fast as Remotion tuned to its
   fastest settings, and 3 to 6× as fast as its defaults; scenes written with
-  ngm's own drawing API, 2.6 to 2.8×. A frame to PNG takes 0.4 s, where
+  ngm's own drawing API, 2.6 to 2.8×. A frame to PNG takes 0.2 s, where
   Remotion needs 2.2 s to start its browser.
 - **The same picture.** Checked against Remotion's own Chromium on 34 test
   compositions: every one within 1/255 on average, most within 0.3. Text,
@@ -56,7 +56,7 @@ ngm render MyComp            # instead of: npx remotion render MyComp
 | Render time, x264 | **5.7 s** | 11.3 s |
 | CPU time, hardware encoder | **10.1 s** | 30.1 s |
 | Peak memory, hardware encoder | **0.7 GB** | 3.3 GB |
-| One frame | **0.4 s** | 2.2 s |
+| One frame | **0.2 s** | 2.2 s |
 | What it installs | **one 25 MB file** | over 700 MB |
 
 ngm renders the same Remotion project here, unchanged. Apple M2, base

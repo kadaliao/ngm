@@ -19,7 +19,7 @@ ngm render MyComp            # 原来是：npx remotion render MyComp
 
 ## 为什么用 ngm
 
-- **快。** 整段视频的渲染速度约是调到最快的 Remotion 的两倍，是 Remotion 默认设置的 3 到 6 倍；用 ngm 自己的绘图 API 写的场景是 2.6 到 2.8 倍。一帧存成 PNG 只要 0.4 秒，而 Remotion 光启动浏览器就要 2.2 秒。
+- **快。** 整段视频的渲染速度约是调到最快的 Remotion 的两倍，是 Remotion 默认设置的 3 到 6 倍；用 ngm 自己的绘图 API 写的场景是 2.6 到 2.8 倍。一帧存成 PNG 只要 0.2 秒，而 Remotion 光启动浏览器就要 2.2 秒。
 - **画面一样。** 用 34 个测试合成和 Remotion 自带的 Chromium 逐像素对比：每个的平均差都在 1/255 以内，多数在 0.3 以内。文字、字体、渐变、滤镜、视频颜色都照着 Chromium 实测过、对齐过；加上 `--exact`，颜色滤镜和渐变也能对齐到最后一个色阶，只是会慢一些。
 - **项目原样能用。** React 19，Tailwind 3 和 4，CSS 文件和 CSS Modules，npm 包，Web 字体和 Google Fonts，视频和音频，SVG，`<canvas>`。`import { … } from "remotion"` 照常写。
 - **省机器。** 绘制、特效和颜色转换都在 GPU 上做，帧不经拷贝直接交给硬件编码器。用硬件编码器渲染 20 秒 1080p 只花 3 到 10 秒 CPU 时间，同样设置下调优后的 Remotion 要 23 到 30 秒；内存只要它的三分之一到五分之一。渲染时可以照常干活，也可以同时渲染好几个视频。
@@ -39,7 +39,7 @@ ngm render MyComp            # 原来是：npx remotion render MyComp
 | 渲染耗时，x264 | **5.7 秒** | 11.3 秒 |
 | CPU 时间，硬件编码 | **10.1 秒** | 30.1 秒 |
 | 内存峰值，硬件编码 | **0.7 GB** | 3.3 GB |
-| 单独一帧 | **0.4 秒** | 2.2 秒 |
+| 单独一帧 | **0.2 秒** | 2.2 秒 |
 | 安装内容 | **一个 25 MB 的文件** | 700 多 MB |
 
 这里 ngm 渲染的是同一个 Remotion 项目，没做任何改动。测试机是基础款 Apple M2，测法和全部数字见[性能对比](docs/benchmark.zh-CN.md)。

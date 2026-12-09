@@ -2,7 +2,7 @@
 
 [English](benchmark.md) · **简体中文**
 
-这一页讲 ngm 渲染有多快、占用多少机器资源，以及画面和 Remotion 有多接近。所有数字都在同一台机器上测得：Apple M2（8 核，基础款），macOS 27.3，Remotion 4.0.549，2026 年 12 月。
+这一页讲 ngm 渲染有多快、占用多少机器资源，以及画面和 Remotion 有多接近。所有数字都在同一台机器上测得：Apple M2（8 核），macOS 27.3，Remotion 4.0.549，2026 年 12 月。
 
 - [场景](#场景)
 - [速度](#速度)
@@ -45,7 +45,7 @@ Remotion 跑两种设置：**默认设置**，以及**调优后**的设置：在
 
 用同一个编码器渲染同一个 Remotion 项目，用 x264 时 ngm 的速度是调优后 Remotion 的 1.9 倍和 2.0 倍（cards、dense），用 VideoToolbox 时是 1.8 倍和 2.0 倍。和 Remotion 的默认设置比，是 3.5 倍和 6.1 倍。用 ngm 绘图 API 写的场景，速度是调优后 Remotion 的 2.6 倍和 2.8 倍。
 
-Remotion 的每个耗时里都有一笔固定开销：启动（打开浏览器和标签页）要 2.2 秒，这是渲染单独一帧测得的；ngm 约 0.1 秒。视频越长，倍数越接近按每秒帧数算的倍数。
+Remotion 的每个耗时里都有一笔固定开销：启动（打开浏览器和标签页）要 2.2 秒，这是渲染单独一帧测得的；ngm 存一帧静帧从头到尾只要 0.2 秒。视频越长，倍数越接近按每秒帧数算的倍数。
 
 以上是 ngm 的默认设置。加上 `--exact` 时，颜色滤镜和渐变完全照 Chromium 的画法画（不加时这些地方差一个色阶左右，满分 255，见[画面](#画面)），用 VideoToolbox 渲染 Remotion 项目要 6.4 秒和 7.6 秒，默认是 4.0 秒和 5.3 秒。两个场景都在整帧上加了颜色滤镜，这正是精确模式最费时间的地方。
 
@@ -89,8 +89,7 @@ cards 场景上渲染 Remotion 项目：ngm 的 CPU 时间是 11.3 秒和 3.1 �
 | | ngm | Remotion |
 |---|---|---|
 | 安装内容 | 一个 25 MB 的可执行文件 | 超过 700 MB 的 `node_modules`，其中 459 MB 是 Chrome Headless Shell |
-| 启动 | 0.1 秒 | 2.2 秒（打开浏览器和它的标签页） |
-| 单独一帧 | 0.4 秒（`ngm still`，存成 PNG） | 约 2.2 秒（渲染一帧的视频） |
+| 单独一帧 | 0.2 秒（`ngm still`，存成 PNG） | 约 2.2 秒（渲染一帧的视频） |
 | 颜色标记 | BT.709，高清视频的标准 | 默认不带（加 `--color-space=bt709` 才有） |
 | 许可证 | MIT 或 Apache-2.0，谁都能用 | 源码可见（source-available）：个人、非营利组织和不超过三人的公司免费；规模更大的营利公司需要购买公司许可 |
 
@@ -98,7 +97,7 @@ Remotion 有而 ngm 没有的：完整的 Web 平台（全部 CSS、需要 DOM �
 
 ## 画面
 
-ngm 逐帧对照 Remotion 自带的 Chromium 检查：34 个测试合成，每个专门画一类内容（文字、边框、混合模式、3D、画布、视频……），逐种情况画出，两边各渲染一遍，再逐像素比较。所有合成的平均差都在 1/255 以内（用 `--exact` 时在 0.8 以内），多数在 0.3 以内。每个合成当前的数字在 [DEVELOPING.md 里的表](DEVELOPING.md#checking-against-remotion)里（这张表只有英文版），哪个数字一变就会更新；哪个测试覆盖什么，见[支持范围](support.zh-CN.md#测试)。
+ngm 逐帧对照 Remotion 自带的 Chromium 检查：34 个测试合成，每个专门画一类内容（文字、边框、混合模式、3D、画布、视频……），逐种情况画出，两边各渲染一遍，再逐像素比较。所有 34 个合成的平均差都在 1/255 以内（用 `--exact` 时在 0.8 以内），多数在 0.3 以内。每个合成当前的数字在 [DEVELOPING.md 里的表](DEVELOPING.md#checking-against-remotion)里（这张表只有英文版），哪个数字一变就会更新；哪个测试覆盖什么，见[支持范围](support.zh-CN.md#测试)。
 
 两个测速场景本身：ngm 渲染 Cards 项目和 Remotion 的平均差是 0.79/255，Dense 是 1.00/255；用 `--exact` 时是 0.38 和 0.58。
 
@@ -117,8 +116,9 @@ ngm 逐帧对照 Remotion 自带的 Chromium 检查：34 个测试合成，每�
 cargo build --release
 (cd bench/remotion && npm install)
 python3 bench/run.py --scene cards          # 或 dense；还有 --runs N、--only ngm|project|remotion
-python3 bench/resources.py --scene dense    # CPU 时间和内存峰值
+python3 bench/resources.py --scene cards    # CPU 时间和内存峰值；dense 也要跑
 python3 bench/chart.py                      # README 里的图表，取最近几次运行的结果
+python3 bench/docs.py                       # 本页和它的英文版
 ```
 
-`run.py` 会打印出和上面类似的表格，详细数据保存在 `out/bench/<scene>/results.json`。
+`run.py` 和 `resources.py` 会打印出和上面类似的表格，详细数据保存在 `out/bench/<scene>/`；加了 `--only` 时，其余配置沿用上一次的结果。`docs.py` 用这些数据和 DEVELOPING.md 里的对比表生成本页，文字来自 `bench/docs/` 里的模板。

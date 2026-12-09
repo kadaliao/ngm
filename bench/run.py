@@ -4,7 +4,7 @@
     python3 bench/run.py [--scene cards|dense] [--runs 5] [--only ngm|project|remotion]
 
 With --only, the other configurations' rows of the last results.json are
-kept (the chart reads all of them).
+kept (the chart and bench/docs.py read all of them).
 
 Scenes: `cards` is light: three shadowed cards and a glowing title.
 `dense` is heavy on effects: a strong full-frame blur, 24 shadowed cards,
@@ -107,6 +107,34 @@ def run(kind, args, out):
     return time.perf_counter() - t0
 
 
+def still():
+    """ngm's one frame of the Remotion project to PNG (`ngm still`), whole
+    command: the counterpart of Remotion's one-frame render."""
+    cmd = [NGM, "still", "src/index.ts", SCENES[SCENE][1], "-o", os.path.join(OUT, "still.png")]
+    t0 = time.perf_counter()
+    subprocess.run(cmd, cwd=REMOTION, check=True, stdout=subprocess.DEVNULL)
+    return time.perf_counter() - t0
+
+
+def merged(path, kinds, rows, keep):
+    """`rows` (by label) over the last ones in `path` for the configurations
+    not run, in CONFIGS order, and the last values of `keep` where now None."""
+    if not os.path.exists(path) or set(kinds) == set(CONFIGS):
+        return rows, keep
+    with open(path) as f:
+        last = json.load(f)
+    mine = {r["label"]: r for r in rows}
+    kept = {r["label"]: r for r in last["results"]}
+    order = [label for kind in CONFIGS for label, _ in CONFIGS[kind]]
+    rows = [mine.get(label) or kept[label] for label in order if label in mine or label in kept]
+    return rows, {k: v if v is not None else last.get(k) for k, v in keep.items()}
+
+
+def machine():
+    chip = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout.strip()
+    return {"chip": chip, "cores": os.cpu_count(), "macos": platform.mac_ver()[0], "date": time.strftime("%Y-%m-%d")}
+
+
 def psnr(path, reference):
     r = subprocess.run(["ffmpeg", "-i", path, "-i", reference, "-lavfi", "[0][1]psnr", "-f", "null", "-"], capture_output=True, text=True)
     m = re.search(r"average:([0-9.]+|inf)", r.stderr)
@@ -137,13 +165,16 @@ def main():
             print(f"run {r + 1}: {label}: {times[(kind, i)][-1]:.2f} s", file=sys.stderr)
 
     load = os.getloadavg()[0]
-    chip = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout.strip()
-    startup = None
+    m = machine()
+    startup = ngm_still = None
     if "remotion" in kinds:
         # Remotion's fixed cost: one frame, tuned.
         startup = statistics.median(run("remotion", [*TUNED, "--frames=0-0"], os.path.join(OUT, "one.mp4")) for _ in range(3))
         print(f"\nRemotion, one frame (startup): {startup:.2f} s")
-    print(f"\n{SCENE}: {chip}, macOS {platform.mac_ver()[0]}, 600 frames of 1920x1080 at 30 fps, median of {a.runs} (load {load:.1f} at the end)\n")
+    if "project" in kinds:
+        ngm_still = statistics.median(still() for _ in range(3))
+        print(f"\nngm still, one frame: {ngm_still:.2f} s")
+    print(f"\n{SCENE}: {m['chip']}, macOS {m['macos']}, 600 frames of 1920x1080 at 30 fps, median of {a.runs} (load {load:.1f} at the end)\n")
     print("| | time | fps | size | PSNR vs. CRF 1 |")
     print("|---|---:|---:|---:|---:|")
     results = []
@@ -155,16 +186,9 @@ def main():
         results.append({"label": label, "seconds": t, "runs": times[(kind, i)], "mb": size, "psnr": q})
         print(f"| {label} | {t:.1f} s | {600 / t:.0f} | {size:.1f} MB | {q:.1f} dB |")
     path = os.path.join(OUT, "results.json")
-    if a.only and os.path.exists(path):
-        with open(path) as f:
-            last = json.load(f)
-        mine = {r["label"]: r for r in results}
-        kept = {r["label"]: r for r in last["results"]}
-        order = [label for kind in CONFIGS for label, _ in CONFIGS[kind]]
-        results = [mine.get(label) or kept[label] for label in order if label in mine or label in kept]
-        startup = startup if startup is not None else last.get("remotion_startup")
+    results, kept = merged(path, kinds, results, {"remotion_startup": startup, "ngm_still": ngm_still})
     with open(path, "w") as f:
-        json.dump({"scene": SCENE, "chip": chip, "load": load, "remotion_startup": startup, "results": results}, f, indent=2)
+        json.dump({"scene": SCENE, **m, "load": load, **kept, "results": results}, f, indent=2)
 
 
 if __name__ == "__main__":

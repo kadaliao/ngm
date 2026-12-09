@@ -23,4 +23,7 @@ Working on it:
   learned the hard way" are kept in English only.
 - The README doesn't list per-composition numbers; they live in the table
   in DEVELOPING.md. Speed numbers (README, benchmark docs, the chart in
-  docs/images) change only after a fresh `bench/run.py`.
+  docs/images) change only after a fresh `bench/run.py` (and
+  `bench/resources.py`), then `bench/chart.py` and `bench/docs.py`.
+- docs/benchmark.md and benchmark.zh-CN.md are written by `bench/docs.py`:
+  change their words in its templates in bench/docs/, never in docs/.
