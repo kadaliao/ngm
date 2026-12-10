@@ -1421,6 +1421,9 @@ impl<'d> Builder<'d, '_> {
         if style.get("boxShadow").is_some_and(|v| v != "none") {
             return Err(format!("ngm can't draw a box shadow on an inline element yet ({}); make it `display: inline-block`", describe(el)));
         }
+        if style.get("backdropFilter").is_some_and(|v| v != "none") {
+            return Err(format!("ngm can't draw a backdrop filter on an inline element yet ({}); make it `display: inline-block`", describe(el)));
+        }
         let boxed = style.has_box();
         // `position: relative` moves what it holds where it is drawn, not
         // where it is laid out.
@@ -3679,6 +3682,45 @@ mod tests {
     }
 
     #[test]
+    fn backdrops_are_what_is_drawn_before_within_their_root() {
+        // A bar, then a box with a backdrop filter, in a faded element:
+        // that element is the backdrop root, so the backdrop is the bar
+        // alone (not the page), brought into the box's units.
+        let mut nodes = lowered(
+            r##"[{"t":"div","s":{"position":"absolute","left":20,"top":20,"width":200,"height":100,"opacity":0.5},"c":[
+                {"t":"div","s":{"position":"absolute","left":0,"top":0,"width":100,"height":100,"background":"#00f"}},
+                {"t":"div","s":{"position":"absolute","left":30,"top":0,"width":100,"height":100,"backdropFilter":"blur(10px)"}}]}]"##,
+        );
+        let page = Node::Rect { x: 0.0, y: 0.0, width: 400.0, height: 200.0, radius: 0.0, radii: None, style: display::Style { fill: Some(display::Paint::Color("#fff".into())), stroke: None, stroke_width: 1.0, opacity: 1.0, cap: None, join: None, miter: None, dash: None, dash_offset: 0.0, even_odd: false, blur: 0.0 } };
+        display::backdrops(&mut nodes, Some(page)).unwrap();
+        fn marker(nodes: &[Node]) -> Option<&display::Group> {
+            nodes.iter().find_map(|n| match n {
+                Node::Group(g) if g.mirror.is_some() => Some(g),
+                Node::Group(g) => marker(&g.children),
+                _ => None,
+            })
+        }
+        let m = marker(&nodes).expect("the backdrop");
+        assert!(m.backdrop.is_empty() && matches!(m.effects[..], [display::Effect::Blur { .. }]));
+        assert_eq!(m.mirror, Some([0.0, 0.0, 100.0, 100.0]));
+        let under = group(&m.children[0]);
+        // The box is 30px into the root: what is under it is moved back.
+        assert_eq!(under.transform().as_coeffs()[4], -30.0);
+        fn rects(nodes: &[Node], out: &mut Vec<f64>) {
+            for n in nodes {
+                match n {
+                    Node::Rect { width, .. } => out.push(*width),
+                    Node::Group(g) => rects(&g.children, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut drawn = Vec::new();
+        rects(&under.children, &mut drawn);
+        assert_eq!(drawn, [100.0], "the bar, and not the page");
+    }
+
+    #[test]
     fn background_layers_blend_among_themselves() {
         // The top layer blends with the one under it and the color, in a
         // group of their own: not with what is behind the box.
@@ -4452,4 +4494,5 @@ mod tests {
         assert!(err.contains("background-image") && err.contains("cross-fade"), "{err}");
     }
 }
+
 

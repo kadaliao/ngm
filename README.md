@@ -108,7 +108,7 @@ Left to right: Tailwind 4 with lucide-react Â· shadows under a full-frame blur Â
 | **Styles** | CSS files and CSS modules, inline styles, Tailwind 3 and 4 (the project's own), selectors, `@layer`, `@media`, nesting, custom properties |
 | **Layout** | block, flexbox, grid (named areas too), positioning and `z-index`, boxes in lines of text, vertical writing |
 | **Text** | web fonts, Google Fonts, `@remotion/google-fonts`, font fallback and line breaking as Chromium does them, `text-wrap: balance`, decorations, shadows, variable fonts, Chinese and Japanese (punctuation trimming, vertical text) |
-| **Effects** | 2D and 3D transforms, perspective and `preserve-3d`, filters, blend modes, `clip-path`, masks, gradients in any color space, shadows |
+| **Effects** | 2D and 3D transforms, perspective and `preserve-3d`, filters and backdrop filters, blend modes, `clip-path`, masks, gradients in any color space, shadows |
 | **Pictures and media** | PNG, JPEG, WebP, GIF, AVIF, SVG files; video (H.264, HEVC, ProRes, VP8, VP9, AV1) in Remotion's colors; sound mixed to AAC |
 | **Output** | H.264 and HEVC MP4, ProRes MOV, GIF, PNG frames; transparent as ProRes 4444, HEVC with alpha, GIF or PNG (`--transparent`) ([which](docs/guide.md#output)) |
 | **Graphics** | inline SVG (gradients, patterns, clip paths, masks, filters, noise, text), `<canvas>` 2D (paths, text, pictures, video frames, filters, shadows, patterns) |

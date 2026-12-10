@@ -800,6 +800,20 @@ pub struct Group {
     /// pixelated`).
     #[serde(default)]
     pub pixelated: bool,
+    /// A box's `backdrop-filter`: until `backdrops` fills it in, a group
+    /// of nothing that stands where the box's backdrop is drawn (under
+    /// its background, inside its opacity), with these effects.
+    #[serde(default)]
+    pub backdrop: Vec<Effect>,
+    /// The outermost group of a box with a backdrop filter: what is under
+    /// it is drawn without the groups around it from here in.
+    #[serde(default)]
+    pub holds_backdrop: bool,
+    /// Its effects read the content past this rectangle of its own units,
+    /// [x0, y0, x1, y1], as the content inside it mirrored there (a
+    /// backdrop filter's edges, as Skia's mirror tiling has them).
+    #[serde(default)]
+    pub mirror: Option<[f64; 4]>,
     #[serde(default)]
     pub children: Vec<Node>,
 }
@@ -861,6 +875,39 @@ impl Group {
             tiles: None,
             linear: false,
             pixelated: false,
+            backdrop: Vec::new(),
+            holds_backdrop: false,
+            mirror: None,
+            children,
+        }
+    }
+
+    /// A copy of it holding `children` instead of its own.
+    pub fn shell(&self, children: Vec<Node>) -> Group {
+        Group {
+            x: self.x,
+            y: self.y,
+            rotate: self.rotate,
+            scale: self.scale,
+            origin_x: self.origin_x,
+            origin_y: self.origin_y,
+            opacity: self.opacity,
+            effects: self.effects.clone(),
+            colors: self.colors.clone(),
+            matrix: self.matrix,
+            project: self.project,
+            clip: self.clip.clone(),
+            mask: self.mask.clone(),
+            luminance: self.luminance,
+            blend: self.blend.clone(),
+            isolate: self.isolate,
+            bitmap: self.bitmap,
+            tiles: self.tiles,
+            linear: self.linear,
+            pixelated: self.pixelated,
+            backdrop: self.backdrop.clone(),
+            holds_backdrop: self.holds_backdrop,
+            mirror: self.mirror,
             children,
         }
     }
@@ -888,6 +935,112 @@ impl Group {
             * Affine::scale(self.scale)
             * Affine::translate(-origin)
     }
+}
+
+/// Puts in each backdrop filter's place (`Group::backdrop`) what was drawn
+/// before it, filtered, as Chromium draws a `backdrop-filter`: everything
+/// before the box within its backdrop root (the nearest group around it
+/// that has opacity, effects, a mask, blending, a `clip-path`, is in
+/// perspective, or holds a backdrop itself; else the frame, `page` under
+/// it all), cut to the box (`mirror`: its edges mirrored for the
+/// effects), worked on, and drawn where the box's backdrop goes, inside
+/// its opacity, clips and mask. In document order, so one backdrop sees
+/// the ones before it. A box in perspective, or in a box in perspective,
+/// is an error: what is behind it would have to be projected back.
+pub fn backdrops(nodes: &mut Vec<Node>, page: Option<Node>) -> Result<(), String> {
+    fn find(nodes: &[Node], path: &mut Vec<usize>) -> bool {
+        for (i, n) in nodes.iter().enumerate() {
+            let Node::Group(g) = n else { continue };
+            path.push(i);
+            if !g.backdrop.is_empty() || find(&g.children, path) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+    fn at<'a>(nodes: &'a [Node], path: &[usize]) -> &'a Group {
+        let Node::Group(g) = &nodes[path[0]] else { unreachable!("paths lead through groups") };
+        if path.len() == 1 { g } else { at(&g.children, &path[1..]) }
+    }
+    fn at_mut<'a>(nodes: &'a mut [Node], path: &[usize]) -> &'a mut Group {
+        let Node::Group(g) = &mut nodes[path[0]] else { unreachable!("paths lead through groups") };
+        if path.len() == 1 { g } else { at_mut(&mut g.children, &path[1..]) }
+    }
+    // Where a filled-in backdrop draws in the frame (its box), for one
+    // whose units are taken there by `t`.
+    fn drawn_at(g: &Group, t: Affine) -> Option<Rect> {
+        let [x0, y0, x1, y1] = g.mirror?;
+        (g.backdrop.is_empty() && !g.effects.is_empty()).then(|| (t * g.transform()).transform_rect_bbox(Rect::new(x0, y0, x1, y1)))
+    }
+    // `nodes`, whose units `t` takes into the frame, without the backdrops
+    // in them that draw nowhere near `near` (a backdrop holds a copy of
+    // what is before it, so a page of them would hold copies of copies).
+    fn copy(nodes: &[Node], t: Affine, near: Rect) -> Vec<Node> {
+        let mut out = Vec::with_capacity(nodes.len());
+        for n in nodes {
+            match n {
+                Node::Group(g) if g.flat() => out.push(n.clone()),
+                Node::Group(g) => match drawn_at(g, t) {
+                    Some(r) if !r.overlaps(near) => {}
+                    Some(_) => out.push(n.clone()),
+                    None => out.push(Node::Group(g.shell(copy(&g.children, t * g.transform(), near)))),
+                },
+                _ => out.push(n.clone()),
+            }
+        }
+        out
+    }
+    // What is drawn before `path` in `list`: the nodes before it, and the
+    // group it goes through with what is before it in there.
+    fn before(list: &[Node], path: &[usize], t: Affine, near: Rect) -> Vec<Node> {
+        let i = path[0];
+        let mut out = copy(&list[..i], t, near);
+        if path.len() > 1 {
+            if let Node::Group(g) = &list[i] {
+                out.push(Node::Group(g.shell(before(&g.children, &path[1..], t * g.transform(), near))));
+            }
+        }
+        out
+    }
+    let roots = |g: &Group| {
+        g.opacity < 1.0 || !g.effects.is_empty() || !g.colors.is_empty() || g.mask.is_some() || g.blend.is_some() || g.flat() || g.holds_backdrop || g.clip.as_ref().is_some_and(|c| c.path.is_some())
+    };
+    let mut path = Vec::new();
+    while find(nodes, &mut path) {
+        if (1..path.len()).any(|d| at(nodes, &path[..d]).flat()) {
+            return Err("ngm can't draw a `backdrop-filter` on a box in perspective, or inside one, yet: turn it in 2D (`rotate()`, `scale()`), or leave the backdrop filter off while it turns in 3D".into());
+        }
+        // The groups around the marker, outermost first: `path[..d]` leads
+        // to each. Those of the box itself (from its outermost) don't count.
+        let own = (1..path.len()).rev().find(|&d| at(nodes, &path[..d]).holds_backdrop).unwrap_or(path.len());
+        let root = (1..own).rev().find(|&d| roots(at(nodes, &path[..d])));
+        let (list, rest): (&[Node], &[usize]) = match root {
+            Some(d) => (&at(nodes, &path[..d]).children, &path[d..]),
+            None => (nodes, &path[..]),
+        };
+        // From the frame to the root's units, and from those to the marker's.
+        let start = root.unwrap_or(0) + 1;
+        let outside = (1..start).fold(Affine::IDENTITY, |t, d| t * at(nodes, &path[..d]).transform());
+        let into = (start..=path.len()).fold(Affine::IDENTITY, |t, d| t * at(nodes, &path[..d]).transform());
+        // What the backdrop can read: its box, and as far as its effects
+        // reach from it (in the marker's units, made the frame's).
+        let marker = at(nodes, &path);
+        let frame = outside * into;
+        let reach: f64 = marker.backdrop.iter().map(Effect::reach).sum::<f64>() * frame.as_coeffs()[..4].iter().fold(0.0f64, |m, v| m.max(v.abs())) * 2.0 + 2.0;
+        let near = marker.mirror.map_or(Rect::ZERO, |[x0, y0, x1, y1]| frame.transform_rect_bbox(Rect::new(x0, y0, x1, y1))).inflate(reach, reach);
+        let mut drawn = before(list, rest, outside, near);
+        if root.is_none() {
+            drawn.splice(0..0, page.clone());
+        }
+        let mut under = Group::of(drawn);
+        under.matrix = Some(into.inverse().as_coeffs());
+        let marker = at_mut(nodes, &path);
+        marker.effects = std::mem::take(&mut marker.backdrop);
+        marker.children = vec![Node::Group(under)];
+        path.clear();
+    }
+    Ok(())
 }
 
 /// Whether something in `nodes` blends with what is under it outside any

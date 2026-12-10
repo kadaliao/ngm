@@ -272,6 +272,7 @@ way are fine; update the table.
 | Lottie | bench/remotion | 45 | 0.23 | 0.17 |
 | Badges | bench/remotion | 0 | 0.08 | 0.08 |
 | Layers | bench/remotion | 0 | 0.62 | 0.55 |
+| Glass | bench/remotion | 0 | 0.57 | 0.50 |
 
 By default the largest are Motifs, Dense and Cards: a filter over the
 whole frame folded into the colors, gradients from samples, the whole
@@ -624,6 +625,29 @@ machine are noise: look at `uptime` first.
   when fewer. The same for an inline element's background on each of
   its lines, which until then gave every layer the whole list of sizes,
   positions and repeats. Layers: within 0.45/255 a mode.
+- **`backdrop-filter` is what was drawn before the box, filtered**
+  (`paint.rs` puts a marker group, `Group::backdrop`, first in the box's
+  group, inside its opacity, clips and mask; `display::backdrops` fills
+  it in, in `Painter::prepare`), measured. What is behind is what was
+  drawn before it within its backdrop root: the nearest group around
+  the box (not its own) with opacity, effects, a mask, blending, a
+  `clip-path`, in perspective, or holding a backdrop itself; else the
+  frame, the page's color under it. That is copied into the marker,
+  under the inverse of the transforms on the way down, without earlier
+  backdrops that draw nowhere near it (each holds a copy of what is
+  before it: seven overlapping cards held 2⁷ layers). It is cut to the
+  box: a bar 5px outside doesn't reach in. Past the box's edges the
+  effects read it mirrored (Skia's mirror tiling: a 10px bar on the
+  inside of an edge is 85 where it meets it, 81 by the model, about 40
+  clamped or transparent): `Group::mirror`, which the Load pass folds
+  (`fold` in effects.wgsl); a box turned other than upright is drawn
+  flat and warped as a displacement is, so it mirrors in its own axes
+  (in the frame's, a turned card read what was beside it in its
+  corners: 98 where Chromium has 157). The blur scales with the box;
+  the result is cut to the rounded border box, faded with the box. An
+  effect group with a clip had the clip cut down to what its children
+  cover, not their reach: a blur inside a faded root stopped a pixel
+  past the bar it blurred. Glass: seven cards, within 0.6/255.
 - **Every Vello layer isolates, clip layers too**, but CSS's `overflow`
   clip doesn't: something blending inside it blends with what is under
   the clipping box. `emit` holds such clips back (`Painter::held`): what
@@ -1576,7 +1600,11 @@ machine are noise: look at `uptime` first.
   the cells beside it, as gray bars across other boxes' shadows. And
   glyphs in a smaller cell are grown as for the frame (`Text::coarse`):
   by the cell's pixels, a 140px word at a quarter size came out 0.87px
-  bolder each way, its shadow 3/255 denser.
+  bolder each way, its shadow 3/255 denser. Gradients are sampled at
+  the cell's pixel centers, so hard-edged stripes a few cell pixels
+  wide gain or lose a pixel of a color by where they fall: under a
+  strong blur their average is a few levels off (Chromium's downsampled
+  blur aliases them too, its own way).
 - **Gradients, measured from Chromium** (`vendor/vello_shaders`,
   `render::raster_rows`). A pixel's color is mixed from the two stops
   around it at its center, unrounded, the stops held in 8 bits first

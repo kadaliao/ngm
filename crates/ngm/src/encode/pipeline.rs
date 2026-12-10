@@ -219,7 +219,7 @@ impl Drawer {
             Frame::Nodes(nodes) => nodes,
             Frame::Dom(dom) => dom::lower(&dom, &mut self.painter.text, &self.assets, &self.styles, self.size.0, self.size.1).map_err(|e| format!("frame {frame}: {e}"))?,
         };
-        self.painter.prepare(&mut nodes);
+        self.painter.prepare(&mut nodes).map_err(|e| format!("frame {frame}: {e}"))?;
         Ok(nodes)
     }
 

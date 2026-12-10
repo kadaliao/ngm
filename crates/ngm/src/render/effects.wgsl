@@ -97,11 +97,29 @@ fn store(p: vec2u, c: vec4f) {
     textureStore(dst, vec2i(p) + vec2i(k.origins.zw), c);
 }
 
-// The source atlas to premultiplied working values.
+// `v` folded into [lo, hi) as a mirror repeats: lo - 1 is lo, hi is
+// hi - 1 (Skia's mirror tiling).
+fn fold(v: i32, lo: i32, hi: i32) -> i32 {
+    let n = hi - lo;
+    if n <= 0 { return lo; }
+    var t = (v - lo) % (2 * n);
+    if t < 0 { t += 2 * n; }
+    if t >= n { t = 2 * n - 1 - t; }
+    return lo + t;
+}
+
+// The source atlas to premultiplied working values; with params.y, what
+// is past the rectangle aux holds (x0, y0, x1, y1) read from inside it,
+// mirrored.
 @compute @workgroup_size(16, 16)
 fn load_layer(@builtin(global_invocation_id) id: vec3u) {
     if outside(id) { return; }
-    let c = load(vec2i(id.xy));
+    var q = vec2i(id.xy);
+    if k.params.y > 0.5 {
+        let r = vec4i(k.aux);
+        q = vec2i(fold(q.x, r.x, r.z), fold(q.y, r.y, r.w));
+    }
+    let c = load(q);
     // params.x: its alpha made all or nothing, black (what casts a hard
     // shadow, as Figma's `hardAlpha`).
     if k.params.x > 0.5 {

@@ -67,6 +67,7 @@
 - `opacity`；`transform`、`translate`、`rotate` 和 `scale`，支持 `transform-origin`。
 - 3D：变换和 Chromium 一样压平到页面上，或者以透视呈现（父元素的 `perspective` 和 `perspective-origin`，或 `perspective()`）；用 `transform-style: preserve-3d` 共享同一个 3D 空间的盒子，从后往前画；`backface-visibility`。
 - `filter`：`blur`、`drop-shadow`、`brightness`、`contrast`、`saturate`、`grayscale`、`sepia`、`invert`、`hue-rotate`、`opacity`；用 `url(#id)` 引用的 SVG 滤镜（ngm 能画的那些，见下文），包括两个方向模糊量不同的模糊（`stdDeviation="0 8"`，运动模糊），可以单独用，也可以和滤镜函数写在一个列表里（`url(#a) blur(2px)`）。
+- `backdrop-filter`，支持滤镜函数（毛玻璃效果，Tailwind 的 `backdrop-blur`）：盒子后面的内容，边缘按镜像处理，跟着盒子旋转、缩放，画在它的背景下面，也受它的透明度影响。
 - `mix-blend-mode`（所有混合模式）和 `isolation`；`background-blend-mode`，每层背景和它下面的背景层及背景色混合。
 - `clip-path`，支持 `inset()`、`rect()`、`xywh()`、`circle()`、`ellipse()`、`polygon()`、`path()` 和盒子。
 - 蒙版：用渐变或图片做 `mask-image`，`mask-size`、`-position`、`-repeat`、`-origin`、`-clip`、`-composite` 和 `-mode`，`mask` 简写，以及 `-webkit-` 前缀的写法。
@@ -135,7 +136,8 @@ ngm 能写出的格式（见[输出](guide.zh-CN.md#输出)）：MP4 里的 H.26
 
 - 浮动、多栏布局、`subgrid`、`masonry`；MathML。
 - 表格里的：标题（caption），列和列组的背景，实线以外的合并边框（dashed、double……），行和单元格的百分比高度，`empty-cells: hide`；表格以外的表格部件（`display: table-row` 等）。
-- 行内元素上的：`box-shadow`，百分比的相对偏移。
+- 行内元素上的：`box-shadow`、`backdrop-filter`，百分比的相对偏移。
+- 在透视里（或者在透视里的盒子里面）的盒子上的 `backdrop-filter`，以及用 SVG 滤镜（`url()`）的 `backdrop-filter`。
 - 断词连字符（在软连字符处断行、`hyphens: auto`）；`min-height` 和 `max-height` 里的 `min-content` 等关键字。
 - `content` 里的图片，`::first-line`，浮动的 `::first-letter`（首字下沉），`initial-letter`；页面自己定义的计数样式（`@counter-style`），图片或展开三角形式的列表标记；对 list-item 计数器用 `counter-reset` 等（给列表项重新编号）。
 - `preserve-3d` 里互相穿插的盒子；透视中跑到观察者身后的盒子。
@@ -184,6 +186,7 @@ ngm 能写出的格式（见[输出](guide.zh-CN.md#输出)）：MP4 里的 H.26
 | 文字装饰线 | [`Decorations.tsx`](../bench/remotion/src/Decorations.tsx) |
 | 竖排、中日韩标点 | [`Vertical.tsx`](../bench/remotion/src/Vertical.tsx), [`Punctuation.tsx`](../bench/remotion/src/Punctuation.tsx) |
 | 混合模式、蒙版、渐变 | [`Compositing.tsx`](../bench/remotion/src/Compositing.tsx)、[`Layers.tsx`](../bench/remotion/src/Layers.tsx) |
+| 背景滤镜 | [`Glass.tsx`](../bench/remotion/src/Glass.tsx) |
 | 包含块、z-index；文字行里定位的盒子 | [`Positioning.tsx`](../bench/remotion/src/Positioning.tsx)、[`Badges.tsx`](../bench/remotion/src/Badges.tsx) |
 | `clip-path` | [`Clipping.tsx`](../bench/remotion/src/Clipping.tsx) |
 | 变换、透视、`preserve-3d` | [`Transforms.tsx`](../bench/remotion/src/Transforms.tsx), [`Perspective.tsx`](../bench/remotion/src/Perspective.tsx) |

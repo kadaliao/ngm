@@ -66,6 +66,9 @@ struct Layer {
     /// Its content reaches out of its area (some of it is out of sight),
     /// so it is clipped to its cell: the cells beside it are other groups'.
     spills: bool,
+    /// Its content mirrored past this rectangle of its cell, in texels
+    /// from the cell's corner, [x0, y0, x1, y1] (`Group::mirror`).
+    mirror: Option<[f32; 4]>,
 }
 
 /// A group in perspective is drawn flat into its cell, `size` big, then
@@ -562,7 +565,7 @@ impl Painter {
                 // Seen edge-on (rotateY(90deg), halfway through a flip) it
                 // covers nothing, and no pixel leads back into it.
                 let (Some(f), Some(back), true) = (flat, inverse3(&m), area.width() >= 1.0 && area.height() >= 1.0) else {
-                    out.push(Layer { area: None, scale: 1, cell: (0, 0), depth, warp: None, effects: Vec::new(), linear: false, spills: false });
+                    out.push(Layer { area: None, scale: 1, cell: (0, 0), depth, warp: None, effects: Vec::new(), linear: false, spills: false, mirror: None });
                     self.measure(&g.children, Affine::IDENTITY, Rect::ZERO, depth + 1, out)?;
                     continue;
                 };
@@ -579,7 +582,7 @@ impl Painter {
                 let size = ((f.width() * k).ceil().max(1.0) as u32, (f.height() * k).ceil().max(1.0) as u32);
                 // A pixel of the area to the frame, to the group's units, to the cell.
                 let matrix = mul3(&mul3(&m3(flat_at), &back), &m3(Affine::translate((area.x0, area.y0))));
-                out.push(Layer { area: Some(area), scale: 1, cell: (0, 0), depth, warp: Some(Warp { size, canvas: g.bitmap.is_some(), nearest: g.pixelated, tiled: g.tiles.is_some(), flat: flat_at, matrix }), effects: Vec::new(), linear: false, spills: false });
+                out.push(Layer { area: Some(area), scale: 1, cell: (0, 0), depth, warp: Some(Warp { size, canvas: g.bitmap.is_some(), nearest: g.pixelated, tiled: g.tiles.is_some(), flat: flat_at, matrix }), effects: Vec::new(), linear: false, spills: false, mirror: None });
                 let inside = Rect::new(0.0, 0.0, size.0 as f64, size.1 as f64);
                 self.measure(&g.children, flat_at, inside, depth + 1, out)?;
             } else if !g.effects.is_empty() {
@@ -593,18 +596,32 @@ impl Painter {
                 }
                 let reach: f64 = effects.iter().map(Effect::reach).sum::<f64>().ceil();
                 let visible = view.inflate(reach, reach);
-                let bounds = self.bounds(&g.children, t)?;
+                // A backdrop is what is inside its box (with the box's
+                // edges mirrored); what it holds reaches further.
+                let mirrored = g.mirror.map(|[x0, y0, x1, y1]| t.transform_rect_bbox(Rect::new(x0, y0, x1, y1)).intersect(view));
+                let bounds = match mirrored {
+                    Some(m) => Some(m),
+                    None => self.bounds(&g.children, t)?,
+                };
                 let area = bounds.map(|b| b.inflate(reach, reach).intersect(visible).expand()).filter(|r| r.width() >= 1.0 && r.height() >= 1.0);
-                let spills = matches!((bounds, area), (Some(b), Some(a)) if b.union(a) != a);
-                let layer = Layer { area, scale: effects::prescale(&effects), cell: (0, 0), depth, warp: None, effects, linear: g.linear, spills };
+                let spills = mirrored.is_some() || matches!((bounds, area), (Some(b), Some(a)) if b.union(a) != a);
+                let scale = effects::prescale(&effects);
+                let mirror = mirrored.zip(area).map(|(m, a)| {
+                    let s = scale as f64;
+                    [((m.x0 - a.x0) / s).round() as f32, ((m.y0 - a.y0) / s).round() as f32, ((m.x1 - a.x0) / s).round() as f32, ((m.y1 - a.y0) / s).round() as f32]
+                });
+                let layer = Layer { area, scale, cell: (0, 0), depth, warp: None, effects, linear: g.linear, spills, mirror };
                 let (most_w, most_h) = self.effects.max_size();
                 if let Some((w, h)) = layer.size().filter(|(w, h)| *w > most_w || *h > most_h) {
                     return Err(format!(
                         "ngm can't draw a filter or shadow that reaches {reach}px around something this large yet (a layer of {w}x{h}; up to {most_w}x{most_h} is drawn): blur less, or put it on something smaller"
                     ));
                 }
+                // Only what is in its cell is drawn: layers inside it
+                // that are elsewhere need none.
+                let inside = area.unwrap_or(Rect::ZERO);
                 out.push(layer);
-                self.measure(&g.children, t, view, depth + 1, out)?;
+                self.measure(&g.children, t, inside, depth + 1, out)?;
             } else {
                 // A mask is drawn after what it masks, in the same scene.
                 self.measure(&g.children, t, view, depth, out)?;
@@ -1045,7 +1062,14 @@ impl Painter {
             // Layers and clips cost Vello in every tile they cover (and
             // its buffers have room for so many): keep them to what the
             // group draws.
-            let area = if layered || g.clip.is_some() { self.bounds(&g.children, t)? } else { None };
+            // What it draws, its effects' reach included: a clip is cut
+            // down to that, and a blur reaches past what it blurs.
+            let area = if layered || g.clip.is_some() {
+                let reach = if g.effects.is_empty() { 0.0 } else { in_frame(&g.effects, t)?.iter().map(Effect::reach).sum::<f64>().ceil() };
+                self.bounds(&g.children, t)?.map(|b| b.inflate(reach, reach))
+            } else {
+                None
+            };
             if g.effects.is_empty() && (layered || g.clip.is_some()) && area.is_none() {
                 *next += count_layers(&g.children);
                 continue;
@@ -1210,11 +1234,36 @@ impl Painter {
     /// Makes a frame's nodes what is drawn, once before it is drawn (as
     /// often as Vello needs): displacements on turned boxes drawn flat and
     /// warped, color filters folded into the colors where they can be.
-    pub fn prepare(&self, nodes: &mut Vec<Node>) {
+    pub fn prepare(&self, nodes: &mut Vec<Node>) -> Result<(), String> {
+        // The page's color is under everything a backdrop shows.
+        let [r, g, b, a] = self.background.to_rgba8().to_u8_array();
+        let page = (a > 0).then(|| Node::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: self.width as f64,
+            height: self.height as f64,
+            radius: 0.0,
+            radii: None,
+            style: display::Style {
+                fill: Some(display::Paint::Color(format!("#{r:02x}{g:02x}{b:02x}{a:02x}"))),
+                stroke: None,
+                stroke_width: 1.0,
+                opacity: 1.0,
+                cap: None,
+                join: None,
+                miter: None,
+                dash: None,
+                dash_offset: 0.0,
+                even_odd: false,
+                blur: 0.0,
+            },
+        });
+        display::backdrops(nodes, page)?;
         if let Some(turned) = turned_displacements(nodes, Affine::IDENTITY) {
             *nodes = turned;
         }
         fold::fold(nodes, self.exact);
+        Ok(())
     }
 
     /// Draws frame `nodes` (`prepare`d) into `frame_view`, waiting for the GPU to see
@@ -1307,7 +1356,7 @@ impl Painter {
             for (_, l) in groups.iter().zip(layers).filter(|(_, l)| l.depth == depth) {
                 match (l.size(), &l.warp, l.area) {
                     (Some(_), Some(w), Some(area)) => self.effects.warp(l.cell, w.size, (area.width() as u32, area.height() as u32), &w.matrix, w.canvas, w.nearest, w.tiled, tier)?,
-                    (Some(size), None, _) => self.effects.layer(&l.effects, l.cell, size, tier, l.scale, l.linear)?,
+                    (Some(size), None, _) => self.effects.layer(&l.effects, l.cell, size, tier, l.scale, l.linear, l.mirror)?,
                     _ => {}
                 }
             }
@@ -1485,9 +1534,11 @@ fn in_frame(effects: &[Effect], t: Affine) -> Result<Vec<Effect>, String> {
 /// bilinearly. So the group's effects, clip and mask go on a group inside
 /// one that is drawn flat (as a group in perspective is) and warped into
 /// place, its opacity and blending on that one. None when there are none.
+/// The same for a turned box's backdrop: Chromium mirrors its edges in
+/// the box's own axes (measured), not the frame's.
 fn turned_displacements(nodes: &[Node], transform: Affine) -> Option<Vec<Node>> {
     fn displaces(g: &Group) -> bool {
-        g.effects.iter().any(|e| display::displacement(e).is_some())
+        g.effects.iter().any(|e| display::displacement(e).is_some()) || (g.mirror.is_some() && !g.effects.is_empty())
     }
     fn any(nodes: &[Node]) -> bool {
         nodes.iter().any(|n| matches!(n, Node::Group(g) if displaces(g) || any(&g.children)))

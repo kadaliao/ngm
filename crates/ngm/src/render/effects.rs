@@ -311,7 +311,9 @@ impl Effects {
     /// `result`, to be drawn back `scale` times larger.
     /// `linear`: the effects work on linear values (an SVG filter's), not
     /// on sRGB-encoded ones (CSS's, as in Chromium).
-    pub fn layer(&mut self, effects: &[Effect], source: (u32, u32), size: (u32, u32), result: usize, scale: u32, linear: bool) -> Result<(), String> {
+    /// `mirror`: the content past this rectangle (in texels from the
+    /// cell's corner) is read as what is inside it, mirrored.
+    pub fn layer(&mut self, effects: &[Effect], source: (u32, u32), size: (u32, u32), result: usize, scale: u32, linear: bool, mirror: Option<[f32; 4]>) -> Result<(), String> {
         let lin = if linear { 16.0 } else { 0.0 };
         let (w, h) = (size.0 as f32, size.1 as f32);
         if size.0 > self.capacity.0 || size.1 > self.capacity.1 {
@@ -319,7 +321,11 @@ impl Effects {
         }
         let (sx, sy) = (source.0 as f32, source.1 as f32);
         let zero = [0.0; 4];
-        self.push(Kernel::Load, Tex::Source(result), Tex::Source(result), Tex::A, [[w, h, w, h], [sx, sy, 0.0, 0.0], zero, [0.0, 0.0, 0.0, lin], zero, zero])?;
+        let (mirrored, inside) = match mirror {
+            Some(m) => (1.0, m),
+            None => (0.0, zero),
+        };
+        self.push(Kernel::Load, Tex::Source(result), Tex::Source(result), Tex::A, [[w, h, w, h], [sx, sy, 0.0, 0.0], inside, [0.0, mirrored, 0.0, lin], zero, zero])?;
         let (mut cur, mut other) = (Tex::A, Tex::B);
         for (i, effect) in effects.iter().enumerate() {
             let last = i + 1 == effects.len();
@@ -397,7 +403,7 @@ impl Effects {
             // a hard one); made thicker or thinner first.
             let cast = if source || hard {
                 let harden = if hard { 1.0 } else { 0.0 };
-                self.push(Kernel::Load, Tex::Source(result), Tex::Source(result), Tex::Full, [[w, h, w, h], [sx, sy, 0.0, 0.0], zero, [harden, 0.0, 0.0, lin], zero, zero])?;
+                self.push(Kernel::Load, Tex::Source(result), Tex::Source(result), Tex::Full, [[w, h, w, h], [sx, sy, 0.0, 0.0], inside, [harden, mirrored, 0.0, lin], zero, zero])?;
                 Tex::Full
             } else {
                 cur

@@ -207,6 +207,8 @@ python3 bench/compare.py Showcase --project bench/tailwind --frames 60
 - Vello 的渐变色带从第一个色标开始，要补两端
 - 顶层有混合时，先和透明页面混合
 - Vello 的每个层都隔离，裁剪层也是，混合时要把裁剪压后
+- `background-blend-mode` 只在盒子自己的背景层之间混合，整组隔离
+- `backdrop-filter` 是盒子之前画的内容（到背景根为止）复制一份再加滤镜，边缘镜像，转了角度的盒子按自己的坐标轴镜像
 - 渐变的过渡提示画成曲线上的九个色标
 - `clip-path` 是带路径的裁剪
 - 变换列表先在 3D 里相乘，再拍平

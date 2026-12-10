@@ -148,6 +148,10 @@ pixel. The current difference for each is in
   by `url(#id)`, with what ngm draws of SVG filters (below), a blur of
   its own amount each way too (`stdDeviation="0 8"`, a motion blur),
   alone or in a list with the functions (`url(#a) blur(2px)`).
+- `backdrop-filter` with the filter functions (frosted glass,
+  `backdrop-blur` in Tailwind): what is behind the box, its edges
+  mirrored, turned and scaled with it, under its background and inside
+  its opacity.
 - `mix-blend-mode` (every mode) and `isolation`; `background-blend-mode`,
   each background layer blended with the ones under it and the color.
 - `clip-path` with `inset()`, `rect()`, `xywh()`, `circle()`, `ellipse()`,
@@ -310,7 +314,10 @@ core API and doesn't follow it further. None is drawn wrong instead.
   borders other than solid (dashed, double…), percentage heights on rows
   and cells, `empty-cells: hide`; a table part (`display: table-row`…)
   outside a table.
-- On an inline element: `box-shadow`, a relative offset in percentages.
+- On an inline element: `box-shadow`, `backdrop-filter`, a relative
+  offset in percentages.
+- `backdrop-filter` on a box in perspective (or inside one), or with an
+  SVG filter (`url()`).
 - Hyphenation (a line broken at a soft hyphen, `hyphens: auto`);
   `min-content` and other keywords in `min-height` and `max-height`.
 - Pictures in `content`, `::first-line`, a floated `::first-letter` (a
@@ -394,6 +401,7 @@ core API and doesn't follow it further. None is drawn wrong instead.
 | Text decorations | [`Decorations.tsx`](../bench/remotion/src/Decorations.tsx) |
 | Vertical text, CJK punctuation | [`Vertical.tsx`](../bench/remotion/src/Vertical.tsx), [`Punctuation.tsx`](../bench/remotion/src/Punctuation.tsx) |
 | Blend modes, masks, gradients | [`Compositing.tsx`](../bench/remotion/src/Compositing.tsx), [`Layers.tsx`](../bench/remotion/src/Layers.tsx) |
+| Backdrop filters | [`Glass.tsx`](../bench/remotion/src/Glass.tsx) |
 | Containing blocks, z-index; boxes positioned in lines of text | [`Positioning.tsx`](../bench/remotion/src/Positioning.tsx), [`Badges.tsx`](../bench/remotion/src/Badges.tsx) |
 | `clip-path` | [`Clipping.tsx`](../bench/remotion/src/Clipping.tsx) |
 | Transforms, perspective, `preserve-3d` | [`Transforms.tsx`](../bench/remotion/src/Transforms.tsx), [`Perspective.tsx`](../bench/remotion/src/Perspective.tsx) |

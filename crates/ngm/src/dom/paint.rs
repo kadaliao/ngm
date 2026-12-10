@@ -2268,6 +2268,24 @@ impl Lowering<'_, '_> {
         let r_padding = inner(&r, border);
         let r_content = inner(&r_padding, pad);
         let mut children = Vec::new();
+        // `backdrop-filter`: what is behind the box, filtered, under all
+        // it draws (`display::backdrops` fills it in once the frame is
+        // drawn up), inside its opacity, clips and mask.
+        let backdrop = match s.get("backdropFilter").filter(|v| *v != "none" && s.visible) {
+            Some(v) if v.contains("url(") => {
+                return Err(format!("ngm can't apply an SVG filter as a backdrop filter yet (`backdrop-filter: {v}`): use the filter functions (blur(), saturate()…)"));
+            }
+            Some(v) => filter_functions(v, s.color, &u),
+            None => Vec::new(),
+        };
+        let holds_backdrop = !backdrop.is_empty();
+        if holds_backdrop {
+            let mut marker = group(Vec::new());
+            marker.backdrop = backdrop;
+            marker.clip = Some(clip(bx_p, &r, false));
+            marker.mirror = Some([bx_p.x0, bx_p.y0, bx_p.x1, bx_p.y1]);
+            children.push(Node::Group(marker));
+        }
         let text_clip = s.get("backgroundClip") == Some("text");
         if s.visible {
             self.outer_shadows(&s, &u, bx_p, &r, &mut children);
@@ -2542,6 +2560,7 @@ impl Lowering<'_, '_> {
         } else {
             g = place(&m4, (w, h), g, || transform_says(&s))?;
         }
+        g.holds_backdrop = holds_backdrop;
         if sc || s.positioned {
             let n = self.seq[i];
             let order = layer_order(s.z_index.filter(|_| sc).unwrap_or(0), (n, 1));

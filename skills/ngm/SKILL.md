@@ -142,7 +142,8 @@ nothing in a video.
 | `getBBox` of a group or text, `getBoundingClientRect()` of an element inside an `<svg>` | `getBoundingClientRect()` of the `<svg>`, or of an HTML element holding the text; a shape's own `getBBox()`; sizes from constants and `useVideoConfig()` |
 | Floats, multi-column layout, `subgrid` | flex or grid |
 | A table's `<caption>`, column backgrounds, collapsed borders other than solid, percentage heights on rows or cells | a heading above the table, the background on the cells, `border-collapse: separate` or solid borders, heights in px |
-| `box-shadow` on an inline element (`<span>`) | the span as `inline-block` |
+| `box-shadow` or `backdrop-filter` on an inline element (`<span>`) | the span as `inline-block` |
+| `backdrop-filter` on a box turned in 3D (`rotateY`, `perspective`) | a 2D turn (`rotate()`, `scale()`), or no backdrop filter while it turns |
 | Form controls; a `<button>` with no background or border of its own | a `<div>` styled as the control, or the button with its own background or border |
 | `font-family: -apple-system` alone | `system-ui` (headless Chromium doesn't know `-apple-system` either) |
 | `counter-reset` of `list-item`, `@counter-style`, `::first-line`, a floated `::first-letter` (drop cap), `initial-letter`, `hyphens: auto` | a counter of your own, a predefined counter style (`simp-chinese-informal`, `cjk-decimal`…) or the number as text; a big `::first-letter` in the line, or the letter as a flex item beside the paragraph |
