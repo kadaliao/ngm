@@ -110,6 +110,7 @@ Left to right: Tailwind 4 with lucide-react Â· shadows under a full-frame blur Â
 | **Text** | web fonts, Google Fonts, `@remotion/google-fonts`, font fallback and line breaking as Chromium does them, `text-wrap: balance`, decorations, shadows, variable fonts, Chinese and Japanese (punctuation trimming, vertical text) |
 | **Effects** | 2D and 3D transforms, perspective and `preserve-3d`, filters, blend modes, `clip-path`, masks, gradients in any color space, shadows |
 | **Pictures and media** | PNG, JPEG, WebP, GIF, AVIF, SVG files; video (H.264, HEVC, ProRes, VP8, VP9, AV1) in Remotion's colors; sound mixed to AAC |
+| **Output** | H.264 MP4; ProRes `.mov`, 4444 with alpha for overlays (`--transparent`); PNG frames and stills ([which](docs/guide.md#output)) |
 | **Graphics** | inline SVG (gradients, patterns, clip paths, masks, filters, noise, text), `<canvas>` 2D (paths, text, pictures, video frames, filters, shadows, patterns) |
 | **Code and data** | TypeScript, npm packages, `tsconfig` paths, `fetch`, timers, `Intl` in 78 locales |
 
@@ -185,7 +186,8 @@ the value and the element, so the agent can fix it on its own.
 
 ## Not yet
 
-- **macOS on Apple silicon only**, and **H.264 MP4** (with AAC sound) only.
+- **macOS on Apple silicon only.** Videos are H.264 MP4 or ProRes MOV:
+  no HEVC, WebM or GIF yet.
 - Not drawn yet, so the render stops with an error: floats, multi-column
   layout, hyphenation, `subgrid`; reading a canvas's pixels back; WebGL and three.js, Lottie.
 - ngm keeps Remotion's core API, not the rest of Remotion: of the

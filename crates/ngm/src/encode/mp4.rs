@@ -1,5 +1,6 @@
-//! A small MP4 writer for one H.264 track built from chunks of the timeline
-//! that arrive in any order and may come from different encoders.
+//! A small MP4 (or QuickTime) writer for one video track built from chunks
+//! of the timeline that arrive in any order and may come from different
+//! encoders, and a soundtrack.
 //!
 //! Each timeline chunk becomes one MP4 chunk: its samples are written to
 //! `mdat` as soon as the chunk is complete, and the chunk offsets in `moov`
@@ -26,6 +27,23 @@ pub fn nal_units(data: &[u8]) -> impl Iterator<Item = &[u8]> {
         at = end;
         Some(&data[start..end])
     })
+}
+
+/// How a chunk's samples are described.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Description {
+    /// H.264: an `avc1` entry made from its SPS and PPS.
+    Avc(Vec<u8>, Vec<u8>),
+    /// A whole sample description entry, as CoreMedia writes it (ProRes).
+    Entry(Vec<u8>),
+}
+
+/// The file the writer makes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Container {
+    Mp4,
+    /// QuickTime (`.mov`).
+    Mov,
 }
 
 pub struct Sample {
@@ -55,8 +73,9 @@ pub struct Writer {
     /// a frame lasts the second.
     rate: (u32, u32),
     chunks: Vec<Option<Chunk>>,
-    descriptions: Vec<(Vec<u8>, Vec<u8>)>,
+    descriptions: Vec<Description>,
     audio: Option<Audio>,
+    container: Container,
 }
 
 /// The soundtrack: AAC packets in one chunk.
@@ -70,7 +89,7 @@ struct Audio {
 }
 
 impl Writer {
-    pub fn create(path: &Path, width: u32, height: u32, rate: (u32, u32), chunks: usize) -> Result<Writer, String> {
+    pub fn create(path: &Path, container: Container, width: u32, height: u32, rate: (u32, u32), chunks: usize) -> Result<Writer, String> {
         let file = File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut w = Writer {
             file: BufWriter::with_capacity(8 << 20, file),
@@ -82,12 +101,17 @@ impl Writer {
             chunks: (0..chunks).map(|_| None).collect(),
             descriptions: Vec::new(),
             audio: None,
+            container,
         };
         let mut ftyp = Vec::new();
-        ftyp.extend_from_slice(b"isom");
+        let brands: &[&[u8; 4]] = match container {
+            Container::Mp4 => &[b"isom", b"isom", b"iso2", b"avc1", b"mp41"],
+            Container::Mov => &[b"qt  ", b"qt  "],
+        };
+        ftyp.extend_from_slice(brands[0]);
         ftyp.extend_from_slice(&512u32.to_be_bytes());
-        for brand in [b"isom", b"iso2", b"avc1", b"mp41"] {
-            ftyp.extend_from_slice(brand);
+        for brand in &brands[1..] {
+            ftyp.extend_from_slice(*brand);
         }
         w.write(&boxed(b"ftyp", &ftyp))?;
         // mdat with a 64-bit size, filled in by finish.
@@ -107,14 +131,14 @@ impl Writer {
     }
 
     /// Writes timeline chunk `index`, its samples in decode order.
-    pub fn add_chunk(&mut self, index: usize, sps: &[u8], pps: &[u8], samples: &[Sample]) -> Result<(), String> {
+    pub fn add_chunk(&mut self, index: usize, described: &Description, samples: &[Sample]) -> Result<(), String> {
         if self.chunks.get(index).is_none_or(|c| c.is_some()) {
             return Err(format!("chunk {index} is out of range or written twice"));
         }
-        let description = match self.descriptions.iter().position(|(s, p)| s == sps && p == pps) {
+        let description = match self.descriptions.iter().position(|d| d == described) {
             Some(d) => d,
             None => {
-                self.descriptions.push((sps.to_vec(), pps.to_vec()));
+                self.descriptions.push(described.clone());
                 self.descriptions.len() - 1
             }
         };
@@ -185,8 +209,11 @@ impl Writer {
 
         let mut stbl = Vec::new();
         let mut stsd = u32be(self.descriptions.len() as u32);
-        for (sps, pps) in &self.descriptions {
-            stsd.extend(self.avc1(sps, pps)?);
+        for d in &self.descriptions {
+            match d {
+                Description::Avc(sps, pps) => stsd.extend(self.avc1(sps, pps)?),
+                Description::Entry(entry) => stsd.extend_from_slice(entry),
+            }
         }
         stbl.extend(full(b"stsd", 0, 0, &stsd));
         let mut stts = u32be(1);
@@ -251,10 +278,7 @@ impl Writer {
         mdhd.extend(u32be(scale as u32));
         mdhd.extend(u32be((n as u64 * tick) as u32));
         mdhd.extend([0x55, 0xc4, 0, 0]);
-        let mut hdlr = vec![0; 4];
-        hdlr.extend_from_slice(b"vide");
-        hdlr.extend([0; 12]);
-        hdlr.extend_from_slice(b"VideoHandler\0");
+        let hdlr = handler(self.container, b"vide", "VideoHandler");
         let mut mdia = full(b"mdhd", 0, 0, &mdhd);
         mdia.extend(full(b"hdlr", 0, 0, &hdlr));
         mdia.extend(boxed(b"minf", &minf));
@@ -275,7 +299,7 @@ impl Writer {
         trak.extend(boxed(b"edts", &full(b"elst", 0, 0, &elst)));
         trak.extend(boxed(b"mdia", &mdia));
 
-        let audio = self.audio.as_ref().map(|a| sound_track(a, movie_scale));
+        let audio = self.audio.as_ref().map(|a| sound_track(a, movie_scale, self.container));
         let total_ms = audio.as_ref().map_or(duration_ms, |(_, ms)| duration_ms.max(*ms));
         let mut mvhd = vec![0; 8];
         mvhd.extend(u32be(movie_scale as u32));
@@ -333,7 +357,7 @@ impl Writer {
 }
 
 /// The soundtrack's `trak`, and its length in the movie's time scale.
-fn sound_track(a: &Audio, movie_scale: u64) -> (Vec<u8>, u64) {
+fn sound_track(a: &Audio, movie_scale: u64, container: Container) -> (Vec<u8>, u64) {
     let rate = crate::media::RATE;
     let n = a.sizes.len() as u32;
     let media_frames = n as u64 * 1024;
@@ -356,12 +380,38 @@ fn sound_track(a: &Audio, movie_scale: u64) -> (Vec<u8>, u64) {
 
     let mut entry = vec![0; 6];
     entry.extend(1u16.to_be_bytes());
-    entry.extend([0; 8]);
-    entry.extend(2u16.to_be_bytes());
-    entry.extend(16u16.to_be_bytes());
-    entry.extend([0; 4]);
-    entry.extend(u32be(rate << 16));
-    entry.extend(esds);
+    match container {
+        Container::Mp4 => {
+            entry.extend([0; 8]);
+            entry.extend(2u16.to_be_bytes());
+            entry.extend(16u16.to_be_bytes());
+            entry.extend([0; 4]);
+            entry.extend(u32be(rate << 16));
+            entry.extend(esds);
+        }
+        // QuickTime reads AAC only from a version 1 sound description,
+        // compressed (-2), its packets of 1024 frames, the esds in a
+        // `wave` box: AVFoundation can't open the track otherwise.
+        Container::Mov => {
+            entry.extend(1u16.to_be_bytes());
+            entry.extend([0; 6]);
+            entry.extend(2u16.to_be_bytes());
+            entry.extend(16u16.to_be_bytes());
+            entry.extend((-2i16).to_be_bytes());
+            entry.extend([0; 2]);
+            entry.extend(u32be(rate << 16));
+            entry.extend(u32be(1024));
+            entry.extend(u32be(0));
+            entry.extend(u32be(0));
+            entry.extend(u32be(2));
+            let mut wave = boxed(b"frma", b"mp4a");
+            wave.extend(boxed(b"mp4a", &[0; 4]));
+            wave.extend(esds);
+            wave.extend(u32be(8));
+            wave.extend([0; 4]);
+            entry.extend(boxed(b"wave", &wave));
+        }
+    }
     let mut stsd = u32be(1);
     stsd.extend(boxed(b"mp4a", &entry));
 
@@ -395,10 +445,7 @@ fn sound_track(a: &Audio, movie_scale: u64) -> (Vec<u8>, u64) {
     mdhd.extend(u32be(rate));
     mdhd.extend(u32be(media_frames as u32));
     mdhd.extend([0x55, 0xc4, 0, 0]);
-    let mut hdlr = vec![0; 4];
-    hdlr.extend_from_slice(b"soun");
-    hdlr.extend([0; 12]);
-    hdlr.extend_from_slice(b"SoundHandler\0");
+    let hdlr = handler(container, b"soun", "SoundHandler");
     let mut mdia = full(b"mdhd", 0, 0, &mdhd);
     mdia.extend(full(b"hdlr", 0, 0, &hdlr));
     mdia.extend(boxed(b"minf", &minf));
@@ -422,6 +469,28 @@ fn sound_track(a: &Audio, movie_scale: u64) -> (Vec<u8>, u64) {
     trak.extend(boxed(b"edts", &full(b"elst", 0, 0, &elst)));
     trak.extend(boxed(b"mdia", &mdia));
     (boxed(b"trak", &trak), ms)
+}
+
+/// A media `hdlr`'s body: QuickTime's names the component type (a media
+/// handler), and its name is a Pascal string.
+fn handler(container: Container, kind: &[u8; 4], name: &str) -> Vec<u8> {
+    let mut hdlr = match container {
+        Container::Mp4 => vec![0; 4],
+        Container::Mov => b"mhlr".to_vec(),
+    };
+    hdlr.extend_from_slice(kind);
+    hdlr.extend([0; 12]);
+    match container {
+        Container::Mp4 => {
+            hdlr.extend_from_slice(name.as_bytes());
+            hdlr.push(0);
+        }
+        Container::Mov => {
+            hdlr.push(name.len() as u8);
+            hdlr.extend_from_slice(name.as_bytes());
+        }
+    }
+    hdlr
 }
 
 fn u32be(v: u32) -> Vec<u8> {
@@ -460,7 +529,7 @@ pub struct Placement {
 pub struct Collector {
     placements: Arc<Mutex<Vec<Placement>>>,
     pending: HashMap<usize, Vec<Sample>>,
-    parameter_sets: Option<(Vec<u8>, Vec<u8>)>,
+    description: Option<Description>,
     mp4: Arc<Mutex<Writer>>,
     pub chunks_written: usize,
     /// Frames encoded so far, by every encoder: the render's progress.
@@ -468,14 +537,14 @@ pub struct Collector {
 }
 
 impl Collector {
-    pub fn new(placements: Arc<Mutex<Vec<Placement>>>, mp4: Arc<Mutex<Writer>>, parameter_sets: Option<(Vec<u8>, Vec<u8>)>) -> Collector {
-        Collector { placements, pending: HashMap::new(), parameter_sets, mp4, chunks_written: 0, encoded: Arc::default() }
+    pub fn new(placements: Arc<Mutex<Vec<Placement>>>, mp4: Arc<Mutex<Writer>>, description: Option<Description>) -> Collector {
+        Collector { placements, pending: HashMap::new(), description, mp4, chunks_written: 0, encoded: Arc::default() }
     }
 
     /// Takes one frame in decode order; `local` is its lane-local presentation time.
-    pub fn push(&mut self, local: i64, data: &[u8], sync: bool, parameter_sets: Option<(Vec<u8>, Vec<u8>)>) -> Result<(), String> {
-        if let Some(p) = parameter_sets {
-            self.parameter_sets = Some(p);
+    pub fn push(&mut self, local: i64, data: &[u8], sync: bool, description: Option<Description>) -> Result<(), String> {
+        if let Some(d) = description {
+            self.description = Some(d);
         }
         let place = *self
             .placements
@@ -492,8 +561,8 @@ impl Collector {
             if !samples[0].sync {
                 return Err(format!("chunk {} doesn't start with a sync frame", place.chunk));
             }
-            let (sps, pps) = self.parameter_sets.as_ref().ok_or("no parameter sets yet")?;
-            self.mp4.lock().unwrap().add_chunk(place.chunk, sps, pps, &samples)?;
+            let described = self.description.as_ref().ok_or("no sample description yet")?;
+            self.mp4.lock().unwrap().add_chunk(place.chunk, described, &samples)?;
             self.chunks_written += 1;
         }
         Ok(())

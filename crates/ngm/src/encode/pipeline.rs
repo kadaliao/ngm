@@ -5,10 +5,12 @@
 //! hardware encoder (VideoToolbox, zero copy from IOSurface) and libx264 (in
 //! process, from a readback) each take whole chunks as they free up, and
 //! both write into one MP4: every chunk lands as it completes, and the
-//! chunk table puts them back in order.
+//! chunk table puts them back in order. ProRes (a `.mov`) is the hardware
+//! encoder's alone; PNG frames (`frames`) are drawn and written in any
+//! order.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, TryRecvError, channel, sync_channel};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
@@ -17,8 +19,8 @@ use vello::wgpu;
 
 use super::audio::Cue;
 use super::ffi;
-use super::mp4::{Collector, Placement, Writer};
-use super::vt::{Session, Settings as VtSettings};
+use super::mp4::{Collector, Container, Description, Placement, Writer};
+use super::vt::{Codec, Session, Settings as VtSettings};
 use crate::display::Meta;
 use crate::gpu::{Gpu, wrap_plane};
 use crate::render::Painter;
@@ -30,6 +32,9 @@ use crate::script::{Frame, Instance, Script};
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub out: PathBuf,
+    /// What the hardware encoder makes: H.264 goes in an MP4, ProRes in
+    /// a QuickTime movie (and x264 has no part in it).
+    pub codec: Codec,
     /// Drawing threads.
     pub workers: usize,
     pub vt: bool,
@@ -128,7 +133,13 @@ struct Drawer {
     size: (f32, f32),
     painter: Painter,
     output: Output,
-    planes: HashMap<u32, (wgpu::TextureView, wgpu::TextureView)>,
+    planes: HashMap<u32, Target>,
+}
+
+/// An IOSurface pixel buffer, wrapped as what the output passes draw into.
+enum Target {
+    Nv12(wgpu::TextureView, wgpu::TextureView),
+    Bgra(wgpu::TextureView),
 }
 
 impl Drawer {
@@ -218,9 +229,14 @@ impl Drawer {
         let id = unsafe { ffi::IOSurfaceGetID(surface) };
         if !self.planes.contains_key(&id) {
             let gpu = &self.painter.gpu;
-            let y = unsafe { wrap_plane(gpu, surface, 0, wgpu::TextureFormat::R8Unorm, w, h)? };
-            let uv = unsafe { wrap_plane(gpu, surface, 1, wgpu::TextureFormat::Rg8Unorm, w / 2, h / 2)? };
-            self.planes.insert(id, (y.create_view(&Default::default()), uv.create_view(&Default::default())));
+            let target = if unsafe { ffi::CVPixelBufferGetPixelFormatType(buffer) } == ffi::PIXEL_BGRA {
+                Target::Bgra(unsafe { wrap_plane(gpu, surface, 0, wgpu::TextureFormat::Bgra8Unorm, w, h)? }.create_view(&Default::default()))
+            } else {
+                let y = unsafe { wrap_plane(gpu, surface, 0, wgpu::TextureFormat::R8Unorm, w, h)? };
+                let uv = unsafe { wrap_plane(gpu, surface, 1, wgpu::TextureFormat::Rg8Unorm, w / 2, h / 2)? };
+                Target::Nv12(y.create_view(&Default::default()), uv.create_view(&Default::default()))
+            };
+            self.planes.insert(id, target);
         }
         Ok(id)
     }
@@ -299,7 +315,8 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
     }
     if meta.width % 2 != 0 || meta.height % 2 != 0 {
         return Err(format!(
-            "an H.264 video's width and height must be even, and {}x{} isn't: make the composition {}x{}",
+            "{} video's width and height must be even, and {}x{} isn't: make the composition {}x{}",
+            if settings.codec == Codec::H264 { "an H.264" } else { "a ProRes" },
             meta.width,
             meta.height,
             meta.width + meta.width % 2,
@@ -314,7 +331,11 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
     let chunk = settings.chunk.max(1);
     let n_chunks = frames.div_ceil(chunk) as usize;
     let gpu = Gpu::new()?;
-    let mp4 = Arc::new(Mutex::new(Writer::create(&settings.out, w, h, meta.rate(), n_chunks)?));
+    let container = if settings.codec == Codec::H264 { Container::Mp4 } else { Container::Mov };
+    if container == Container::Mov && (settings.x264 || !settings.vt) {
+        return Err("ProRes is the hardware encoder's alone".into());
+    }
+    let mp4 = Arc::new(Mutex::new(Writer::create(&settings.out, container, w, h, meta.rate(), n_chunks)?));
     let placements = [Arc::new(Mutex::new(Vec::<Placement>::new())), Arc::new(Mutex::new(Vec::<Placement>::new()))];
     let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let cues: Arc<Mutex<Vec<Cue>>> = Arc::default();
@@ -335,7 +356,7 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
 
     // VideoToolbox: each frame it returns frees a slot.
     let session = if settings.vt {
-        let s = Session::new(&VtSettings { width: w, height: h, rate: meta.rate(), bitrate: settings.vt_bitrate, keyframe_interval: chunk as i32 })?;
+        let s = Session::new(&VtSettings { codec: settings.codec, width: w, height: h, rate: meta.rate(), bitrate: settings.vt_bitrate, keyframe_interval: chunk as i32 })?;
         Some(Arc::new(s))
     } else {
         None
@@ -348,7 +369,7 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
             let collector = vt_collector.clone();
             let tx = ready_tx.clone();
             s.set_sink(move |f| {
-                collector.lock().unwrap().push(f.index, f.data, f.sync, f.parameter_sets)?;
+                collector.lock().unwrap().push(f.index, f.data, f.sync, f.description)?;
                 let _ = tx.send(VT);
                 Ok(())
             });
@@ -369,8 +390,8 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
     #[cfg(feature = "x264")]
     let (x_tx, x_thread) = if settings.x264 {
         let mut encoder = super::x264::Encoder::new(w, h, Output::i420_stride(w), meta.rate(), &settings.preset, settings.crf, settings.x264_threads)?;
-        let params = encoder.parameter_sets()?;
-        let mut collector = Collector::new(placements[X264].clone(), mp4.clone(), Some(params));
+        let (sps, pps) = encoder.parameter_sets()?;
+        let mut collector = Collector::new(placements[X264].clone(), mp4.clone(), Some(Description::Avc(sps, pps)));
         collector.encoded = settings.progress.clone();
         for slot in 0..X264_SLOTS {
             free_tx.send(slot).unwrap();
@@ -457,8 +478,10 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
                                         return Err(e);
                                     }
                                 };
-                                let (y, uv) = &d.planes[&id];
-                                d.output.nv12(&mut enc, y, uv);
+                                match &d.planes[&id] {
+                                    Target::Nv12(y, uv) => d.output.nv12(&mut enc, y, uv),
+                                    Target::Bgra(bgra) => d.output.bgra(&mut enc, bgra),
+                                }
                                 Ok((d.painter.gpu.queue.submit([enc.finish()]), buffer as usize))
                             }
                             Work::X264 { slot, .. } => {
@@ -649,6 +672,131 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
     })
 }
 
+/// Every frame as a PNG in `dir`, named by its number (`0000.png` on, as
+/// many digits as the last needs), with the finish applied; drawn by
+/// `workers` threads in any order, and written by others.
+pub fn frames(script: &Script, meta: &Meta, dir: &Path, workers: usize, progress: Arc<std::sync::atomic::AtomicU64>) -> Result<Report, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let started = Instant::now();
+    let frames = meta.frames;
+    if frames == 0 {
+        return Err("the composition has no frames".into());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let digits = (frames - 1).to_string().len().max(4);
+    let gpu = Gpu::new()?;
+    let workers = workers.max(1);
+    let next = Arc::new(AtomicU64::new(0));
+    let bytes = Arc::new(AtomicU64::new(0));
+    let failure: Arc<Mutex<Option<String>>> = Arc::default();
+    // PNG takes longer than drawing (35 ms a 1080p frame): a thread for
+    // each core, a frame or two waiting for each.
+    let writers = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let (png_tx, png_rx) = sync_channel::<(u64, Vec<u8>)>(writers * 2);
+    let png_rx = Arc::new(Mutex::new(png_rx));
+    let written: Vec<_> = (0..writers)
+        .map(|_| {
+            let (rx, failure, bytes, progress, dir) = (png_rx.clone(), failure.clone(), bytes.clone(), progress.clone(), dir.to_path_buf());
+            let (w, h) = (meta.width, meta.height);
+            std::thread::spawn(move || {
+                loop {
+                    let next = rx.lock().unwrap().recv();
+                    let Ok((frame, rgba)) = next else { return };
+                    match png(&dir.join(format!("{frame:0digits$}.png")), w, h, &rgba) {
+                        Ok(n) => {
+                            bytes.fetch_add(n, Ordering::Relaxed);
+                            progress.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(e) => {
+                            failure.lock().unwrap().get_or_insert(e);
+                        }
+                    }
+                }
+            })
+        })
+        .collect();
+    // Drawing starts when every thread is ready, so the time is the frames'.
+    let go = Arc::new(std::sync::Barrier::new(workers + 1));
+    let (setup_tx, setup_rx) = channel::<Result<(), String>>();
+    let drawing: Vec<_> = (0..workers)
+        .map(|_| {
+            let (gpu, script, meta, next, failure, go, setup_tx, png_tx) = (gpu.clone(), script.clone(), meta.clone(), next.clone(), failure.clone(), go.clone(), setup_tx.clone(), png_tx.clone());
+            std::thread::spawn(move || {
+                interactive();
+                let made = Drawer::new(gpu.clone(), &script, &meta);
+                let _ = setup_tx.send(made.as_ref().map(|_| ()).map_err(|e| e.clone()));
+                go.wait();
+                let Ok(mut d) = made else { return };
+                let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("frames"),
+                    size: d.output.rgba_buffer.size(),
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                });
+                let result = (|| -> Result<(), String> {
+                    loop {
+                        let frame = next.fetch_add(1, Ordering::Relaxed);
+                        if frame >= meta.frames || failure.lock().unwrap().is_some() {
+                            return Ok(());
+                        }
+                        d.draw(frame, meta.fps)?;
+                        let mut enc = gpu.device.create_command_encoder(&Default::default());
+                        d.output.rgba(&mut enc);
+                        enc.copy_buffer_to_buffer(&d.output.rgba_buffer, 0, &readback, 0, readback.size());
+                        gpu.wait(gpu.queue.submit([enc.finish()]))?;
+                        map(&gpu.device, &readback)?;
+                        let rgba = readback.slice(..).get_mapped_range().map_err(|e| format!("mapped range: {e}"))?.to_vec();
+                        readback.unmap();
+                        if png_tx.send((frame, rgba)).is_err() {
+                            return Err("the PNG writers stopped".into());
+                        }
+                    }
+                })();
+                if let Err(e) = result {
+                    failure.lock().unwrap().get_or_insert(e);
+                }
+            })
+        })
+        .collect();
+    drop((setup_tx, png_tx));
+    let ready: Vec<_> = setup_rx.iter().take(workers).collect();
+    go.wait();
+    let setup = started.elapsed().as_secs_f64();
+    let started = Instant::now();
+    for h in drawing {
+        h.join().map_err(|_| "a drawing thread panicked")?;
+    }
+    for h in written {
+        h.join().map_err(|_| "a PNG writer panicked")?;
+    }
+    for r in ready {
+        r?;
+    }
+    if let Some(e) = failure.lock().unwrap().take() {
+        return Err(e);
+    }
+    Ok(Report { frames, seconds: started.elapsed().as_secs_f64(), setup, vt_frames: 0, x264_frames: 0, bytes: bytes.load(Ordering::Relaxed) })
+}
+
+/// RGBA rows as a PNG at `path`; the file's size.
+pub fn png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<u64, String> {
+    let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut out = std::io::BufWriter::new(file);
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    // A 1080p frame in a sixth of the time of the default level (6), a
+    // quarter larger.
+    encoder.set_deflate_compression(png::DeflateCompression::Level(2));
+    let at = |e: png::EncodingError| format!("{}: {e}", path.display());
+    let mut w = encoder.write_header().map_err(at)?;
+    w.write_image_data(rgba).map_err(at)?;
+    w.finish().map_err(at)?;
+    use std::io::{Seek, Write};
+    out.flush().map_err(|e| format!("{}: {e}", path.display()))?;
+    out.stream_position().map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// Frame `index` with the finish applied, as RGBA bytes: the picture
 /// itself, not a video frame's (no chroma shared between pixels).
 pub fn still(script: &Script, meta: &Meta, index: u64, instance: Option<Instance>) -> Result<Vec<u8>, String> {
@@ -721,6 +869,62 @@ impl Preview {
 mod tests {
     use super::still;
     use crate::script::{Instance, Script};
+
+    #[test]
+    fn transparent_videos_keep_their_alpha() {
+        let dir = std::env::temp_dir().join(format!("ngm-test-alpha-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("index.tsx");
+        std::fs::write(
+            &path,
+            r#"import { Composition, registerRoot } from "remotion";
+            const Video = () => <div style={{ position: "absolute", left: 0, top: 0, width: 32, height: 64, background: "rgba(255, 160, 0, 0.5)" }} />;
+            registerRoot(() => <Composition id="V" component={Video} width={64} height={64} fps={30} durationInFrames={3} />);"#,
+        )
+        .unwrap();
+        let script = Script::load(&path).unwrap();
+        let meta = Instance::new(&script).unwrap().meta(None, None).unwrap();
+        let at = |rgba: &[u8], x: usize, y: usize| -> [u8; 4] { rgba[(y * 64 + x) * 4..][..4].try_into().unwrap() };
+        // Within `by` levels a channel (unpremultiplied, 160 comes back 159).
+        let near = |p: [u8; 4], want: [i32; 4], by: i32| p.iter().zip(want).all(|(&a, b)| (a as i32 - b).abs() <= by);
+        // On the background (black): opaque.
+        let opaque = still(&script, &meta, 0, None).unwrap();
+        assert_eq!((at(&opaque, 10, 10), at(&opaque, 50, 10)), ([128, 80, 0, 255], [0, 0, 0, 255]));
+        // On nothing: the box's own color, half there; nothing beside it.
+        let meta = crate::display::Meta { transparent: true, ..meta };
+        let clear = still(&script, &meta, 0, None).unwrap();
+        assert!(near(at(&clear, 10, 10), [255, 160, 0, 128], 1) && at(&clear, 50, 10)[3] == 0, "{:?}", at(&clear, 10, 10));
+        // PNG frames: one a frame, the same.
+        let frames = dir.join("frames");
+        super::frames(&script, &meta, &frames, 2, Default::default()).unwrap();
+        let mut names: Vec<_> = std::fs::read_dir(&frames).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, ["0000.png", "0001.png", "0002.png"]);
+        let mut reader = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(frames.join("0001.png")).unwrap())).read_info().unwrap();
+        let mut png = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut png).unwrap();
+        assert_eq!((at(&png, 10, 10), at(&png, 50, 10)), (at(&clear, 10, 10), at(&clear, 50, 10)));
+        // ProRes 4444 in a .mov, read back as AVFoundation reads it.
+        let mov = dir.join("v.mov");
+        let settings = super::Settings {
+            out: mov.clone(),
+            codec: super::Codec::ProRes4444,
+            workers: 1,
+            vt: true,
+            x264: false,
+            chunk: 60,
+            vt_bitrate: 0,
+            preset: String::new(),
+            crf: 0.0,
+            x264_threads: None,
+            progress: Default::default(),
+        };
+        super::render(&script, &meta, &settings).unwrap();
+        let mut video = crate::media::VideoReader::open(&mov, crate::media::Decode::Browser).unwrap();
+        let frame = video.frame_at(1.0 / 30.0).unwrap();
+        let (inside, beside) = (at(&frame.rgba, 10, 10), at(&frame.rgba, 50, 10));
+        assert!(near(inside, [255, 160, 0, 128], 2) && beside[3] == 0, "{inside:?} {beside:?}");
+    }
 
     /// Chromium's dither (measured from Remotion's render): (2m - 63) / 128
     /// of a level, m from the pixel's column and its row in its band.

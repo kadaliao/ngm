@@ -475,7 +475,7 @@ impl Painter {
             effects,
             width,
             height,
-            background: background.with_alpha(1.0),
+            background: if meta.transparent { Color::TRANSPARENT } else { background.with_alpha(1.0) },
             frame,
             frame_view,
             tiers: TIERS.iter().map(|_| None).collect(),

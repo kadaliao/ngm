@@ -232,6 +232,11 @@ render) and its `load` fires on the next turn, an `<img>`'s `onLoad` too.
 See the [guide](guide.md#video-and-sound): `<Video>`, `<OffthreadVideo>` and
 `<Audio>`, with Remotion's colors and Remotion's mix.
 
+What ngm writes ([Output](guide.md#output)): H.264 MP4, ProRes `.mov`
+(4444 with alpha under `--transparent`), PNG frames, PNG stills; with
+sound in AAC. Not HEVC, VP8 or VP9 (WebM), GIF or audio alone: asked for
+by the path or `--codec`, they are an error.
+
 ## What stops a render
 
 These stop the render with an error that names what and where. Most are

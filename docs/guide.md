@@ -57,7 +57,7 @@ and AAC are decoded by macOS.
 ## Commands
 
 ```
-ngm render  [entry.tsx] [composition-id] [out.mp4] [options]
+ngm render  [entry.tsx] [composition-id] [out.mp4 | out.mov | frames/] [options]
 ngm still   [entry.tsx] [composition-id] [out.png] [--frame N | --time SECONDS]
 ngm preview [entry.tsx] [composition-id] [--port N] [--open no]
 ```
@@ -73,7 +73,8 @@ Each part is optional:
   or in `src/remotion/` or `remotion/`).
 - **The composition id** picks one; without it, the first is rendered.
 - **The output** is `out/<id>.mp4` (or `out/<id>.png` for a still) in the
-  project, unless given, as a third argument or with `-o PATH`.
+  project, unless given, as a third argument or with `-o PATH`. What a
+  video is follows from its path ([Output](#output)).
 
 ```sh
 ngm render                                   # the first composition, to out/<id>.mp4
@@ -83,6 +84,8 @@ ngm render Intro --props '{"title": "Hi"}'   # props as JSON...
 ngm render Intro --props props.json          # ...or from a file
 ngm still Intro --frame 30                   # one frame, as a PNG
 ngm still Intro --time 1.5 -o cover.png
+ngm render Title title.mov --transparent     # ProRes 4444 with alpha
+ngm render Intro frames/                     # a PNG for each frame
 ngm preview                                  # a page in the browser
 ```
 
@@ -94,20 +97,46 @@ Options take `--name value` or `--name=value`.
 | `-o PATH` | render, still | where the video or picture goes |
 | `--frame N`, `--time SECONDS` | still | which frame (default 0) |
 | `--exact` | all | draw color filters and gradients as Chromium does, slower (below) |
-| `--encoder hybrid\|hardware\|x264` | render | who encodes: both at once (default), VideoToolbox, or x264 |
-| `--crf N` | render | x264 quality (default 18; lower is better) |
-| `--preset NAME` | render | x264 speed (default `veryfast`) |
-| `--bitrate MBPS` | render | the hardware encoder's bitrate (default 12 at 1080p30, scaled to size and frame rate) |
+| `--transparent` | render, still | draw on nothing: no background, the alpha kept ([Output](#output)) |
+| `--encoder hybrid\|hardware\|x264` | render (MP4) | who encodes: both at once (default), VideoToolbox, or x264 |
+| `--crf N` | render (MP4) | x264 quality (default 18; lower is better) |
+| `--preset NAME` | render (MP4) | x264 speed (default `veryfast`) |
+| `--bitrate MBPS` | render (MP4) | the hardware encoder's bitrate (default 12 at 1080p30, scaled to size and frame rate) |
 | `--workers N` | render | drawing threads (default 3) |
-| `--chunk N` | render | frames per chunk, each starting on a keyframe (default 60) |
+| `--chunk N` | render (MP4, MOV) | frames per chunk, each starting on a keyframe (default 60) |
 | `--port N` | preview | the port (default 3100, or the next free one) |
 | `--open no` | preview | only print the address, don't open a browser |
 
 On a terminal, `render` shows how many frames are done and how long is
 left. Any even size renders (1080×1920 too) at any frame rate (29.97 too);
 an odd size stops with an error, since H.264's 4:2:0 color can't hold it.
-The output is H.264 in MP4, tagged as BT.709, with an AAC track when the
-composition has sound.
+
+### Output
+
+What `render` writes follows from the path:
+
+| Path | What it is |
+|---|---|
+| `.mp4` (the default) | H.264, tagged as BT.709, with an AAC track when the composition has sound |
+| `.mov` | ProRes 422 HQ, or ProRes 4444 with `--transparent`, with AAC sound: for editing in Final Cut, Premiere, DaVinci Resolve |
+| a folder (a path ending in `/`) | a PNG for each frame, `0000.png` on, no sound |
+
+`--transparent` draws the frames on nothing: the composition's background
+(black unless it gives one) is left out, and what the page doesn't cover
+stays see-through. A lower third or a title to put over footage is
+written as any composition is, without a background of its own, and
+rendered to a `.mov` (`ngm render Title title.mov --transparent`) or to
+PNG frames; `ngm still --transparent` keeps the alpha in a still too.
+The alpha is straight, not premultiplied; the file says so, and
+AVFoundation and ffmpeg read it that way (where an editor asks, as After
+Effects and DaVinci Resolve can, it is straight). An MP4 has no alpha: `--transparent` with one is an error.
+`--codec h264` and `--codec prores` are taken where they agree with the
+path, as Remotion's commands have them.
+
+ProRes is VideoToolbox's (in hardware from M1 Pro and M2 up) and large: a
+minute of 1080p30 is about 1.7 GB as 422 HQ, 2.5 GB as 4444. PNG frames
+take longer than a video, as compressing them takes the CPU most of the
+time.
 
 `--encoder hybrid` cuts the video into chunks that each start on a
 keyframe; the hardware encoder and x264 take whole chunks as they free up,

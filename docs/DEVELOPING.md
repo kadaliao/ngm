@@ -109,7 +109,8 @@ crates/ngm/src/
                      what color matrices and merges make of it
   render/            Vello painter, effect layers (compute), output (YUV)
   encode/            pipeline.rs (threads, chunks, hybrid VT+x264,
-                     Preview), vt.rs, x264.rs, mp4.rs (mux), audio.rs (mix),
+                     PNG frames, Preview), vt.rs (H.264, ProRes), x264.rs,
+                     mp4.rs (MP4 and QuickTime mux), audio.rs (mix),
                      aac.rs (AudioToolbox)
   preview.rs .html   `ngm preview`: std-only HTTP server and the page
 runtime/src/         the embedded JS: host.js (React reconciler host),
@@ -1798,6 +1799,20 @@ machine are noise: look at `uptime` first.
   runtime is compiled to QuickJS's bytecode when ngm is built
   (`build.rs`, `RUNTIME_BYTECODE`): an instance loads it in 1 to 2 ms,
   where parsing it took 12 to 17.
+- **Transparent output is the frame drawn on nothing** (`Meta::transparent`,
+  `--transparent`): Vello's base color transparent instead of the
+  background, and the output passes keep the alpha Vello writes, which is
+  straight (it divides by alpha at the end). ProRes 4444 is fed BGRA from
+  the same IOSurface path as H.264's NV12 (`Target::Bgra`). VideoToolbox
+  takes a pixel buffer's alpha as premultiplied unless told otherwise
+  (`kVTCompressionPropertyKey_AlphaChannelMode`, set to straight, and
+  the buffers tagged so); told, the file says straight and AVFoundation
+  reads it back so (a test reads a `.mov` back through `media.rs`). A `.mov`'s video sample description is
+  CoreMedia's own (`CMVideoFormatDescriptionCopyAsBigEndianImageDescription
+  BlockBuffer`, its data reference index set to 1), with color, field and
+  aspect extensions; its AAC needs QuickTime's version 1 sound description
+  with the `esds` in a `wave` box: in an ISO entry, as in an MP4,
+  AVFoundation found the track and couldn't open it.
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma

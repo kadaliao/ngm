@@ -287,6 +287,7 @@ impl State {
                     let scale = (meta.width * meta.height) as f64 * meta.fps as f64 / (1920.0 * 1080.0 * 30.0);
                     let settings = Settings {
                         out: out.clone(),
+                        codec: crate::encode::vt::Codec::H264,
                         workers: 2,
                         vt: true,
                         x264: cfg!(feature = "x264"),

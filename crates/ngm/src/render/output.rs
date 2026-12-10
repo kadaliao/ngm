@@ -1,7 +1,9 @@
 //! The frame's last step on the GPU: the RGBA picture to what an encoder
-//! takes (NV12 planes for VideoToolbox, planar I420 bytes for x264), or to
-//! RGBA bytes for a still or the preview, with the composition's finish
-//! applied to each pixel on the way. A grade over the whole picture costs
+//! takes (NV12 planes for VideoToolbox's H.264, BGRA for its ProRes,
+//! planar I420 bytes for x264), or to RGBA bytes for a still or the
+//! preview, with the composition's finish applied to each pixel on the
+//! way. The picture's alpha is kept where the output has one: it is 1
+//! unless the frame is drawn on nothing (`Meta::transparent`). A grade over the whole picture costs
 //! no pass of its own this way.
 
 use vello::wgpu;
@@ -75,6 +77,13 @@ fn fs_uv(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let c = (pixel(p) + pixel(p + vec2u(1u, 0u)) + pixel(p + vec2u(0u, 1u)) + pixel(p + vec2u(1u, 1u))) * 0.25;
     return vec4f(chroma(c), 0.0, 1.0);
 }
+
+// The finished pixel and its alpha (straight), for a BGRA target.
+@fragment
+fn fs_bgra(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    let p = vec2u(pos.xy);
+    return vec4f(pixel(p), textureLoad(src, p, 0).a);
+}
 "#;
 
 const I420_WGSL: &str = r#"
@@ -127,12 +136,13 @@ const RGBA_WGSL: &str = r#"
 @group(0) @binding(1) var<uniform> look: Look;
 @group(0) @binding(2) var<storage, read_write> out: array<u32>;
 
-// One invocation a pixel, finished, opaque as in a video.
+// One invocation a pixel, finished, its alpha straight.
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(src);
     if (id.x >= dims.x || id.y >= dims.y) { return; }
-    out[id.y * dims.x + id.x] = pack4x8unorm(vec4f(finish(textureLoad(src, id.xy, 0).rgb, id.xy), 1.0));
+    let c = textureLoad(src, id.xy, 0);
+    out[id.y * dims.x + id.x] = pack4x8unorm(vec4f(finish(c.rgb, id.xy), c.a));
 }
 "#;
 
@@ -145,6 +155,7 @@ pub struct Output {
     nv12_bind: wgpu::BindGroup,
     y: wgpu::RenderPipeline,
     uv: wgpu::RenderPipeline,
+    bgra: wgpu::RenderPipeline,
     i420: wgpu::ComputePipeline,
     i420_bind: wgpu::BindGroup,
     /// Planar I420 bytes, for copying into a readback buffer.
@@ -209,6 +220,7 @@ impl Output {
         };
         let y = pipeline("fs_y", wgpu::TextureFormat::R8Unorm);
         let uv = pipeline("fs_uv", wgpu::TextureFormat::Rg8Unorm);
+        let bgra = pipeline("fs_bgra", wgpu::TextureFormat::Bgra8Unorm);
         let nv12_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("nv12"),
             layout: &nv12_layout,
@@ -271,7 +283,7 @@ impl Output {
                 wgpu::BindGroupEntry { binding: 2, resource: rgba_buffer.as_entire_binding() },
             ],
         });
-        Output { width, height, finish, look, nv12_bind, y, uv, i420, i420_bind, i420_buffer, rgba, rgba_bind, rgba_buffer }
+        Output { width, height, finish, look, nv12_bind, y, uv, bgra, i420, i420_bind, i420_buffer, rgba, rgba_bind, rgba_buffer }
     }
 
     /// The bytes of an I420 frame's rows: the width up to a multiple of 8,
@@ -295,7 +307,16 @@ impl Output {
     }
 
     pub fn nv12(&self, encoder: &mut wgpu::CommandEncoder, y: &wgpu::TextureView, uv: &wgpu::TextureView) {
-        for (pipeline, target) in [(&self.y, y), (&self.uv, uv)] {
+        self.passes(encoder, &[(&self.y, y), (&self.uv, uv)]);
+    }
+
+    /// The finished frame into a BGRA texture, alpha and all.
+    pub fn bgra(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+        self.passes(encoder, &[(&self.bgra, target)]);
+    }
+
+    fn passes(&self, encoder: &mut wgpu::CommandEncoder, passes: &[(&wgpu::RenderPipeline, &wgpu::TextureView)]) {
+        for &(pipeline, target) in passes {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("nv12"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {

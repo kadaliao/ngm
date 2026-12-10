@@ -82,6 +82,10 @@ pub struct Meta {
     /// off where they are.
     #[serde(skip)]
     pub exact: bool,
+    /// Drawn on nothing (`--transparent`): the composition's background
+    /// left out, the frame's alpha kept for an output that holds it.
+    #[serde(skip)]
+    pub transparent: bool,
     pub width: u32,
     pub height: u32,
     /// Frames a second, as the composition gives it (29.97 too).

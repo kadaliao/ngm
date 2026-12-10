@@ -1,13 +1,14 @@
 use std::path::{Path, PathBuf};
 
 use ngm::encode::pipeline::{self, Settings};
+use ngm::encode::vt::Codec;
 use ngm::script::{Instance, Script};
 
 const USAGE: &str = "\
 ngm: code-driven video, drawn on the GPU
 
 usage:
-  ngm render [entry.tsx] [composition-id] [out.mp4] [options]
+  ngm render [entry.tsx] [composition-id] [out.mp4 | out.mov | frames/] [options]
   ngm still [entry.tsx] [composition-id] [out.png] [--frame N | --time SECONDS]
   ngm preview [entry.tsx] [composition-id] [--port N] [--open no]
 
@@ -16,15 +17,19 @@ Remotion) or exports one; without one, the one package.json's scripts
 give `remotion`, or remotion.config's setEntryPoint, or src/index.ts (or
 .tsx, .js, .jsx, or src/remotion/, remotion/) is used. Without an id, the first
 composition is. A video goes to out/<id>.mp4, a still to out/<id>.png,
-unless given (or -o PATH).
+unless given (or -o PATH). A video is what its path says: .mp4 is H.264
+with AAC sound, .mov ProRes 422 HQ (4444 with --transparent) with AAC
+sound, and a folder (a path ending in /) a PNG for each frame, no sound.
 
 options (--name value or --name=value):
   --props JSON|FILE  input props, over the composition's defaultProps
   --exact            draw as Chromium does wherever ngm knows how, at a cost
                      in speed: color filters as layers, gradients dithered
                      (otherwise a level or so off there; render, still, preview)
+  --transparent      draw on nothing: the composition's background left out
+                     and the alpha kept (a .mov, PNG frames, a still)
 
-render options:
+render options (--encoder to --chunk: an MP4's):
   --encoder hybrid|hardware|x264   who encodes (default hybrid: both at once)
   --workers N        drawing threads (default 3)
   --preset NAME      x264 preset (default veryfast)
@@ -49,7 +54,7 @@ struct Options {
 }
 
 /// Options that take no value (`--exact`; `--exact=no` turns one off).
-const SWITCHES: &[&str] = &["exact"];
+const SWITCHES: &[&str] = &["exact", "transparent"];
 
 /// Where a Remotion project's entry usually is, first found first.
 const ENTRIES: &[&str] = &["src/index", "src/remotion/index", "remotion/index", "app/remotion/index"];
@@ -178,7 +183,7 @@ impl Options {
         let id = self.composition.as_deref().or(self.get("composition"));
         let instance = Instance::new(script)?;
         let meta = instance.meta(id, props.as_deref())?;
-        Ok((instance, ngm::display::Meta { exact: self.switch("exact")?, ..meta }))
+        Ok((instance, ngm::display::Meta { exact: self.switch("exact")?, transparent: self.switch("transparent")?, ..meta }))
     }
 
     fn check(&self, known: &[&str]) -> Result<(), String> {
@@ -265,15 +270,112 @@ fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
-fn render(o: &Options) -> Result<(), String> {
-    o.check(&["encoder", "workers", "preset", "crf", "bitrate", "chunk", "props", "composition", "codec", "exact"])?;
-    if let Some(c) = o.get("codec").filter(|c| *c != "h264") {
-        return Err(format!("--codec {c}: ngm makes H.264 videos only (--codec h264)"));
+/// What `ngm render` writes.
+enum Video {
+    /// H.264 and AAC.
+    Mp4(PathBuf),
+    /// ProRes and AAC.
+    Mov(PathBuf),
+    /// A PNG for each frame, in a folder.
+    Frames(PathBuf),
+}
+
+/// The video the options ask for, from its path (or `--codec`, or
+/// `--transparent`, where none is given).
+fn video(o: &Options, meta: &ngm::display::Meta) -> Result<Video, String> {
+    let codec = o.get("codec");
+    let path = match &o.out {
+        Some(p) => p.clone(),
+        None => {
+            let ext = match codec {
+                Some("prores") => "mov",
+                Some(_) => "mp4",
+                None if meta.transparent => "mov",
+                None => "mp4",
+            };
+            PathBuf::from("out").join(format!("{}.{ext}", meta.id.as_deref().unwrap_or("main")))
+        }
+    };
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    let video = if path.as_os_str().to_string_lossy().ends_with('/') || path.is_dir() {
+        Video::Frames(path.clone())
+    } else {
+        match ext.as_deref() {
+            Some("mp4" | "m4v") => Video::Mp4(path.clone()),
+            Some("mov") => Video::Mov(path.clone()),
+            _ => {
+                return Err(format!(
+                    "{}: ngm writes MP4s (.mp4: H.264 and AAC), QuickTime movies (.mov: ProRes and AAC) and PNG frames (a folder: a path ending in /)",
+                    path.display()
+                ));
+            }
+        }
+    };
+    let what = match &video {
+        Video::Mp4(_) => "an MP4 (H.264)",
+        Video::Mov(_) => "a QuickTime movie (ProRes)",
+        Video::Frames(_) => "PNG frames",
+    };
+    match (codec, &video) {
+        (None, _) | (Some("h264"), Video::Mp4(_)) | (Some("prores"), Video::Mov(_)) => {}
+        (Some(c @ ("h264" | "prores")), _) => {
+            return Err(format!("--codec {c}: {} is {what}; {c} goes in {}", path.display(), if c == "h264" { "an .mp4" } else { "a .mov" }));
+        }
+        (Some(c), _) => return Err(format!("--codec {c}: ngm makes H.264 (an .mp4) and ProRes (a .mov) videos, and PNG frames (a folder)")),
     }
+    if meta.transparent && matches!(video, Video::Mp4(_)) {
+        return Err(format!(
+            "--transparent: {} is an MP4, and H.264 has no alpha: write a .mov (ProRes 4444) or PNG frames (a folder, as out/frames/)",
+            path.display()
+        ));
+    }
+    let mp4_only: &[&str] = match video {
+        Video::Mp4(_) => &[],
+        Video::Mov(_) => &["encoder", "preset", "crf", "bitrate"],
+        Video::Frames(_) => &["encoder", "preset", "crf", "bitrate", "chunk"],
+    };
+    if let Some(name) = mp4_only.iter().find(|n| o.get(n).is_some()) {
+        return Err(format!("--{name} is for MP4s, and {} is {what}", path.display()));
+    }
+    if let Video::Mp4(p) | Video::Mov(p) = &video {
+        if let Some(dir) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+    }
+    Ok(video)
+}
+
+fn render(o: &Options) -> Result<(), String> {
+    o.check(&["encoder", "workers", "preset", "crf", "bitrate", "chunk", "props", "composition", "codec", "exact", "transparent"])?;
     ngm::gpu::warm();
     let script = Script::load(&o.input)?;
     let meta = o.meta(&script)?;
-    let (vt, x264) = match o.get("encoder").unwrap_or(if cfg!(feature = "x264") { "hybrid" } else { "hardware" }) {
+    let video = video(o, &meta)?;
+    use std::io::IsTerminal;
+    if let Video::Frames(dir) = &video {
+        let count = std::sync::Arc::<std::sync::atomic::AtomicU64>::default();
+        let (stop, shown) = std::sync::mpsc::channel();
+        let shown = std::io::stderr().is_terminal().then(|| progress(count.clone(), meta.frames, shown));
+        let r = pipeline::frames(&script, &meta, dir, o.number("workers", 3)?, count);
+        let _ = stop.send(());
+        if let Some(t) = shown {
+            let _ = t.join();
+        }
+        let r = r?;
+        println!(
+            "{}: {} PNG frames {}x{} in {:.2} s ({:.0} fps; setup {:.2} s), {:.1} MB",
+            dir.display(),
+            r.frames,
+            meta.width,
+            meta.height,
+            r.seconds,
+            r.frames as f64 / r.seconds,
+            r.setup,
+            r.bytes as f64 / 1e6
+        );
+        return Ok(());
+    }
+    let (vt, x264) = match o.get("encoder").unwrap_or(if cfg!(feature = "x264") && matches!(video, Video::Mp4(_)) { "hybrid" } else { "hardware" }) {
         "hybrid" => (true, true),
         "hardware" => (true, false),
         "x264" => (false, true),
@@ -281,8 +383,14 @@ fn render(o: &Options) -> Result<(), String> {
     };
     let scale = (meta.width * meta.height) as f64 * meta.fps as f64 / (1920.0 * 1080.0 * 30.0);
     let bitrate: f64 = o.number("bitrate", 12.0 * scale)?;
+    let (out, codec) = match video {
+        Video::Mp4(p) => (p, Codec::H264),
+        Video::Mov(p) => (p, if meta.transparent { Codec::ProRes4444 } else { Codec::ProRes422 }),
+        Video::Frames(_) => unreachable!("written above"),
+    };
     let settings = Settings {
-        out: output(o, &meta, "mp4", &["m4v"], "MP4 (H.264 and AAC)")?,
+        out,
+        codec,
         workers: o.number("workers", 3)?,
         vt,
         x264,
@@ -293,7 +401,6 @@ fn render(o: &Options) -> Result<(), String> {
         x264_threads: None,
         progress: Default::default(),
     };
-    use std::io::IsTerminal;
     let (stop, shown) = std::sync::mpsc::channel();
     let shown = std::io::stderr().is_terminal().then(|| progress(settings.progress.clone(), meta.frames, shown));
     let r = pipeline::render(&script, &meta, &settings);
@@ -304,7 +411,7 @@ fn render(o: &Options) -> Result<(), String> {
     let r = r?;
     let share = |n: u64| n as f64 * 100.0 / r.frames as f64;
     println!(
-        "{}: {} frames {}x{} in {:.2} s ({:.0} fps; setup {:.2} s), {:.1} MB; hardware {:.0}%, x264 {:.0}%",
+        "{}: {} frames {}x{} in {:.2} s ({:.0} fps; setup {:.2} s), {:.1} MB; {}",
         settings.out.display(),
         r.frames,
         meta.width,
@@ -313,8 +420,11 @@ fn render(o: &Options) -> Result<(), String> {
         r.frames as f64 / r.seconds,
         r.setup,
         r.bytes as f64 / 1e6,
-        share(r.vt_frames),
-        share(r.x264_frames),
+        match codec {
+            Codec::H264 => format!("hardware {:.0}%, x264 {:.0}%", share(r.vt_frames), share(r.x264_frames)),
+            Codec::ProRes422 => "ProRes 422 HQ".into(),
+            Codec::ProRes4444 => "ProRes 4444, with alpha".into(),
+        },
     );
     Ok(())
 }
@@ -340,7 +450,7 @@ fn preview(o: &Options) -> Result<(), String> {
 }
 
 fn still(o: &Options) -> Result<(), String> {
-    o.check(&["frame", "time", "props", "composition", "exact"])?;
+    o.check(&["frame", "time", "props", "composition", "exact", "transparent"])?;
     ngm::gpu::warm();
     let script = Script::load(&o.input)?;
     let (instance, meta) = o.metadata(&script)?;
@@ -353,14 +463,7 @@ fn still(o: &Options) -> Result<(), String> {
     }
     let out = output(o, &meta, "png", &[], "PNG stills")?;
     let rgba = pipeline::still(&script, &meta, frame, Some(instance))?;
-    let file = std::fs::File::create(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), meta.width, meta.height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    // A 1080p frame in a sixth of the time of the default level (6), a
-    // quarter larger.
-    encoder.set_deflate_compression(png::DeflateCompression::Level(2));
-    encoder.write_header().and_then(|mut w| w.write_image_data(&rgba)).map_err(|e| format!("{}: {e}", out.display()))?;
+    pipeline::png(&out, meta.width, meta.height, &rgba)?;
     println!("{}: frame {frame}", out.display());
     Ok(())
 }

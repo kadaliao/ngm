@@ -42,6 +42,9 @@ pub const kCVAttachmentMode_ShouldPropagate: u32 = 1;
 
 pub const CODEC_H264: u32 = u32::from_be_bytes(*b"avc1");
 pub const CODEC_HEVC: u32 = u32::from_be_bytes(*b"hvc1");
+pub const CODEC_PRORES_4444: u32 = u32::from_be_bytes(*b"ap4h");
+pub const CODEC_PRORES_422_HQ: u32 = u32::from_be_bytes(*b"apch");
+pub const kCFStringEncodingUTF8: u32 = 0x0800_0100;
 pub const PIXEL_NV12_VIDEO: u32 = u32::from_be_bytes(*b"420v");
 pub const PIXEL_BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 
@@ -78,6 +81,8 @@ unsafe extern "C" {
     pub static kCVImageBufferColorPrimariesKey: CFStringRef;
     pub static kCVImageBufferTransferFunctionKey: CFStringRef;
     pub static kCVImageBufferYCbCrMatrixKey: CFStringRef;
+    pub static kCVImageBufferAlphaChannelModeKey: CFStringRef;
+    pub static kCVImageBufferAlphaChannelMode_StraightAlpha: CFStringRef;
     pub fn CVBufferSetAttachment(buffer: *mut c_void, key: CFStringRef, value: CFTypeRef, mode: u32);
     pub fn CVPixelBufferPoolCreatePixelBuffer(
         allocator: CFAllocatorRef,
@@ -128,6 +133,15 @@ unsafe extern "C" {
         count: *mut usize,
         nal_header_length: *mut i32,
     ) -> OSStatus;
+    /// The sample description a QuickTime (flavor null) or ISO file
+    /// holds for the format; its data reference index is garbage.
+    pub fn CMVideoFormatDescriptionCopyAsBigEndianImageDescriptionBlockBuffer(
+        allocator: CFAllocatorRef,
+        desc: CMFormatDescriptionRef,
+        encoding: u32,
+        flavor: CFStringRef,
+        out: *mut CMBlockBufferRef,
+    ) -> OSStatus;
     pub fn CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
         desc: CMFormatDescriptionRef,
         index: usize,
@@ -155,6 +169,8 @@ unsafe extern "C" {
     pub static kVTCompressionPropertyKey_YCbCrMatrix: CFStringRef;
     pub static kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality: CFStringRef;
     pub static kVTProfileLevel_H264_High_AutoLevel: CFStringRef;
+    pub static kVTCompressionPropertyKey_AlphaChannelMode: CFStringRef;
+    pub static kVTAlphaChannelMode_StraightAlpha: CFStringRef;
     pub static kVTEncodeFrameOptionKey_ForceKeyFrame: CFStringRef;
     pub static kVTProfileLevel_HEVC_Main_AutoLevel: CFStringRef;
     pub static kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: CFStringRef;
