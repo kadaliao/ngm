@@ -56,6 +56,8 @@ pub struct Sheet {
     /// The @keyframes rules, by name, in order: the last of a name is
     /// the one that counts.
     pub keyframes: Vec<(String, Arc<super::animate::Keyframes>)>,
+    /// The names `@counter-style` rules define.
+    pub counter_styles: Vec<String>,
     /// Which pseudo-elements its rules style (for `::before` and
     /// `::after`, only those giving `content`: without it there is no box).
     pseudo: [bool; 5],
@@ -461,6 +463,7 @@ impl Reader<'_, '_> {
                 self.sheet.font_faces.push(decls);
             }
             ("import", None) => self.import(rest, layer),
+            ("counter-style", Some(_)) => self.sheet.counter_styles.push(rest.to_string()),
             ("keyframes" | "-webkit-keyframes", Some(body)) => {
                 let name = rest.trim_matches(|c| c == '"' || c == '\'').to_string();
                 self.sheet.keyframes.push((name, Arc::new(keyframes(body))));
@@ -803,6 +806,11 @@ pub struct Styles {
 }
 
 impl Styles {
+    /// The names the sheets' `@counter-style` rules define.
+    pub fn counter_styles(&self) -> Vec<String> {
+        self.sheets.iter().flat_map(|sheet| sheet.counter_styles.iter().cloned()).collect()
+    }
+
     /// The `@font-face` rules of every sheet, in order.
     pub fn font_faces(&self) -> Vec<crate::fonts::Face> {
         self.sheets

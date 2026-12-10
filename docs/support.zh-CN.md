@@ -73,10 +73,10 @@
 
 ## 列表和生成内容
 
-- 带 `content` 的 `::before` 和 `::after`（字符串、`attr()`、引号，`<q>` 的引号也算），和普通元素一样排版：行内、块、flex 或 grid 项目、定位的覆盖层。
+- 带 `content` 的 `::before` 和 `::after`（字符串、`attr()`、引号，`<q>` 的引号也算，按元素的 `lang` 取对应语言的引号：`zh-Hant` 和 `ja` 是「」，`fr` 是 «»，`de` 是 „“……），和普通元素一样排版：行内、块、flex 或 grid 项目、定位的覆盖层。
 - 计数器：`counter-reset`、`counter-increment` 和 `counter-set`，在 `::before`、`::after` 和 `::marker` 里用 `counter()` 和 `counters()`（2.1.3 这样的多级编号）读出，计数样式和列表标记支持的一样；list-item 计数器也能读。
 - `::first-letter`：块的首字连同前后的标点，不管它在哪里（span 里、块里第一个段落里、`::before` 加的内容里），Chromium 在首字上认的属性都支持：字体、颜色、背景、边框、内外边距、装饰线、阴影。
-- 列表标记的位置和大小和 Chromium 画的一致：实心圆、空心圆和方块，数字（十进制、带前导零、罗马数字、字母、希腊字母）和字符串，放在列表项外面或里面；编号按列表的 `start`、`reversed` 和列表项的 `value` 计算，样式由 `::marker` 决定（Tailwind 的 `marker:`）。
+- 列表标记的位置和大小和 Chromium 画的一致：实心圆、空心圆和方块，CSS 预定义计数样式里的数字（十进制、罗马数字、字母、希腊字母；中日韩数字，比如 `simp-chinese-informal` 的“十一、”和 `cjk-decimal`；假名；阿拉伯、波斯、天城文、泰文等文字的数字；希伯来、亚美尼亚、格鲁吉亚、埃塞俄比亚数字），带各自的后缀，以及字符串，放在列表项外面或里面；编号按列表的 `start`、`reversed` 和列表项的 `value` 计算，样式由 `::marker` 决定（Tailwind 的 `marker:`）。
 
 ## 图片
 
@@ -134,7 +134,7 @@ ngm 能写出的格式（见[输出](guide.zh-CN.md#输出)）：MP4 里的 H.26
 - 表格里的：标题（caption），列和列组的背景，实线以外的合并边框（dashed、double……），行和单元格的百分比高度，`empty-cells: hide`；表格以外的表格部件（`display: table-row` 等）。
 - 行内元素上的：`box-shadow`，百分比的相对偏移，相对定位的行内元素里绝对定位的元素。
 - 断词连字符（在软连字符处断行、`hyphens: auto`）；`min-height` 和 `max-height` 里的 `min-content` 等关键字。
-- `content` 里的图片，`::first-line`，浮动的 `::first-letter`（首字下沉），`initial-letter`；其他计数样式（armenian、cjk……）的列表标记和计数器，图片形式的列表标记；对 list-item 计数器用 `counter-reset` 等（给列表项重新编号）。
+- `content` 里的图片，`::first-line`，浮动的 `::first-letter`（首字下沉），`initial-letter`；页面自己定义的计数样式（`@counter-style`），图片或展开三角形式的列表标记；对 list-item 计数器用 `counter-reset` 等（给列表项重新编号）。
 - `preserve-3d` 里互相穿插的盒子；透视中跑到观察者身后的盒子。
 - 更多竖排情形：竖排文字里的盒子、flex 或 grid，多行 `vertical-lr`，`text-combine-upright`。
 - `text-spacing-trim: space-first` 和 `trim-start`。
@@ -185,7 +185,9 @@ ngm 能写出的格式（见[输出](guide.zh-CN.md#输出)）：MP4 里的 H.26
 | 变换、透视、`preserve-3d` | [`Transforms.tsx`](../bench/remotion/src/Transforms.tsx), [`Perspective.tsx`](../bench/remotion/src/Perspective.tsx) |
 | 边框和轮廓 | [`Borders.tsx`](../bench/remotion/src/Borders.tsx) |
 | 按名称放置的网格、`order` | [`Grids.tsx`](../bench/remotion/src/Grids.tsx) |
-| `::before`、`::after`、`::first-letter`、列表标记 | [`Generated.tsx`](../bench/remotion/src/Generated.tsx), [`Lists.tsx`](../bench/remotion/src/Lists.tsx)、[`Counters.tsx`](../bench/remotion/src/Counters.tsx)、[`FirstLetter.tsx`](../bench/remotion/src/FirstLetter.tsx) |
+| 表格 | [`Tables.tsx`](../bench/remotion/src/Tables.tsx) |
+| 按内容定的宽度、`min()`、`max()`、`clamp()` | [`Limits.tsx`](../bench/remotion/src/Limits.tsx) |
+| `::before`、`::after`、`::first-letter`、列表标记 | [`Generated.tsx`](../bench/remotion/src/Generated.tsx), [`Lists.tsx`](../bench/remotion/src/Lists.tsx)、[`Counters.tsx`](../bench/remotion/src/Counters.tsx)、[`Numbering.tsx`](../bench/remotion/src/Numbering.tsx)、[`FirstLetter.tsx`](../bench/remotion/src/FirstLetter.tsx) |
 | 合成自身的布局 | [`Stage.tsx`](../bench/remotion/src/Stage.tsx) |
 | 图片、SVG 文件做背景 | [`Pictures.tsx`](../bench/remotion/src/Pictures.tsx), [`Patterns.tsx`](../bench/remotion/src/Patterns.tsx) |
 | 内联 SVG、图案、噪声、页面元素上的 SVG 滤镜 | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx)、[`Tiles.tsx`](../bench/remotion/src/Tiles.tsx)、[`Grain.tsx`](../bench/remotion/src/Grain.tsx)、[`Filtered.tsx`](../bench/remotion/src/Filtered.tsx)、[`Transfers.tsx`](../bench/remotion/src/Transfers.tsx)、[`Morphology.tsx`](../bench/remotion/src/Morphology.tsx)、[`Tspans.tsx`](../bench/remotion/src/Tspans.tsx)、[`Chains.tsx`](../bench/remotion/src/Chains.tsx)、[`Stacked.tsx`](../bench/remotion/src/Stacked.tsx)、[`Inner.tsx`](../bench/remotion/src/Inner.tsx)、[`Markers.tsx`](../bench/remotion/src/Markers.tsx)、[`Lighting.tsx`](../bench/remotion/src/Lighting.tsx)、[`Displaced.tsx`](../bench/remotion/src/Displaced.tsx) |

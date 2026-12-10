@@ -268,6 +268,7 @@ way are fine; update the table.
 | Animations | bench/remotion | 15 | 0.06 | 0.06 |
 | Tables | bench/remotion | 0 | 0.42 | 0.42 |
 | Limits | bench/remotion | 0 | 0.10 | 0.10 |
+| Numbering | bench/remotion | 0 | 0.37 | 0.37 |
 
 By default the largest are Motifs, Dense and Cards: a filter over the
 whole frame folded into the colors, gradients from samples, the whole
@@ -779,7 +780,14 @@ machine are noise: look at `uptime` first.
   shows only in its computed style (`content: none`, `display: none`),
   and only then is it checked. Quotation marks are counted beforehand,
   in document order (`<q>`'s from the browser's sheet); through `var()`
-  they can't be, and stop the render. Chromium makes none on pictures,
+  they can't be, and stop the render. `quotes: auto` gives the marks of
+  the element's language (`lang`, inherited), as Chromium has them from
+  its ICU's CLDR data (`language_quotes`): the tag, then without its
+  last subtag, and so on, else English. Chromium's ICU has few of
+  CLDR's locales, so `zh-TW` is `zh`'s “”, and only `zh-Hant` is 「」.
+  The table was read out of Remotion's Chromium: a `<q>` three deep in
+  each of CLDR's 657 locales, its marks from the accessibility tree
+  (`Accessibility.getFullAXTree` has generated text). Chromium makes none on pictures,
   `<br>`, form controls or `<svg>`. Nothing may follow a pseudo-element in
   a selector (Chromium drops `div::before:hover` and the rule with it),
   except pseudo-classes after `::selection` and the `-webkit-` ones;
@@ -1977,6 +1985,24 @@ machine are noise: look at `uptime` first.
   `<ul>` in one list has circles, in two squares; lists in lists have no
   margins above and below. Skia's anti-aliasing (by distance from pixel
   centers) makes a 5px disc a little fuller than Vello's.
+- **Counter styles are Chromium's predefined ones** (`list.rs`, from
+  Blink's `ua_counter_style_map.cc` and `counter_style.cc`): each style's
+  symbols, range, suffix (`、` for the Chinese and Japanese ones and
+  kana, `, ` for Korean, `/ ` for Ethiopic) and fallback (cjk-decimal for
+  the CJK ones, then decimal). The Chinese and Korean longhand numbers
+  go past the spec's ±9999 to all of an int, in groups of four digits
+  (万, 亿); Chromium writes a 零 after the marker of a group of whole
+  thousands (10003189 is 一千万零三千一百八十九, where the spec has no
+  零), and drops every 1 before a marker in Korean informal (百十一, the
+  spec keeps the group's first). Hebrew goes to 999999 and Armenian to
+  99999999 in Chromium's own ways. Checked against a transliteration of
+  Blink's algorithms on about 23,500 numbers a style, every one the
+  same, and drawn as markers and `counter()` (Numbering). A name no
+  style has is decimal, as Chromium has it; one the page's
+  `@counter-style` defines stops. Text is laid out left to right
+  whatever it holds (parley's base direction was its first strong
+  character's): a Hebrew number in a marker was a right-to-left line,
+  its suffix's dot before it.
 
 ## Not done yet
 
@@ -2020,12 +2046,11 @@ elements, then the rest below.
   `premountFor` and its like are taken and do nothing: ngm has nothing
   to mount early.
 - `counter-reset`, `-increment` or `-set` of `list-item` (which would
-  renumber list items), counters in other counter styles, pictures in
+  renumber list items), `@counter-style`, pictures in
   `content`, `::first-line`, a floated `::first-letter` (a drop cap,
-  which needs floats), `initial-letter`,
-  quotation marks for a `lang` other than English: all stop the render.
-  So do list markers that are pictures (`list-style-image`), of other
-  counter styles (armenian, cjk…), right to left, on a pseudo-element,
+  which needs floats), `initial-letter`: all stop the render.
+  So do list markers that are pictures (`list-style-image`) or
+  disclosure triangles, right to left, on a pseudo-element,
   or outside an item whose first line can't be found (one that starts
   with a flex box or a picture, or has only empty blocks).
 - In tables: captions, column and column-group backgrounds, collapsed

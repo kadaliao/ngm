@@ -18,6 +18,7 @@
 //! `counters()`.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
@@ -38,6 +39,9 @@ pub struct Pseudo {
     /// order (None: one that draws nothing, such as a `close-quote` with
     /// none open); None if they couldn't be counted beforehand.
     pub quotes: Option<Vec<Option<usize>>>,
+    /// The language its element is in (`lang`, inherited), whose
+    /// quotation marks `quotes: auto` gives.
+    pub lang: Option<String>,
     /// The counters in its scope; None where none were counted (the
     /// page's sheets name none, or it isn't shown).
     pub counters: Option<Scope>,
@@ -50,6 +54,8 @@ pub struct Scope {
     pub values: HashMap<String, Vec<i64>>,
     /// Why they can't be known, if they can't.
     pub unknown: Option<String>,
+    /// The counter styles the page's `@counter-style` rules define.
+    pub custom: Arc<[String]>,
 }
 
 #[derive(Default)]
@@ -84,7 +90,7 @@ pub fn generate(dom: &[DomNode], tree: &Tree, styles: &Styles, describe: fn(&Ele
         depth: 0,
         describe,
         out: Generated::default(),
-        counters: styles.counts().then(Counters::default),
+        counters: styles.counts().then(|| Counters { custom: styles.counter_styles().into(), ..Counters::default() }),
     };
     for pe in [Before, After] {
         if w.want[pe as usize] && content(&styles.cascade_pseudo(tree, select::HTML, pe)).is_some() {
@@ -152,6 +158,7 @@ struct Counters {
     next: usize,
     /// Why what is counted can't be known, if it can't.
     unknown: Option<String>,
+    custom: Arc<[String]>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -223,7 +230,7 @@ impl Counters {
     /// What `content` can read now.
     fn scope(&self) -> Scope {
         let values = self.by.iter().filter(|(_, l)| !l.is_empty()).map(|(k, l)| (k.clone(), l.iter().map(|c| c.value).collect())).collect();
-        Scope { values, unknown: self.unknown.clone() }
+        Scope { values, unknown: self.unknown.clone(), custom: self.custom.clone() }
     }
 }
 
@@ -307,7 +314,7 @@ impl Walk<'_, '_> {
                 // `position` and the like are passed over.
                 let decls: Vec<(String, String)> = self.styles.cascade_pseudo(self.tree, node, PseudoElement::FirstLetter).into_iter().filter(|(k, _)| for_first_letter(k)).collect();
                 if !decls.is_empty() {
-                    let pseudo = Pseudo { decls, origin: node, of: of.clone(), quotes: None, counters: None };
+                    let pseudo = Pseudo { decls, origin: node, of: of.clone(), quotes: None, lang: None, counters: None };
                     let letter = Element { t: "::first-letter".into(), s: Map::new(), a: Map::new(), c: Vec::new(), v: None, k: None, i: None, pseudo: Some(Box::new(pseudo)) };
                     self.out.letters.insert(el as *const Element, letter);
                 }
@@ -424,9 +431,6 @@ impl Walk<'_, '_> {
                     }
                 }
             }
-            if let Some(l) = lang.filter(|l| !list.is_empty() && !l.to_ascii_lowercase().starts_with("en")) {
-                return Err(format!("ngm can't do quotation marks for lang=\"{l}\" yet; give `quotes`, on {of}"));
-            }
             Some(list)
         };
         // Its counters, then what its content can read of them; a name
@@ -443,7 +447,7 @@ impl Walk<'_, '_> {
             }
             _ => None,
         };
-        let pseudo = Pseudo { decls, origin: node, of: of.to_string(), quotes, counters };
+        let pseudo = Pseudo { decls, origin: node, of: of.to_string(), quotes, lang: lang.map(str::to_string), counters };
         Ok(Some(Element { t: format!("::{}", name(pe)), s: Map::new(), a: Map::new(), c: Vec::new(), v: None, k: None, i: None, pseudo: Some(Box::new(pseudo)) }))
     }
 }
@@ -753,7 +757,7 @@ pub fn text(content: &str, quotes: Option<&str>, p: &Pseudo, tree: &Tree) -> Res
     if v.eq_ignore_ascii_case("none") || v.eq_ignore_ascii_case("normal") {
         return Ok(None);
     }
-    let marks = quote_pairs(quotes.unwrap_or("auto"))?;
+    let marks = quote_pairs(quotes.unwrap_or("auto"), p.lang.as_deref())?;
     let mut depths = p.quotes.as_ref().map(|q| q.iter());
     let mut out = String::new();
     for part in parts(v) {
@@ -782,9 +786,9 @@ pub fn text(content: &str, quotes: Option<&str>, p: &Pseudo, tree: &Tree) -> Res
                 }
                 let values = scope.values.get(&name).map_or(&[0][..], |v| v.as_slice());
                 match sep {
-                    None => out.push_str(&super::list::represent(&style, *values.last().unwrap_or(&0))?),
+                    None => out.push_str(&super::list::represent(&style, *values.last().unwrap_or(&0), &scope.custom)?),
                     Some(sep) => {
-                        let each: Result<Vec<String>, String> = values.iter().map(|&n| super::list::represent(&style, n)).collect();
+                        let each: Result<Vec<String>, String> = values.iter().map(|&n| super::list::represent(&style, n, &scope.custom)).collect();
                         out.push_str(&each?.join(&sep));
                     }
                 }
@@ -804,13 +808,14 @@ pub fn text(content: &str, quotes: Option<&str>, p: &Pseudo, tree: &Tree) -> Res
     Ok(Some(out))
 }
 
-/// The pairs of quotation marks `quotes` gives, outermost first.
-fn quote_pairs(v: &str) -> Result<Vec<(String, String)>, String> {
+/// The pairs of quotation marks `quotes` gives, outermost first; `auto`
+/// gives those of the language `lang`.
+fn quote_pairs(v: &str, lang: Option<&str>) -> Result<Vec<(String, String)>, String> {
     let v = v.trim();
     match v.to_ascii_lowercase().as_str() {
-        // English, as Chromium has it for a page with no language.
         "auto" | "initial" | "unset" | "inherit" | "revert" | "revert-layer" => {
-            Ok(vec![("\u{201c}".into(), "\u{201d}".into()), ("\u{2018}".into(), "\u{2019}".into())])
+            let q: Vec<char> = language_quotes(lang.unwrap_or("")).chars().collect();
+            Ok(vec![(q[0].to_string(), q[1].to_string()), (q[2].to_string(), q[3].to_string())])
         }
         "none" => Ok(Vec::new()),
         _ => {
@@ -833,6 +838,38 @@ fn quote_pairs(v: &str) -> Result<Vec<(String, String)>, String> {
                 return Err(format!("ngm can't do `quotes: {v}` yet"));
             }
             Ok(list.chunks(2).map(|p| (p[0].clone(), p[1].clone())).collect())
+        }
+    }
+}
+
+/// A language's quotation marks (open, close, then the inner pair), as
+/// Chromium has them from its ICU's CLDR data: the tag as given, then
+/// without its last subtag, and so on; English where none is found.
+/// The table was read out of Remotion's Chromium (a `<q>` in each of
+/// CLDR's 657 locales and some usual tags, its marks from the
+/// accessibility tree), keeping the tags whose marks aren't what this
+/// lookup would give without them.
+fn language_quotes(lang: &str) -> &'static str {
+    const TABLE: [(&str, &str); 49] = [
+    ("am", "«»‹›"), ("ar", "”“’‘"), ("az-cyrl", "«»‹›"), ("bg", "„“„“"), ("bs-cyrl", "„“‚‘"),
+    ("ca", "«»“”"), ("cs", "„“‚‘"), ("de", "„“‚‘"), ("el", "«»“”"), ("es-us", "«»“”"),
+    ("et", "„“‚‘"), ("fa", "«»‹›"), ("fi", "””’’"), ("fr", "«»«»"), ("fr-ca", "«»”“"),
+    ("fr-ch", "«»‹›"), ("he", "””’’"), ("hr", "„“‚‘"), ("hu", "„”»«"), ("it", "«»“”"),
+    ("ja", "「」『』"), ("kk-arab", "»«›‹"), ("lt", "„“„“"), ("nb", "«»‘’"), ("nl", "‘’‘’"),
+    ("nn", "«»‘’"), ("no", "«»‘’"), ("pl", "„”«»"), ("pt-ao", "«»“”"), ("pt-ch", "«»“”"),
+    ("pt-cv", "«»“”"), ("pt-gq", "«»“”"), ("pt-gw", "«»“”"), ("pt-lu", "«»“”"), ("pt-mo", "«»“”"),
+    ("pt-mz", "«»“”"), ("pt-pt", "«»“”"), ("pt-st", "«»“”"), ("pt-tl", "«»“”"), ("ro", "„”«»"),
+    ("ru", "«»„“"), ("sk", "„“‚‘"), ("sl", "„“‚‘"), ("sr", "„”’’"), ("sv", "””’’"),
+    ("ti-er", "‘’‘’"), ("uk", "«»„“"), ("ur", "”“’‘"), ("zh-hant", "「」『』"),
+    ];
+    let mut tag = lang.trim().to_ascii_lowercase().replace('_', "-");
+    loop {
+        if let Some((_, q)) = TABLE.iter().find(|(t, _)| *t == tag) {
+            return q;
+        }
+        match tag.rfind('-') {
+            Some(i) => tag.truncate(i),
+            None => return "“”‘’",
         }
     }
 }
@@ -873,6 +910,10 @@ mod tests {
         assert_eq!(parts(r#"counters(item, ", ", upper-roman)"#), [Part::Counter("item".into(), Some(", ".into()), "upper-roman".into())]);
         assert_eq!(parts("counter(a b)"), [Part::Other("counter(a b)".into())]);
         assert_eq!(parts(r#""\A""#), [Part::Text("\n".into())]);
-        assert_eq!(quote_pairs(r#""«" "»" '‹' '›'"#).unwrap()[1], ("‹".to_string(), "›".to_string()));
+        assert_eq!(quote_pairs(r#""«" "»" '‹' '›'"#, None).unwrap()[1], ("‹".to_string(), "›".to_string()));
+        // `auto` by language, as Remotion's Chromium has them.
+        for (lang, q) in [("", "“”‘’"), ("en-US", "“”‘’"), ("zh-CN", "“”‘’"), ("zh-Hant-TW", "「」『』"), ("ja", "「」『』"), ("fr_CA", "«»”“"), ("de-AT", "„“‚‘"), ("pt-BR", "“”‘’"), ("pt-PT", "«»“”"), ("sr-Latn", "„”’’"), ("Zh-hant", "「」『』")] {
+            assert_eq!(language_quotes(lang), q, "{lang}");
+        }
     }
 }

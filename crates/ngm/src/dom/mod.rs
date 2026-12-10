@@ -779,14 +779,14 @@ impl<'d> Builder<'d, '_> {
         let ms = Computed::of(style, "::marker", &own, self.viewport);
         let mark = match ms.get("content").map(str::trim).unwrap_or("normal") {
             "normal" if image != "none" => return Err(at(format!("ngm can't draw a picture as a list marker yet (`list-style-image: {image}`)"))),
-            "normal" => list::mark(ty, n).map_err(at)?,
+            "normal" => list::mark(ty, n, &self.styles.counter_styles()).map_err(at)?,
             "none" => None,
             v => Some(list::Mark::Text(match generated::only_strings(v) {
                 Some(t) => t,
                 // counter() and attr(), read as a ::before's are.
                 None if node.is_some() && !v.contains("quote") => {
                     let counters = self.generated.markers.get(&(el as *const Element)).cloned();
-                    let p = generated::Pseudo { decls: Vec::new(), origin: node.unwrap_or_default(), of: describe(el), quotes: Some(Vec::new()), counters };
+                    let p = generated::Pseudo { decls: Vec::new(), origin: node.unwrap_or_default(), of: describe(el), quotes: Some(Vec::new()), lang: None, counters };
                     generated::text(v, None, &p, &self.tree).map_err(at)?.unwrap_or_default()
                 }
                 None => return Err(at(format!("ngm can't draw a ::marker with `content: {v}` yet; give it a string or counter()"))),
@@ -3255,7 +3255,9 @@ mod tests {
         // What ngm can't draw stops.
         let styled = |s: &str| all(&format!(r##"[{{"t":"ul","s":{{{s}}},"c":[{}]}}]"##, li("a")));
         assert!(styled(r#""listStyleImage":"url(x.png)""#).unwrap_err().contains("list-style-image"));
-        assert!(styled(r#""listStyleType":"armenian""#).unwrap_err().contains("armenian"));
+        let chinese = format!(r##"[{{"t":"ol","a":{{"start":"10"}},"s":{{"listStyleType":"simp-chinese-informal"}},"c":[{}]}}]"##, li("a"));
+        assert_eq!(all(&chinese).unwrap(), "a|十、");
+        assert!(styled(r#""listStyleType":"disclosure-open""#).unwrap_err().contains("disclosure-open"));
         assert!(styled(r#""listStyleType":"none","listStyleImage":"none""#).is_ok());
         assert!(styled(r#""counterReset":"list-item 3""#).unwrap_err().contains("counter-reset"));
         assert!(styled(r#""counterReset":"section 3","counterIncrement":"list-item 2 3""#).is_ok());
@@ -3348,7 +3350,9 @@ mod tests {
         let loose = r##"{"t":"div","c":[{"t":"p","c":["a"]},{"t":"p","c":["b"]}]}"##;
         assert_eq!(all(&sheet("p::before{counter-increment:k;content:counter(k)}", loose)).unwrap(), "1a|1b");
         // What ngm can't draw stops.
-        assert!(all(&sheet(".a::before{content:counter(x, hebrew)}", el)).unwrap_err().contains("hebrew"));
+        assert_eq!(all(&sheet(".a::before{content:counter(x, cjk-heavenly-stem)}", el)).unwrap(), "〇mid");
+        assert_eq!(all(&sheet(".a::before{content:counter(x, no-such-style)}", el)).unwrap(), "0mid");
+        assert!(all(&sheet("@counter-style thumbs{system:cyclic;symbols:'+'} .a::before{content:counter(x, thumbs)}", el)).unwrap_err().contains("@counter-style"));
         assert!(all(&sheet(".a{counter-reset:var(--n)} .a::before{content:counter(x)}", el)).unwrap_err().contains("var(--n)"));
         assert!(all(&sheet(".a::first-line{color:red}", el)).unwrap_err().contains("::first-line"));
         assert!(all(&sheet(".a::before{content:'';float:left}", el)).unwrap_err().contains("float"));

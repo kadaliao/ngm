@@ -243,6 +243,9 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
         ranges.push(start..text.len());
     }
     let mut builder = layouts.style_run_builder(fonts, 1.0, true);
+    // Text is left to right (`direction: ltr`, all ngm draws): a line
+    // starting in Hebrew or Arabic isn't made a right-to-left one.
+    builder.set_base_direction(parley::BaseDirection::Ltr);
     // Where Chromium breaks between ASCII punctuation (not after the
     // `/` in a URL), and after any run of spaces.
     builder.set_line_break_override(Some(CHROMIUM_BREAKS));
