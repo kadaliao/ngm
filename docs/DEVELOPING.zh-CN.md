@@ -66,6 +66,8 @@ crates/ngm/src/
     svg.rs           内联 <svg>
   text.rs            parley 排版；Web 字体注册和按需加载；
                      Chromium 在 macOS 上的字体度量特例
+  hyphen.rs          单词在哪断开（`hyphens: auto`）：CoreFoundation 的
+                     断词，Blink 的长度限制
   fonts.rs google.rs fetch.rs   @font-face、Google Fonts、下载（curl）
   media.rs           音视频解码：AVFoundation（objc2）、ffmpeg
   yuv.rs             把视频采样转成 RGB，和 Remotion 的进程转出来的一样
@@ -187,6 +189,7 @@ python3 bench/compare.py Showcase --project bench/tailwind --frames 60
 - Chromium 用 `roundf` 取整，一半时远离零
 - 断行位置和 Chromium 一致
 - `text-wrap` 的 balance 和 pretty（实测）
+- 断词连字符照 Blink：行从词中间开始时剩下的部分当新词重新断，段落最后一个词只在它开头的行里断
 - 文字装饰线（实测）
 - 用关键字定字号的等宽字体更小
 - 行高按 CSS 的规则继承
@@ -280,7 +283,7 @@ python3 bench/compare.py Showcase --project bench/tailwind --frames 60
 - `subgrid` 和 `masonry`（Taffy 都没有）；会让渲染停下并报错。
 - 超过 168 个色标的渐变（色标存在色带的一行里）；会让渲染停下并报错。
 - `text-spacing-trim: space-first` 和 `trim-start`（行首的开括号或开引号要挤压）；会让渲染停下并报错。
-- 在软连字符处断行（Chromium 会补上连字符并为它留出位置）、`hyphens: auto`；`min-height` 和 `max-height` 里的 `min-content` 等关键字（要先知道盒子的宽度）。都会让渲染停下并报错。
+- 不是 `auto` 的 `hyphenate-character`；`min-height` 和 `max-height` 里的 `min-content` 等关键字（要先知道盒子的宽度）。都会让渲染停下并报错。
 - 日文的 `word-break: keep-all`：ICU4X 会在 々 和小假名之间断开，Chromium 不会。
 - `preserve-3d` 里互相穿插的盒子、透视中跑到观察者身后的盒子。
 - 跟在同一行文字后面的浮动（Chromium 会从那一行开始放它）、行内元素里的浮动、竖排文字里的浮动；`shape-outside`。都会让渲染停下并报错。浮动画在所在层叠上下文的整个常规流之后，所以被负外边距拉到浮动上面的文字会被盖住；Chromium 是先画浮动再画文字。

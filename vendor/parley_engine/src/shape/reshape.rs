@@ -539,6 +539,29 @@ impl Reshaper {
             .expect("an unbounded line end can't overlap a line start")
     }
 
+    /// ngm: the hyphen a line ending at `line_end_char` ends with when it breaks at a soft hyphen:
+    /// U+2010 HYPHEN where the font of the run at that edge has it, else U+002D, as Blink chooses
+    /// it by the primary font (`ComputedStyle::HyphenString`).
+    pub fn hyphen(&mut self, shaped: &ShapedText, line_end_char: u32) -> &'static str {
+        let run_index = shaped
+            .runs()
+            .partition_point(|run| run.characters_range.end < line_end_char);
+        let Some(run) = shaped.runs().get(run_index) else {
+            return "-";
+        };
+        let font = &shaped.fonts()[run.font_index];
+        let face = cache::ShapeDataKey::new(font.font.data.id(), font.font.index);
+        let base_font = self.shape_data_cache.entry(face, || {
+            let (data, _) = font.font.data.clone().into_raw_parts();
+            harfrust::Font::new(data, font.font.index).unwrap()
+        });
+        if base_font.charmap().map_unicode('\u{2010}').is_some_and(|g| g.to_u32() != 0) {
+            "\u{2010}"
+        } else {
+            "-"
+        }
+    }
+
     /// Create the line from `start` to `end`.
     ///
     /// Store the resulting line using [`Self::push_line`].

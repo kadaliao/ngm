@@ -10,6 +10,8 @@ writing-mode	0 1 2 3 4 19 20 21 22 23 24 25 26 27 28 29 358 412
 unicode-bidi	0 1 2 3 4 7 30 31 32 33 34 358 412
 hyphens	0 1 2 3 4 5 6 35 358 412
 -webkit-hyphens	
+hyphenate-character	0 1 2 3 4 6 238 239 289 332 348 349 358 412 414 415 416
+-webkit-hyphenate-character	0 1 2 3 4 6 238 239 289 332 348 349 358 412 414 415 416
 line-break	0 1 2 3 4 6 7 36 37 38 358 412
 word-break	0 1 2 3 4 7 39 40 41 42 358 412
 overflow-wrap	0 1 2 3 4 7 38 41 358 412

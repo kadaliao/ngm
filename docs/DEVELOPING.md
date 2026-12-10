@@ -106,6 +106,8 @@ crates/ngm/src/
     svg.rs           inline <svg>
   text.rs            parley layout; web font registration and lazy loading;
                      Chromium's macOS font metric quirks
+  hyphen.rs          where words break (`hyphens: auto`): CoreFoundation's
+                     hyphenation, Blink's limits
   fonts.rs google.rs fetch.rs   @font-face, Google Fonts, downloads (curl)
   media.rs           video/audio decoding: AVFoundation (objc2), ffmpeg
   yuv.rs             video samples to RGB as Remotion's process makes them
@@ -276,6 +278,7 @@ way are fine; update the table.
 | Glass | bench/remotion | 0 | 0.57 | 0.50 |
 | Floats | bench/remotion | 0 | 0.79 | 0.79 |
 | CanvasPixels | bench/remotion | 0 | 0.10 | 0.09 |
+| Hyphens | bench/remotion | 0 | 0.21 | 0.21 |
 
 By default the largest are Motifs, Dense and Cards: a filter over the
 whole frame folded into the colors, gradients from samples, the whole
@@ -815,6 +818,36 @@ machine are noise: look at `uptime` first.
   as it would be otherwise. Where a line can break is found by asking
   parley's line breaker (one long line, then shorter ones), so the
   choice sees the same opportunities parley does.
+- **Hyphenation is Blink's on macOS** (`hyphen.rs`, `dom::hyphenate`;
+  the vendored parley's `HyphenPoint`, `hyphen_overflows`), from its
+  source and measured. A line broken at a soft hyphen ends with a hyphen
+  (U+2010 where the font has it, else `-`), which counts in its width: a
+  line that fits only without it is broken again in the width less the
+  hyphen. `hyphens: auto` puts soft hyphens in each word (from one break
+  opportunity to the next, less the spaces after it) where
+  CoreFoundation breaks it (`CFStringGetHyphenationLocationBeforeIndex`)
+  in the element's `lang`, `en-US` without one: words of 5 characters or
+  more, 2 kept either side, or what `hyphenate-limit-chars` says (the
+  after defaults to the before, the word to at least both); in English,
+  capitalized words not at all. Two rules are Blink's, not the
+  dictionary's. A line starting inside a word hyphenates what is left as
+  a word of its own (`ShapingLineBreaker::Hyphenate` takes the line's
+  start for the word's), which CoreFoundation breaks elsewhere:
+  photosynthesis is pho-to-syn-the-sis, and after pho- what is left is
+  tosyn-the-sis, so Chromium draws "tosyn-" over the edge of a 48px box.
+  Each place's remainder is hyphenated beforehand, and the line breaker
+  picks the places by where the line starts. And a paragraph's last word
+  is hyphenated only on a line it starts, unless it is the only one
+  (`ShouldHyphenate`). At min-content every word is broken at all its
+  places, the hyphen counted (`AddHyphenated`). `text-wrap: balance` and
+  `pretty` cost a break at a hyphen twice the width times the font size
+  (half when justified), and the paragraph's last break, with the
+  hyphens before it in its last word, 10000 more (`ScoreLineBreaker`):
+  balanced, "of" goes down with "hyphenation." rather than leaving it
+  alone. Until December 2026 both stopped the render. Hyphens: 32 cases,
+  each within 0.44/255. A word with its hyphen that is under 0.02px
+  wider than the widest word still fits at min-content in ngm, not in
+  Chromium, which rounds widths up to 1/64 px; not chased.
 - **text-indent is an element's first line**: the first run of text in
   a block (not one after a block in it, even an empty one; positioned
   boxes don't count), every run in a flex or grid box, and every block
@@ -2194,10 +2227,9 @@ machine are noise: look at `uptime` first.
   it stops the render.
 - `text-spacing-trim: space-first` and `trim-start` (an opening bracket
   or quote trimmed at a line's start); they stop the render.
-- A line broken at a soft hyphen (Chromium adds the hyphen and makes room
-  for it), `hyphens: auto`; `min-content` and the other keywords in
-  `min-height` and `max-height` (they would need the width the box
-  gets). All stop the render.
+- `hyphenate-character` other than `auto`; `min-content` and the other
+  keywords in `min-height` and `max-height` (they would need the width
+  the box gets). Both stop the render.
 - `word-break: keep-all` in Japanese: ICU4X breaks between 々 and a
   small kana, Chromium doesn't.
 - Boxes in `preserve-3d` that cut through each other, a box in

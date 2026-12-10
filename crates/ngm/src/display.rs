@@ -558,6 +558,22 @@ pub struct Span {
     /// how many boxes come before it in the document, and its z-index.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<(usize, i32)>,
+    /// The soft hyphens `hyphens: auto` put in `text`, and the lines each
+    /// may end (`dom::hyphenate`, parley's `HyphenPoint`).
+    #[serde(default)]
+    pub hyphen_points: Vec<HyphenPoint>,
+}
+
+/// A soft hyphen hyphenation put in a span's text: where it is in the
+/// span's text; where its word starts and the lines it may end start, in
+/// the paragraph's (its spans' texts one after another); whether the
+/// word is the paragraph's last.
+#[derive(Deserialize, Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct HyphenPoint {
+    pub at: u32,
+    pub word: u32,
+    pub starts: Vec<u32>,
+    pub last: bool,
 }
 
 /// A line height, as CSS computes it: the font's (`normal`), a multiple

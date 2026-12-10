@@ -709,6 +709,10 @@ impl<'d> Builder<'d, '_> {
         if hidden {
             own.push(("display".to_string(), "none".to_string()));
         }
+        // The language, which hyphens: auto and quotes go by.
+        if let Some(lang) = el.attr("lang") {
+            own.push(("ngmLang".to_string(), lang));
+        }
         if el.t == "abbr" && el.attr("title").is_some() {
             own.push(("textDecoration".to_string(), "underline dotted".to_string()));
         }
@@ -2141,7 +2145,7 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
             continue;
         }
         // A soft hyphen is no place to break with `hyphens: none`.
-        let text = if s.hyphens { text } else { text.replace('\u{AD}', "") };
+        let text = if s.hyphens != style::Hyphens::None { text } else { text.replace('\u{AD}', "") };
         let fill = s.text_fill.unwrap_or(s.color);
         // Text that isn't visible keeps its room: drawn in no color,
         // with no stroke and no lines.
@@ -2223,8 +2227,106 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
     boxes.retain(|_| *k.next().unwrap());
     let mut k = keep.iter();
     styles.retain(|_| *k.next().unwrap());
+    hyphenate(&mut out, &styles);
     let atomics = boxes.iter().enumerate().filter_map(|(span, a)| a.map(|a| (span, a))).collect();
     Ok((out, decos, atomics, inlines, styles, of, aways, seen))
+}
+
+/// `hyphens: auto` as Blink has it on macOS: each word (from one line
+/// break opportunity to the next, without the spaces after it) of a span
+/// that hyphenates gets a soft hyphen where its language breaks it
+/// (`crate::hyphen`, with the language and limits of the span it starts
+/// in), each in the span the character before it is in, if that one
+/// hyphenates too. Blink hyphenates what is left of a word on a line
+/// starting inside it as a word of its own (`ShapingLineBreaker`'s
+/// `Hyphenate` takes the line's start for the word's), which can have
+/// other places (pho-to-syn-the-sis, then tosyn-the-sis), and the
+/// paragraph's last word only on a line it starts (`ShouldHyphenate`),
+/// unless it is the only one: which lines each soft hyphen may end is
+/// kept on the spans for the line breaker (`Span::hyphen_points`).
+fn hyphenate(out: &mut [display::Span], styles: &[Option<Rc<Computed>>]) {
+    let auto = |k: usize| styles[k].as_ref().is_some_and(|s| s.hyphens == style::Hyphens::Auto);
+    if !(0..out.len()).any(auto) {
+        return;
+    }
+    let mut text = String::new();
+    let mut starts = Vec::with_capacity(out.len() + 1);
+    for s in out.iter() {
+        starts.push(text.len());
+        text.push_str(&s.text);
+    }
+    // The span byte `b` is in.
+    let span_at = |b: usize| starts.partition_point(|&s| s <= b) - 1;
+    // Blink's breakable spaces (`IsBreakableSpace`, other space separators).
+    let space = |c: char| matches!(c, ' ' | '\t' | '\n') || (!matches!(c, '\u{A0}' | '\u{202F}' | '\u{2007}') && c.is_whitespace() && !c.is_control());
+    let segmenter = icu_segmenter::LineSegmenter::new_for_non_complex_scripts(Default::default());
+    let breaks: Vec<usize> = segmenter.segment_str(&text).collect();
+    let words: Vec<(usize, usize)> = breaks
+        .windows(2)
+        .map(|w| (w[0], w[0] + text[w[0]..w[1]].trim_end_matches(space).len()))
+        .filter(|(a, e)| e > a)
+        .collect();
+    let Some(&last) = words.last() else { return };
+    let last_counts = words.len() > 1;
+    // Each soft hyphen, by where it goes in the text: its word's start,
+    // the line starts it may end a line from, whether the word is last.
+    let mut put: std::collections::BTreeMap<usize, (usize, Vec<usize>, bool)> = Default::default();
+    for &(a, e) in &words {
+        let k = span_at(a);
+        if !auto(k) || text[a..e].contains('\u{FFFC}') {
+            continue;
+        }
+        let Some(style) = &styles[k] else { continue };
+        let lang = style.lang.as_deref().filter(|l| !l.is_empty()).unwrap_or(crate::hyphen::DEFAULT_LANG);
+        // From the word's start, then from each place found, what is left.
+        let mut from = vec![a];
+        let mut seen = std::collections::HashSet::from([a]);
+        while let Some(s) = from.pop() {
+            for &p in crate::hyphen::points(&text[s..e], lang, style.hyphen_limits).iter() {
+                let at = s + p;
+                if !auto(span_at(at - 1)) {
+                    continue;
+                }
+                put.entry(at).or_insert_with(|| (a, Vec::new(), last_counts && (a, e) == last)).1.push(s);
+                if seen.insert(at) {
+                    from.push(at);
+                }
+            }
+        }
+    }
+    if put.is_empty() {
+        return;
+    }
+    // Where a byte of the text is once the soft hyphens are in: before
+    // each, two more.
+    let places: Vec<usize> = put.keys().copied().collect();
+    let moved = |b: usize| b + 2 * places.partition_point(|&p| p < b);
+    // A line starting after a soft hyphen starts after it.
+    let line_start = |s: usize, word: usize| if s == word { moved(s) } else { moved(s) + 2 };
+    for (k, span) in out.iter_mut().enumerate() {
+        let (lo, hi) = (starts[k], starts.get(k + 1).copied().unwrap_or(text.len()));
+        let mine: Vec<(&usize, &(usize, Vec<usize>, bool))> = put.range(lo + 1..=hi).filter(|(at, _)| span_at(*at - 1) == k).collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let old = std::mem::take(&mut span.text);
+        let mut new = String::with_capacity(old.len() + 2 * mine.len());
+        let mut from = 0;
+        for (&at, (word, from_starts, last)) in mine {
+            let off = at - lo;
+            new.push_str(&old[from..off]);
+            span.hyphen_points.push(display::HyphenPoint {
+                at: new.len() as u32,
+                word: moved(*word) as u32,
+                starts: from_starts.iter().map(|&s| line_start(s, *word) as u32).collect(),
+                last: *last,
+            });
+            new.push('\u{AD}');
+            from = off;
+        }
+        new.push_str(&old[from..]);
+        span.text = new;
+    }
 }
 
 fn capitalize(s: &str) -> String {
@@ -4166,6 +4268,37 @@ mod tests {
         assert_eq!(height(flex, br), 20.0);
         assert_eq!(height(r##","display":"flex","whiteSpace":"pre""##, r##""   ""##), 0.0);
         assert_eq!(height(r##","display":"flex","whiteSpace":"pre""##, r##"{"t":"span","c":[" "]}"##), 20.0);
+    }
+
+    #[test]
+    fn words_are_hyphenated_as_blink_does() {
+        // How many 20px lines a paragraph of Helvetica takes.
+        let lines = |width: u32, style: &str, inside: &str| {
+            fn red(nodes: &[Node]) -> Option<f64> {
+                nodes.iter().find_map(|n| match n {
+                    Node::Group(g) => red(&g.children),
+                    Node::Rect { height, style, .. } if matches!(&style.fill, Some(display::Paint::Color(c)) if c == "#ff0000ff") => Some(*height),
+                    _ => None,
+                })
+            }
+            let json = format!(r##"[{{"t":"div","s":{{"width":{width}}},"c":[{{"t":"div","a":{{"lang":"en"}},"s":{{"background":"#ff0000","lineHeight":"20px","fontSize":20,"fontFamily":"Helvetica"{style}}},"c":[{inside}]}}]}}]"##);
+            red(&lowered(&json)).unwrap_or(0.0) / 20.0
+        };
+        let auto = r##","hyphens":"auto""##;
+        // Not without `hyphens: auto`; soft hyphens written in the text
+        // break unless it is `none`.
+        assert_eq!(lines(70, "", r##""photosynthesis""##), 1.0);
+        assert_eq!(lines(70, "", r##""photo\u00adsynthesis""##), 2.0);
+        assert_eq!(lines(70, r##","hyphens":"none""##, r##""photo\u00adsynthesis""##), 1.0);
+        // A line starting inside a word hyphenates what is left as a word:
+        // pho-, then tosyn-the-sis (photo-syn-the-sis as a whole word).
+        assert_eq!(lines(48, auto, r##""photosynthesis""##), 4.0);
+        // The paragraph's last word only on a line it starts: a, photo-,
+        // synthe-, sis (not a pho-, tosyn-, thesis).
+        assert_eq!(lines(70, auto, r##""a photosynthesis""##), 4.0);
+        // Capitalized English words aren't hyphenated: at min-content the
+        // widest is Extraordinary, and hyphenation fits in it.
+        assert_eq!(lines(400, r##","hyphens":"auto","width":"min-content""##, r##""Extraordinary hyphenation""##), 2.0);
     }
 
     #[test]

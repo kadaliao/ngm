@@ -33,6 +33,11 @@ impl<'a, B: Brush> Line<'a, B> {
         self.data.break_reason
     }
 
+    /// ngm: the advance of the hyphen the line ends with, where it breaks at a soft hyphen; else 0.
+    pub fn hyphen(&self) -> f32 {
+        self.data.hyphen
+    }
+
     /// Returns the range of text for the line.
     pub fn text_range(&self) -> Range<usize> {
         self.data.text_range.into()

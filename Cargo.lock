@@ -1028,6 +1028,7 @@ dependencies = [
  "gif",
  "html5ever",
  "icu_properties",
+ "icu_segmenter",
  "image",
  "kurbo",
  "markup5ever_rcdom",

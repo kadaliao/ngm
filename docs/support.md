@@ -119,6 +119,10 @@ pixel. The current difference for each is in
 - Lines broken where Chromium breaks them (not after the `/` of a URL),
   with `word-break`, `overflow-wrap`, `line-break` and `text-wrap: balance`
   or `pretty` (evened out as Chromium evens them).
+- Hyphenation: lines broken at soft hyphens (`&shy;`, U+00AD) end with a
+  hyphen, and `hyphens: auto` breaks words where Chromium on macOS does,
+  in the element's language (`lang`; English when none is given), with
+  `hyphenate-limit-chars`.
 - `text-decoration`: underline, overline and line-through; solid, double,
   dotted, dashed and wavy; color, thickness and `text-underline-offset`;
   broken around descenders.
@@ -331,8 +335,8 @@ core API and doesn't follow it further. None is drawn wrong instead.
   offset in percentages.
 - `backdrop-filter` on a box in perspective (or inside one), or with an
   SVG filter (`url()`).
-- Hyphenation (a line broken at a soft hyphen, `hyphens: auto`);
-  `min-content` and other keywords in `min-height` and `max-height`.
+- `hyphenate-character` other than `auto`; `min-content` and other
+  keywords in `min-height` and `max-height`.
 - Pictures in `content`, `::first-line`, `initial-letter`; counter styles of the page's own
   (`@counter-style`), list markers that are pictures or disclosure
   triangles; `counter-reset` and the rest of the list-item
@@ -407,7 +411,7 @@ core API and doesn't follow it further. None is drawn wrong instead.
 | Web fonts, Google Fonts, `@remotion/fonts` | [`bench/fonts`](../bench/fonts) |
 | Font families, fallback, synthesized bold and italic | [`Families.tsx`](../bench/data/src/Families.tsx), [`Fallback.tsx`](../bench/remotion/src/Fallback.tsx) |
 | Text: weight, size, spacing | [`Typography.tsx`](../bench/remotion/src/Typography.tsx) |
-| Line breaking, line heights | [`Breaks.tsx`](../bench/remotion/src/Breaks.tsx), [`Leading.tsx`](../bench/remotion/src/Leading.tsx) |
+| Line breaking, line heights, hyphenation | [`Breaks.tsx`](../bench/remotion/src/Breaks.tsx), [`Leading.tsx`](../bench/remotion/src/Leading.tsx), [`Hyphens.tsx`](../bench/remotion/src/Hyphens.tsx) |
 | Text decorations | [`Decorations.tsx`](../bench/remotion/src/Decorations.tsx) |
 | Vertical text, CJK punctuation | [`Vertical.tsx`](../bench/remotion/src/Vertical.tsx), [`Punctuation.tsx`](../bench/remotion/src/Punctuation.tsx) |
 | Blend modes, masks, gradients | [`Compositing.tsx`](../bench/remotion/src/Compositing.tsx), [`Layers.tsx`](../bench/remotion/src/Layers.tsx) |

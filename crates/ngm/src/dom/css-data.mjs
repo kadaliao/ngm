@@ -22,7 +22,7 @@ const ROOT = join(HERE, "../../../..");
 
 // The properties, as CSS writes them.
 const PROPERTIES = `
-display position float direction writing-mode -webkit-writing-mode unicode-bidi hyphens -webkit-hyphens line-break
+display position float direction writing-mode -webkit-writing-mode unicode-bidi hyphens -webkit-hyphens hyphenate-character -webkit-hyphenate-character line-break
 word-break overflow-wrap word-wrap text-align-last text-wrap-style text-wrap transform-style transform-box
 content-visibility box-decoration-break -webkit-box-decoration-break image-rendering image-orientation column-span
 text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness text-underline-offset text-underline-position

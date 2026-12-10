@@ -39,6 +39,7 @@ struct RunKey {
     inline: Option<u32>,
     word_spacing: u32,
     breaks: Breaks,
+    hyphens: Vec<crate::display::HyphenPoint>,
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -86,6 +87,8 @@ struct Run {
     inline: Option<usize>,
     word_spacing: f32,
     breaks: Breaks,
+    /// The soft hyphens hyphenation put in the text (`Span::hyphen_points`).
+    hyphens: Vec<crate::display::HyphenPoint>,
 }
 
 /// A length line height as Blink holds it, in 1/64 px (`LayoutUnit`,
@@ -185,6 +188,7 @@ fn runs(node: &TextNode) -> Vec<Run> {
             inline: s.inline,
             word_spacing: s.word_spacing,
             breaks: s.breaks,
+            hyphens: s.hyphen_points,
         })
         .collect()
 }
@@ -394,6 +398,28 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
         }
     }
     let mut layout = builder.build(&text);
+    // The soft hyphens hyphenation put, and the lines each may end, in
+    // the text parley has: the runs' texts with boxes between them.
+    if runs.iter().any(|r| !r.hyphens.is_empty()) {
+        let mut para = Vec::with_capacity(runs.len());
+        let mut at = 0;
+        for (r, range) in runs.iter().zip(&ranges) {
+            para.push((at, range.start + if r.before > 0.0 { BOX.len_utf8() } else { 0 }));
+            at += r.text.len();
+        }
+        let place = |o: u32| {
+            let i = para.partition_point(|p| p.0 <= o as usize).saturating_sub(1);
+            para[i].1 + o as usize - para[i].0
+        };
+        let points = runs
+            .iter()
+            .zip(&para)
+            .flat_map(|(r, p)| {
+                r.hyphens.iter().map(|h| parley::HyphenPoint { at: p.1 + h.at as usize, word: place(h.word), starts: h.starts.iter().map(|&s| place(s)).collect(), last: h.last })
+            })
+            .collect();
+        layout.set_hyphen_points(points);
+    }
     let alignment = match align {
         1 => Alignment::Center,
         2 => Alignment::End,
@@ -408,7 +434,7 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
     layout.set_text_indent(indent, options);
     match max_width {
         Some(width) if !node.around.is_empty() => break_around(&mut layout, width, &node.around),
-        _ => break_lines(&mut layout, max_width, node.wrap, node.indent.is_some_and(|i| i.hanging).then_some(indent).unwrap_or(0.0)),
+        _ => break_lines(&mut layout, max_width, node.wrap, node.indent.is_some_and(|i| i.hanging).then_some(indent).unwrap_or(0.0), node.size, align == 3),
     }
     (layout, ranges)
 }
@@ -460,8 +486,13 @@ const PRETTY_LINES: usize = 4;
 /// of the room on all but the last, a last line of one word costing more
 /// than any of that. Neither touches a paragraph a line of which
 /// overflows or breaks inside a word. `soft_indent` is that of lines
-/// after the first (`hanging`).
-fn break_lines(layout: &mut Layout<u32>, width: Option<f32>, wrap: WrapStyle, soft_indent: f32) {
+/// after the first (`hanging`). As Blink's `ScoreLineBreaker`, a break at
+/// a hyphen costs the width times the font `size` twice over (half,
+/// `justify`d), and the paragraph's last break 10000 more (and the ones
+/// before it at hyphens in its last word): what keeps a word off a line of
+/// its own. `pretty` also takes a paragraph whose second and third lines
+/// from the end both end at hyphens.
+fn break_lines(layout: &mut Layout<u32>, width: Option<f32>, wrap: WrapStyle, soft_indent: f32, size: f32, justify: bool) {
     let Some(width) = width.filter(|w| *w > 0.0 && wrap != WrapStyle::Auto) else {
         layout.break_all_lines(width);
         return;
@@ -471,12 +502,13 @@ fn break_lines(layout: &mut Layout<u32>, width: Option<f32>, wrap: WrapStyle, so
         content: f32,
         indent: f32,
         reason: BreakReason,
+        hyphenated: bool,
     }
     let lines: Vec<Greedy> = layout
         .lines()
         .map(|l| {
             let m = l.metrics();
-            Greedy { content: m.advance - m.hanging_advance, indent: m.indent, reason: l.break_reason() }
+            Greedy { content: m.advance - m.hanging_advance, indent: m.indent, reason: l.break_reason(), hyphenated: l.hyphen() > 0.0 }
         })
         .collect();
     // The windows to break again: their first line, how many lines, and
@@ -495,7 +527,7 @@ fn break_lines(layout: &mut Layout<u32>, width: Option<f32>, wrap: WrapStyle, so
             WrapStyle::Balance if start == 0 && (2..=MAX_BALANCED_LINES).contains(&n) && clean => windows.push((0, n, Some(n))),
             WrapStyle::Pretty if n >= 2 && clean => {
                 let last = &paragraph[n - 1];
-                if last.content < (width - last.indent) / 3.0 {
+                if last.content < (width - last.indent) / 3.0 || (n >= 3 && paragraph[n - 2].hyphenated && paragraph[n - 3].hyphenated) {
                     let k = n.min(PRETTY_LINES);
                     windows.push((start + n - k, k, None));
                 }
@@ -527,7 +559,9 @@ fn break_lines(layout: &mut Layout<u32>, width: Option<f32>, wrap: WrapStyle, so
         // Where its lines could end: the advance up to each place a line
         // may break, and the content (without the space hanging there).
         let first_indent = lines[first].indent;
-        let mut places: Vec<(f32, f32)> = Vec::new();
+        // Each: where the next line would start, where this one's content
+        // ends (its hyphen too), and whether it ends at a hyphen.
+        let mut places: Vec<(f32, f32, bool)> = Vec::new();
         let mut room = f32::INFINITY;
         loop {
             breaker.revert_to(saved.clone());
@@ -538,7 +572,7 @@ fn break_lines(layout: &mut Layout<u32>, width: Option<f32>, wrap: WrapStyle, so
             if line.reason == BreakReason::Emergency || content > room - first_indent + 0.01 || places.last().is_some_and(|p| p.0 <= line.metrics.advance + 0.01) {
                 break;
             }
-            places.push((line.metrics.advance, content));
+            places.push((line.metrics.advance - line.hyphen, content, line.hyphen > 0.0));
             room = content + first_indent - 0.25;
             if content <= 0.0 {
                 break;
@@ -547,7 +581,8 @@ fn break_lines(layout: &mut Layout<u32>, width: Option<f32>, wrap: WrapStyle, so
         places.reverse();
         breaker.revert_to(saved.clone());
         breaker.state_mut().set_layout_max_advance(width);
-        let chosen = choose(&places, fixed, width, first_indent, soft_indent, wrap);
+        let hyphen = (width * size) as f64 * if justify { 0.5 } else { 2.0 };
+        let chosen = choose(&places, fixed, width, first_indent, soft_indent, wrap, hyphen);
         // Its lines as chosen.
         let Some(chosen) = chosen else { continue };
         for (i, content) in chosen.iter().enumerate() {
@@ -660,16 +695,27 @@ fn break_around(layout: &mut Layout<u32>, width: f32, around: &[[f32; 4]]) {
 /// (see `break_lines`): their content widths. `places`: the advance and
 /// content width from the window's start to each place a line may end,
 /// the last the window's end. None if there is nothing to choose.
-fn choose(places: &[(f32, f32)], fixed: Option<usize>, width: f32, first_indent: f32, soft_indent: f32, wrap: WrapStyle) -> Option<Vec<f32>> {
+fn choose(places: &[(f32, f32, bool)], fixed: Option<usize>, width: f32, first_indent: f32, soft_indent: f32, wrap: WrapStyle, hyphen: f64) -> Option<Vec<f32>> {
     let n = places.len();
     if n < 2 {
         return None;
+    }
+    // What ending a line at each place costs (the last is the end):
+    // Blink's penalties, for a hyphen and for leaving a word alone.
+    let mut penalty: Vec<f64> = places.iter().map(|p| if p.2 { hyphen } else { 0.0 }).collect();
+    penalty[n - 1] = 0.0;
+    if n >= 3 {
+        for i in (0..n - 1).rev() {
+            penalty[i] += 10000.0;
+            if !places[i].2 {
+                break;
+            }
+        }
     }
     // From place p (0 the start, i the end of places[i - 1]) to place q.
     let content = |p: usize, q: usize| places[q - 1].1 - if p == 0 { 0.0 } else { places[p - 1].0 };
     let room = |line: usize| width - if line == 0 { first_indent } else { soft_indent };
     let lines = fixed.unwrap_or(n);
-    const ALONE: f64 = 1e12;
     // best[k][q]: the least cost of k lines ending at place q.
     let mut best = vec![vec![f64::INFINITY; n + 1]; lines + 1];
     let mut back = vec![vec![0usize; n + 1]; lines + 1];
@@ -687,10 +733,10 @@ fn choose(places: &[(f32, f32)], fixed: Option<usize>, width: f32, first_indent:
                 }
                 let slack = (r - w) as f64;
                 let cost = match wrap {
-                    WrapStyle::Pretty if q == n => {
-                        if q - p == 1 { ALONE } else { 0.0 }
-                    }
-                    _ => slack * slack,
+                    // The last line's room isn't counted; where it starts
+                    // is, four times again.
+                    WrapStyle::Pretty if q == n => p.checked_sub(1).map_or(0.0, |s| 4.0 * penalty[s]),
+                    _ => slack * slack + penalty[q - 1],
                 };
                 let c = best[k - 1][p] + cost;
                 if c < best[k][q] {
@@ -790,7 +836,7 @@ fn truncate(layout: &Layout<u32>, runs: &[Run], ranges: &[Range<usize>], clamp: 
     }
     // The runs again, each with what is kept of it; the ellipsis goes in
     // the run of the last character kept on its line (or the line's first).
-    let mut out: Vec<Run> = runs.iter().map(|r| Run { text: String::new(), before: 0.0, after: 0.0, atomic: None, ..r.clone() }).collect();
+    let mut out: Vec<Run> = runs.iter().map(|r| Run { text: String::new(), before: 0.0, after: 0.0, atomic: None, hyphens: Vec::new(), ..r.clone() }).collect();
     for (line, ends) in &kept {
         let mut owner = None;
         for (i, (run, r)) in runs.iter().zip(ranges).enumerate() {
@@ -1148,6 +1194,7 @@ impl Text {
                     inline: r.inline.map(|k| k as u32),
                     word_spacing: r.word_spacing.to_bits(),
                     breaks: r.breaks,
+                    hyphens: r.hyphens.clone(),
                 })
                 .collect(),
             max_width: max_width.map(f32::to_bits),
@@ -1175,7 +1222,7 @@ impl Text {
                 return layout;
             }
             // The ellipsis, in the block's font.
-            let dots = [Run { text: ELLIPSIS.into(), size: node.size, weight: node.weight, font: node.font.clone().unwrap_or_else(|| DEFAULT_FONT.to_string()), italic: node.italic, spacing: 0.0, features: None, variations: None, stretch: 1.0, before: 0.0, after: 0.0, atomic: None, valign: VAlign::Baseline, leading: None, inline: None, word_spacing: 0.0, breaks: Breaks::default() }];
+            let dots = [Run { text: ELLIPSIS.into(), size: node.size, weight: node.weight, font: node.font.clone().unwrap_or_else(|| DEFAULT_FONT.to_string()), italic: node.italic, spacing: 0.0, features: None, variations: None, stretch: 1.0, before: 0.0, after: 0.0, atomic: None, valign: VAlign::Baseline, leading: None, inline: None, word_spacing: 0.0, breaks: Breaks::default(), hyphens: Vec::new() }];
             let room = build(fonts, layouts, &dots, node, None, 0).0.width();
             match truncate(&layout, &runs, &ranges, node.clamp.map(|n| n as usize), node.ellipsis, max_width, room) {
                 Some(cut) => build(fonts, layouts, &cut, node, max_width, align).0,
@@ -1682,13 +1729,6 @@ impl Text {
         let layout = self.layout(node);
         for line in layout.lines() {
             let lm = line.metrics();
-            // Chromium ends a line broken at a soft hyphen with a hyphen,
-            // and makes room for it.
-            let end = line.text_range().end;
-            if line.break_reason() == parley::BreakReason::Regular && end >= 2 && text.get(end - 2..end) == Some("\u{AD}") {
-                let words: String = text[line.text_range()].chars().filter(|c| *c != BOX && *c != '\u{AD}').collect();
-                return Err(format!("ngm can't break a line at a soft hyphen (U+00AD) yet, after \"{}\": Chromium ends the line with a hyphen (`hyphens: none` keeps the word whole)", words.trim()));
-            }
             // Where each box's lines start on the line: its waves run on
             // across its runs.
             let mut starts: HashMap<u32, f64> = HashMap::new();

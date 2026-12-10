@@ -147,7 +147,8 @@ nothing in a video.
 | `backdrop-filter` on a box turned in 3D (`rotateY`, `perspective`) | a 2D turn (`rotate()`, `scale()`), or no backdrop filter while it turns |
 | Form controls; a `<button>` with no background or border of its own | a `<div>` styled as the control, or the button with its own background or border |
 | `font-family: -apple-system` alone | `system-ui` (headless Chromium doesn't know `-apple-system` either) |
-| `counter-reset` of `list-item`, `@counter-style`, `::first-line`, `initial-letter`, `hyphens: auto` | a counter of your own, a predefined counter style (`simp-chinese-informal`, `cjk-decimal`…) or the number as text; a floated `::first-letter` for a drop cap |
+| `counter-reset` of `list-item`, `@counter-style`, `::first-line`, `initial-letter` | a counter of your own, a predefined counter style (`simp-chinese-informal`, `cjk-decimal`…) or the number as text; a floated `::first-letter` for a drop cap |
+| `hyphenate-character` other than `auto` | `hyphens: auto` with the font's own hyphen |
 | SVG `<textPath>`, a position for each character (`x="1 2 3"`, `rotate`), `textLength`, `<foreignObject>`, `<animate>`; `context-fill` from a gradient | a `<tspan>` (or `<text>`) for each piece, HTML placed over the `<svg>`, attributes from the frame; the marker's own gradient |
 | SVG filters displacing by the element's own picture, or lighting it (a bevel); `filter: url(#a) blur(2px)` on an element inside an `<svg>` | blurs, `feDropShadow`, `feColorMatrix`, `feComponentTransfer`, `feMorphology`, `feTurbulence` (lit by `feDiffuseLighting` too, for paper; `feDisplacementMap` by noise for ripples); one filter on the element and the other on a wrapper |
 | Canvas `strokeText` after `setLineDash` | a solid stroke, or text in HTML with `-webkit-text-stroke` |

@@ -96,6 +96,8 @@ pub(crate) struct LineData {
     /// Empty for lines with only baseline-relative content because the root aligned subtree
     /// for each line trivially has an offset of 0
     pub(crate) aligned_subtree_offsets: Range<u32>,
+    /// ngm: the advance of the hyphen the line ends with, where it breaks at a soft hyphen; else 0.
+    pub(crate) hyphen: f32,
 }
 
 /// Position of an [independent aligned subtree] rooted at a span with
@@ -257,6 +259,48 @@ pub(crate) struct LayoutData<B: Brush> {
     pub(crate) cluster_gaps: Vec<Gaps>,
     /// The alignment that was applied when the layout was line broken, if any.
     pub(crate) alignment: Option<super::Alignment>,
+    /// ngm: the soft hyphens hyphenation put in words, in order, and the lines each breaks
+    /// ([`HyphenPoint`]).
+    pub(crate) hyphen_points: Vec<HyphenPoint>,
+}
+
+/// ngm: a soft hyphen (U+00AD) that `hyphens: auto` put in a word, as Blink hyphenates
+/// (`ShapingLineBreaker::Hyphenate`): a line starting inside a word hyphenates what is left of it
+/// as a word of its own, with places of its own, and a paragraph's last word is hyphenated only on
+/// a line it starts.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct HyphenPoint {
+    /// Where the soft hyphen is (a byte index).
+    pub at: usize,
+    /// Where its word starts.
+    pub word: usize,
+    /// Where the lines it may end start: the word's start for any line starting there or before
+    /// it, another (just after one of the word's soft hyphens) for a line starting there.
+    pub starts: Vec<usize>,
+    /// The word is the paragraph's last (and not its only one): no line starting before it ends
+    /// at its soft hyphens.
+    pub last: bool,
+}
+
+impl HyphenPoint {
+    /// Whether the soft wrap opportunity after the soft hyphen at byte `at` may end a line that
+    /// starts at byte `line_start`. Soft hyphens not in `points` (written in the text) always may.
+    pub(crate) fn breaks(points: &[Self], at: usize, line_start: usize) -> bool {
+        let Ok(i) = points.binary_search_by_key(&at, |p| p.at) else {
+            return true;
+        };
+        let p = &points[i];
+        if line_start <= p.word {
+            return p.starts.contains(&p.word) && !(p.last && line_start < p.word);
+        }
+        // A line starting after one of the word's soft hyphens; one starting elsewhere in it (an
+        // emergency break) takes the word's.
+        let after_one = line_start
+            .checked_sub(2)
+            .and_then(|b| points.binary_search_by_key(&b, |p| p.at).ok())
+            .is_some_and(|j| points[j].word == p.word);
+        p.starts.contains(if after_one { &line_start } else { &p.word })
+    }
 }
 
 impl<B: Brush> Default for LayoutData<B> {
@@ -283,6 +327,7 @@ impl<B: Brush> Default for LayoutData<B> {
             alignment_setting: super::Alignment::default(),
             alignment_options: super::AlignmentOptions::default(),
             alignment: None,
+            hyphen_points: Vec::new(),
             layout_max_advance: 0.0,
             indent_amount: 0.0,
             indent_options: IndentOptions::default(),
@@ -316,6 +361,7 @@ impl<B: Brush> LayoutData<B> {
         self.alignment_setting = super::Alignment::default();
         self.alignment_options = super::AlignmentOptions::default();
         self.alignment = None;
+        self.hyphen_points.clear();
     }
 
     /// Place inline box `index`: its width becomes the advance of its object, and its baseline
@@ -461,6 +507,15 @@ struct ContentWidthsMeasurer {
     /// Indents for lines following a soft/hard wrap.
     soft_indent: f32,
     hard_indent: f32,
+
+    /// ngm: the advance a hyphen adds where the last cluster is a soft hyphen (U+00AD), which a
+    /// line broken after it ends with; else 0.
+    hyphen: f32,
+    /// ngm: the last cluster is a soft hyphen that is no place to break here: hyphenation put it
+    /// for a line starting inside its word (Blink's min-content hyphenates each word whole,
+    /// `AddHyphenated`).
+    no_break: bool,
+    reshaper: Option<parley_engine::shape::Reshaper>,
 }
 
 impl ContentWidthsMeasurer {
@@ -478,6 +533,9 @@ impl ContentWidthsMeasurer {
             soft_indent: indent_options.indent_following_soft_wrap_break(indent_amount),
             hard_indent: indent_options.indent_following_forced_line_break(indent_amount),
             line_has_content: false,
+            hyphen: 0.,
+            no_break: false,
+            reshaper: None,
         }
     }
 
@@ -494,7 +552,7 @@ impl ContentWidthsMeasurer {
         }
         self.min_width = self
             .min_width
-            .max(self.running_min_width - self.running_hanging_whitespace);
+            .max(self.running_min_width + self.hyphen - self.running_hanging_whitespace);
         self.running_min_width = self.soft_indent;
     }
 
@@ -526,9 +584,9 @@ impl ContentWidthsMeasurer {
             let run_spacing = run.spacing;
 
             if run_spacing.is_zero() {
-                self.measure_text_run::<B, false>(&layout_data.styles, slice, run_spacing);
+                self.measure_text_run::<B, false>(layout_data, slice, run_spacing);
             } else {
-                self.measure_text_run::<B, true>(&layout_data.styles, slice, run_spacing);
+                self.measure_text_run::<B, true>(layout_data, slice, run_spacing);
             }
         }
 
@@ -563,10 +621,11 @@ impl ContentWidthsMeasurer {
     #[inline(always)]
     fn measure_text_run<B: Brush, const SPACED: bool>(
         &mut self,
-        styles: &[Style<B>],
+        data: &LayoutData<B>,
         slice: ShapedSlice<'_>,
         spacing: Spacing,
     ) {
+        let styles = &data.styles[..];
         let clusters = slice.shaped_clusters();
         // The cluster index at which nothing has been placed on the current line yet, if any.
         let mut empty_at = if self.line_has_content { usize::MAX } else { 0 };
@@ -581,7 +640,7 @@ impl ContentWidthsMeasurer {
                 let prev_text_wrap_mode = self.text_wrap_mode;
                 self.text_wrap_mode = style.text_wrap_mode;
                 if prev_text_wrap_mode == TextWrapMode::Wrap
-                    && (cluster.is_soft_wrap_opportunity_before()
+                    && ((cluster.is_soft_wrap_opportunity_before() && !self.no_break)
                         || style.overflow_wrap == OverflowWrap::Anywhere)
                 {
                     self.soft_break(i != empty_at);
@@ -608,6 +667,28 @@ impl ContentWidthsMeasurer {
             }
             self.running_min_width += advance;
             self.running_max_width += advance;
+            // ngm: a soft hyphen's hyphen, as the line breaker shows it.
+            self.hyphen = 0.;
+            self.no_break = false;
+            if cluster.is_default_ignorable() && cluster.char_len() == 1 {
+                let at = slice.characters_in(cluster.chars_range())[0].text_byte_start as usize;
+                self.no_break = data
+                    .hyphen_points
+                    .binary_search_by_key(&at, |p| p.at)
+                    .is_ok_and(|i| {
+                        let p = &data.hyphen_points[i];
+                        !p.starts.contains(&p.word)
+                    });
+                if data.text[at..].starts_with('\u{AD}') && !self.no_break {
+                    let reshaper = self.reshaper.get_or_insert_with(Default::default);
+                    let end = cluster.chars_range().end;
+                    let hyphen = reshaper.hyphen(&data.shaped_text, end);
+                    let edit = parley_engine::shape::Edit::new(1, hyphen);
+                    self.hyphen = reshaper
+                        .measure_end(&data.text, &data.shaped_text, end, Some(edit))
+                        .advance_delta();
+                }
+            }
 
             // A cluster hangs if all of its characters hang. Its first character is checked via the
             // cached flags so the common case never touches `characters`.

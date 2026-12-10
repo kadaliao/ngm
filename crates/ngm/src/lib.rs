@@ -7,6 +7,7 @@ pub mod encode;
 pub mod fetch;
 pub mod fonts;
 pub mod google;
+pub mod hyphen;
 pub mod media;
 pub mod noise;
 pub mod pixels;

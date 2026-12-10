@@ -54,6 +54,7 @@
 - 一个段落里带内联元素（`<b>`、`<span style>`…）的文字，内联元素带背景、边框或内边距也可以。
 - 字体族、字号、字重、样式；`line-height`、`letter-spacing`、`word-spacing`、`text-align`、`text-indent`、`text-transform`、`white-space`。每行的位置和 Chromium 一致，精确到 1/64 像素。
 - 断行位置和 Chromium 一致（URL 的 `/` 后面不断），支持 `word-break`、`overflow-wrap`、`line-break` 和 `text-wrap: balance` 或 `pretty`（行长的均衡方式和 Chromium 相同）。
+- 断词连字符：在软连字符（`&shy;`，U+00AD）处断开的行末尾会画出连字符；`hyphens: auto` 按元素的语言（`lang`，没写就当英语）在 macOS 上 Chromium 断词的位置断开单词，支持 `hyphenate-limit-chars`。
 - `text-decoration`：下划线、上划线和删除线；solid、double、dotted、dashed 和 wavy；颜色、粗细和 `text-underline-offset`；遇到下伸部分会断开。
 - `text-shadow`、`-webkit-text-stroke`（支持 `paint-order`）、`text-overflow: ellipsis`、`-webkit-line-clamp`、`background-clip: text`。
 - OpenType 特性：`font-variant-numeric`（`tabular-nums`…）、`font-variant-ligatures`、`font-kerning`、`font-feature-settings`；`font-stretch`；可变字体的轴（`font-variation-settings`）。
@@ -141,7 +142,7 @@ ngm 能写出的格式（见[输出](guide.zh-CN.md#输出)）：MP4 里的 H.26
 - 表格里的：标题（caption），列和列组的背景，实线以外的合并边框（dashed、double……），行和单元格的百分比高度，`empty-cells: hide`；表格以外的表格部件（`display: table-row` 等）。
 - 行内元素上的：`box-shadow`、`backdrop-filter`，百分比的相对偏移。
 - 在透视里（或者在透视里的盒子里面）的盒子上的 `backdrop-filter`，以及用 SVG 滤镜（`url()`）的 `backdrop-filter`。
-- 断词连字符（在软连字符处断行、`hyphens: auto`）；`min-height` 和 `max-height` 里的 `min-content` 等关键字。
+- 不是 `auto` 的 `hyphenate-character`；`min-height` 和 `max-height` 里的 `min-content` 等关键字。
 - `content` 里的图片，`::first-line`，`initial-letter`；页面自己定义的计数样式（`@counter-style`），图片或展开三角形式的列表标记；对 list-item 计数器用 `counter-reset` 等（给列表项重新编号）。
 - `preserve-3d` 里互相穿插的盒子；透视中跑到观察者身后的盒子。
 - 更多竖排情形：竖排文字里的盒子、flex 或 grid，多行 `vertical-lr`，`text-combine-upright`。
@@ -184,7 +185,7 @@ ngm 能写出的格式（见[输出](guide.zh-CN.md#输出)）：MP4 里的 H.26
 | Web 字体、Google Fonts、`@remotion/fonts` | [`bench/fonts`](../bench/fonts) |
 | 字体族、回退、伪粗体和伪斜体 | [`Families.tsx`](../bench/data/src/Families.tsx), [`Fallback.tsx`](../bench/remotion/src/Fallback.tsx) |
 | 文字：字重、字号、间距 | [`Typography.tsx`](../bench/remotion/src/Typography.tsx) |
-| 断行、行高 | [`Breaks.tsx`](../bench/remotion/src/Breaks.tsx), [`Leading.tsx`](../bench/remotion/src/Leading.tsx) |
+| 断行、行高、断词连字符 | [`Breaks.tsx`](../bench/remotion/src/Breaks.tsx), [`Leading.tsx`](../bench/remotion/src/Leading.tsx), [`Hyphens.tsx`](../bench/remotion/src/Hyphens.tsx) |
 | 文字装饰线 | [`Decorations.tsx`](../bench/remotion/src/Decorations.tsx) |
 | 竖排、中日韩标点 | [`Vertical.tsx`](../bench/remotion/src/Vertical.tsx), [`Punctuation.tsx`](../bench/remotion/src/Punctuation.tsx) |
 | 混合模式、蒙版、渐变 | [`Compositing.tsx`](../bench/remotion/src/Compositing.tsx)、[`Layers.tsx`](../bench/remotion/src/Layers.tsx) |

@@ -817,6 +817,28 @@ fn ems_made_px(v: &str, size: f32) -> String {
     if v.is_ascii() { out } else { v.to_string() }
 }
 
+/// hyphens.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Hyphens {
+    None,
+    Manual,
+    Auto,
+}
+
+/// hyphenate-limit-chars: one to three of `auto` or a whole number from
+/// 1; None for anything else.
+fn hyphen_limits(v: &str) -> Option<crate::hyphen::Limits> {
+    let words: Vec<&str> = v.split_whitespace().collect();
+    if words.is_empty() || words.len() > 3 {
+        return None;
+    }
+    let mut out = [0; 3];
+    for (i, w) in words.iter().enumerate() {
+        out[i] = if w.eq_ignore_ascii_case("auto") { 0 } else { w.parse::<u16>().ok().filter(|n| *n >= 1)? };
+    }
+    Some(out)
+}
+
 /// `-webkit-` names Chromium takes for the unprefixed property.
 const WEBKIT_ALIASES: &[&str] = &[
     "webkitAlignContent", "webkitAlignItems", "webkitAlignSelf", "webkitAnimation", "webkitAnimationDelay",
@@ -1370,9 +1392,15 @@ pub struct Computed {
     pub indent: Option<Indent>,
     /// text-wrap-style.
     pub wrap_style: WrapStyle,
-    /// hyphens isn't `none`: a soft hyphen is a place to break, shown as
-    /// a hyphen when the line breaks there.
-    pub hyphens: bool,
+    /// hyphens: with `manual` or `auto` a soft hyphen is a place to
+    /// break, shown as a hyphen when the line breaks there; with `auto`,
+    /// so is where words hyphenate in the language (`crate::hyphen`).
+    pub hyphens: Hyphens,
+    /// The language the element is in (`lang`, inherited); "" unknown.
+    pub lang: Option<Rc<str>>,
+    /// hyphenate-limit-chars (inherited): the least characters in a word,
+    /// before a break and after it; 0 is `auto`.
+    pub hyphen_limits: crate::hyphen::Limits,
     /// `quotes`, inherited (None: `auto`).
     pub quotes: Option<Rc<str>>,
     pub text_align: Rc<str>,
@@ -1488,6 +1516,8 @@ impl Computed {
             indent,
             wrap_style,
             hyphens,
+            lang,
+            hyphen_limits,
             quotes,
             text_align,
             text_transform,
@@ -1535,6 +1565,8 @@ impl Computed {
             && *indent == o.indent
             && *wrap_style == o.wrap_style
             && *hyphens == o.hyphens
+            && *lang == o.lang
+            && *hyphen_limits == o.hyphen_limits
             && *quotes == o.quotes
             && *text_align == o.text_align
             && *text_transform == o.text_transform
@@ -1594,7 +1626,9 @@ impl Computed {
             break_word: false,
             indent: None,
             wrap_style: WrapStyle::Auto,
-            hyphens: true,
+            hyphens: Hyphens::Manual,
+            lang: None,
+            hyphen_limits: [0; 3],
             quotes: None,
             text_align: "start".into(),
             text_transform: "none".into(),
@@ -1752,7 +1786,8 @@ impl Computed {
                     "lineBreak" => p.breaks.line = LineBreak::Auto,
                     "textIndent" => p.indent = None,
                     "textWrapStyle" => p.wrap_style = WrapStyle::Auto,
-                    "hyphens" => p.hyphens = true,
+                    "hyphens" => p.hyphens = Hyphens::Manual,
+                    "hyphenateLimitChars" => p.hyphen_limits = [0; 3],
                     "quotes" => p.quotes = None,
                     "textAlign" => p.text_align = initial.text_align.clone(),
                     "textTransform" => p.text_transform = initial.text_transform.clone(),
@@ -1925,7 +1960,15 @@ impl Computed {
             Some("pretty") => WrapStyle::Pretty,
             Some(_) => WrapStyle::Auto,
         };
-        let hyphens = get("hyphens").map_or(parent.hyphens, |v| v != "none");
+        let hyphens = match get("hyphens").map(str::trim) {
+            None => parent.hyphens,
+            Some(v) if v.eq_ignore_ascii_case("none") => Hyphens::None,
+            Some(v) if v.eq_ignore_ascii_case("auto") => Hyphens::Auto,
+            Some(_) => Hyphens::Manual,
+        };
+        // The `lang` attribute, as a declaration of the browser's.
+        let lang = get("ngmLang").map_or_else(|| parent.lang.clone(), |v| Some(v.trim().into()));
+        let hyphen_limits = get("hyphenateLimitChars").and_then(hyphen_limits).unwrap_or(parent.hyphen_limits);
         let quotes = get("quotes").map_or(parent.quotes.clone(), |v| Some(v.into()));
         let font_weight = match get("fontWeight") {
             None => parent.font_weight,
@@ -2040,6 +2083,8 @@ impl Computed {
             indent,
             wrap_style,
             hyphens,
+            lang,
+            hyphen_limits,
             quotes,
             text_align: get("textAlign").map_or_else(|| parent.text_align.clone(), Rc::from),
             text_transform: get("textTransform").map_or_else(|| parent.text_transform.clone(), Rc::from),

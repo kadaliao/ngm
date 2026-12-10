@@ -132,6 +132,13 @@ impl<B: Brush> Layout<B> {
         self.data.calculate_content_widths()
     }
 
+    /// ngm: the soft hyphens hyphenation put in the text, and the lines each may end
+    /// ([`HyphenPoint`]). Kept until the layout is built again.
+    pub fn set_hyphen_points(&mut self, mut points: alloc::vec::Vec<super::data::HyphenPoint>) {
+        points.sort_by_key(|p| p.at);
+        self.data.hyphen_points = points;
+    }
+
     /// Returns the height of the layout.
     pub fn height(&self) -> f32 {
         self.data.height

@@ -213,7 +213,7 @@ And for text drawn as Chromium draws it on macOS:
 
 [Parley](https://github.com/linebender/parley)'s shaping engine (MIT or
 Apache-2.0, see `parley_engine/LICENSE-MIT` and `LICENSE-APACHE`), as
-published on crates.io, with six changes (marked `ngm:`):
+published on crates.io, with seven changes (marked `ngm:`):
 
 - Text is shaped in 64ths of a font unit (`shape::subunits_per_em`),
   not font units. harfrust rounds each scaled advance; in font units a
@@ -260,12 +260,15 @@ published on crates.io, with six changes (marked `ngm:`):
   LB19a).
 - `shape::is_cjk` is Blink's `IsCjkIdeographOrSymbol` (all of its
   tables now), for ngm's skip-ink too.
+- `Reshaper::hyphen` is the hyphen a line broken at a soft hyphen ends
+  with: U+2010 where the font of the run there has it, else `-`, as
+  Blink's `HyphenString` chooses it.
 
 ## parley 0.14.0
 
 [Parley](https://github.com/linebender/parley) (MIT or Apache-2.0, see
 `parley/LICENSE-MIT` and `LICENSE-APACHE`), as published on crates.io,
-with five changes (marked `ngm:`):
+with six changes (marked `ngm:`):
 
 - Lines start where the lines above end, as in Blink, whose line boxes
   are in 1/64 px, also when quantizing (`src/layout/line_break.rs`).
@@ -294,3 +297,14 @@ with five changes (marked `ngm:`):
   fontique's.
 - `GlyphRun::positioned_glyphs_at` gives each glyph with where its
   cluster starts in the text (`src/layout/line.rs`, `run.rs`).
+- Lines broken at soft hyphens as Blink breaks them
+  (`src/layout/line_break.rs`, `data.rs`). A line ending at one is
+  reshaped with a hyphen in its place (`LineState::hyphen_end`,
+  parley_engine's `Reshaper::hyphen`), and one that fits only without
+  it is broken again in the width less the hyphen (`hyphen_overflows`).
+  `Layout::set_hyphen_points` says which lines each soft hyphen put by
+  hyphenation may end (`HyphenPoint`: by where the line starts, as Blink
+  hyphenates what is left of a word on a line starting inside it, and a
+  paragraph's last word only on a line it starts). Content widths count
+  the hyphen at a word's own places, and only there. `Line::hyphen` and
+  `LineBreakData::hyphen` are the hyphen's advance.

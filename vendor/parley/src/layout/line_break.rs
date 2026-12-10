@@ -22,7 +22,7 @@ use crate::{BaselineShift, OverflowWrap, TextWrapMode, VerticalAlign, WhiteSpace
 
 use core::range::Range;
 use parley_engine::shape::{
-    Character, PendingLine, ReshapedTextMark, Reshaper, ShapedCluster, Whitespace,
+    Character, Edit, PendingLine, ReshapedTextMark, Reshaper, ShapedCluster, Whitespace,
 };
 use parley_engine::{ShapedSlice, ShapedText};
 use smallvec::SmallVec;
@@ -99,6 +99,9 @@ struct LineState {
     /// ngm: the line ends with a closing bracket or quote trimmed to half its width to fit, as
     /// Blink fits one (`text-spacing-trim`; [`BreakLines::trimmed_end`]).
     trim_end: bool,
+    /// ngm: the line ends at a soft hyphen (U+00AD), which is shown as a hyphen
+    /// ([`Reshaper::hyphen`]) and counts in the line's advance.
+    hyphen_end: bool,
 }
 
 impl LineState {
@@ -107,6 +110,7 @@ impl LineState {
         self.x = 0.0;
         self.in_reshaped_start = false;
         self.trim_end = false;
+        self.hyphen_end = false;
         self.box_metrics.reset();
         self.num_word_separators = 0;
     }
@@ -617,6 +621,8 @@ pub struct LineBreakData {
     pub line_y_start: f64,
     /// The position of the bottom of the line
     pub line_y_end: f64,
+    /// ngm: the advance of the hyphen the line ends with, where it breaks at a soft hyphen; else 0.
+    pub hyphen: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -1241,6 +1247,31 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         self.break_next()
     }
 
+    /// ngm: where the line ending at a soft hyphen fits without its hyphen but not with it, the
+    /// width to break it again within: the line's less the hyphen's, as Blink retries once
+    /// (`LineBreaker::BreakText`).
+    #[cold]
+    #[inline(never)]
+    fn hyphen_overflows(&mut self, max_advance: f32) -> Option<f32> {
+        if self.step_back_max_advance.is_finite() || self.state.line.x > max_advance {
+            return None;
+        }
+        let data = &self.layout.data;
+        let (_, advance) =
+            reshape_line(&mut self.reshaper, &data.text, &data.shaped_text, &self.state.line);
+        (advance > max_advance).then(|| max_advance - (advance - self.state.line.x))
+    }
+
+    /// ngm: break the line again from where [`Self::break_next`] started, within `limit`.
+    #[cold]
+    #[inline(never)]
+    fn break_line_within(&mut self, limit: f32) -> Option<YieldData> {
+        self.step_back_max_advance = limit;
+        let start = self.prev_state.as_ref().expect("saved by `break_next`");
+        self.state.clone_from(start);
+        self.break_next()
+    }
+
     /// Reset state when a line has been committed
     fn start_new_line(
         &mut self,
@@ -1300,6 +1331,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             metrics: self.lines.lines.last().unwrap().metrics,
             line_y_start,
             line_y_end: self.state.line_y,
+            hyphen: self.lines.lines.last().unwrap().hyphen,
         }
     }
 
@@ -1512,7 +1544,9 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                     {
                         // We don't record boundaries when the advance is 0. As we do not want overflowing content to cause extra consecutive
                         // line breaks. We should accept the overflowing fragment in that scenario.
-                        if self.state.line.x != 0.0 {
+                        if self.state.line.x != 0.0
+                            && hyphen_breaks(&self.layout.data, &self.state.line, cluster)
+                        {
                             self.state.mark_line_break_opportunity();
                         }
                     } else if
@@ -1648,6 +1682,14 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                     else if let Some(prev) = self.state.prev_boundary.take() {
                         let position = prev.position;
                         self.state.reset_to(prev);
+                        // ngm: a line ending at a soft hyphen ends with a hyphen.
+                        self.state.line.hyphen_end =
+                            ends_at_soft_hyphen(&self.layout.data, &self.state.line);
+                        if self.state.line.hyphen_end
+                            && let Some(limit) = self.hyphen_overflows(max_advance)
+                        {
+                            return self.break_line_within(limit);
+                        }
                         if self.overflows_once_reshaped(max_advance, position) {
                             return self.break_line_again(position);
                         }
@@ -2053,7 +2095,8 @@ fn commit_line<B: Brush>(
     let (reshaped_line, reshaped_advance) =
         (edge_is_unsafe_to_break(shaped_text, state.chars.start, state.clusters.start)
             || edge_is_unsafe_to_break(shaped_text, state.chars.end, state.clusters.end)
-            || state.trim_end)
+            || state.trim_end
+            || state.hyphen_end)
         .then(
             #[inline(never)]
             || {
@@ -2239,6 +2282,7 @@ fn commit_line<B: Brush>(
             ..Default::default()
         },
         aligned_subtree_offsets: Range::default(),
+        hyphen: if state.hyphen_end { advance - state.x } else { 0.0 },
     });
 
     // Reset state for the new line
@@ -2310,6 +2354,9 @@ fn reshape_line(
     };
     let end = if line.trim_end {
         reshaper.measure_end_trimmed(text, shaped_text, line.chars.end)
+    } else if line.hyphen_end {
+        let hyphen = reshaper.hyphen(shaped_text, line.chars.end);
+        reshaper.measure_end(text, shaped_text, line.chars.end, Some(Edit::new(1, hyphen)))
     } else {
         reshaper.measure_end(text, shaped_text, line.chars.end, None)
     };
@@ -2318,6 +2365,33 @@ fn reshape_line(
         pending,
         line.x + (pending.advance_delta() - already_applied_delta),
     )
+}
+
+/// ngm: whether `line` ends with a soft hyphen (U+00AD).
+fn ends_at_soft_hyphen<B: Brush>(data: &LayoutData<B>, line: &LineState) -> bool {
+    let Some(last) = line.chars.end.checked_sub(1) else {
+        return false;
+    };
+    let start = data.shaped_text.characters()[last as usize].text_byte_start as usize;
+    data.text[start..].starts_with('\u{AD}')
+}
+
+/// ngm: whether the soft wrap opportunity before `cluster` may end `line`: not where it follows a
+/// soft hyphen hyphenation put for lines starting elsewhere ([`HyphenPoint`]).
+#[inline(always)]
+fn hyphen_breaks<B: Brush>(data: &LayoutData<B>, line: &LineState, cluster: &ShapedCluster) -> bool {
+    if data.hyphen_points.is_empty() {
+        return true;
+    }
+    let characters = data.shaped_text.characters();
+    let Some(before) = cluster.chars_range().start.checked_sub(1) else {
+        return true;
+    };
+    let at = characters[before as usize].text_byte_start as usize;
+    let line_start = characters
+        .get(line.chars.start as usize)
+        .map_or(data.text.len(), |c| c.text_byte_start as usize);
+    crate::layout::data::HyphenPoint::breaks(&data.hyphen_points, at, line_start)
 }
 
 /// Whether a line edge at character index `char` needs reshaping. `cluster` is the first shaped
