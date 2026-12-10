@@ -1397,6 +1397,17 @@ impl Text {
         out
     }
 
+    /// Each line's top and bottom, from the text's top.
+    pub fn line_bands(&mut self, node: &TextNode) -> Vec<(f32, f32)> {
+        self.layout(node)
+            .lines()
+            .map(|l| {
+                let m = l.metrics();
+                (m.block_min_coord, m.block_min_coord + m.line_height)
+            })
+            .collect()
+    }
+
     /// The baselines of the text's first and last lines, in its parent's
     /// units; None for no lines.
     pub fn baselines(&mut self, node: &TextNode) -> Option<(f64, f64)> {

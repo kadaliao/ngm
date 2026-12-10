@@ -59,6 +59,16 @@ impl Calcs {
         })
     }
 
+    /// A length or calc() as Taffy takes a size.
+    pub(super) fn dimension(&self, v: &str, u: &Units) -> Option<Dimension> {
+        Some(match laid(Some(v), u, self)? {
+            Laid::Auto => Dimension::auto(),
+            Laid::Percent(p) => Dimension::percent(p),
+            Laid::Px(px) => Dimension::length(px),
+            Laid::Calc(h) => Dimension::calc(h),
+        })
+    }
+
     fn handle(&self, length: Length, units: &Units) -> taffy::style::CalcHandle {
         let b = Box::new(CalcBox { resolve: resolve_calc, length, units: *units });
         let ptr = &*b as *const CalcBox as *const ();
@@ -1804,6 +1814,8 @@ pub struct Lowering<'a, 'd> {
     /// How far each of `decos` is drawn from where it is laid out.
     pub deco_moved: &'a [(f32, f32)],
     pub deco_layer: &'a [Option<(usize, i32)>],
+    /// Boxes laid out in columns, by item.
+    pub columns: &'a HashMap<usize, super::columns::Columns>,
 }
 
 /// What a script reads of an element's box (`dom::measure`), in the
@@ -1940,6 +1952,180 @@ fn snapped(o: (f64, f64), r: KRect) -> KRect {
     KRect::new(at(o.0, r.x0), at(o.1, r.y0), at(o.0, r.x1), at(o.1, r.y1))
 }
 
+/// What a box in a box's columns paints, moved across to its column and
+/// up by where that starts: whole, where the box (`extent`, down the
+/// multi-column box) is in one column, as Chromium paints a box's
+/// fragment; else once in each column it reaches, cut to what that
+/// column holds (the first from the top, the last on down).
+fn split(cols: &super::columns::Columns, extent: Option<(f64, f64)>, nodes: Vec<Node>) -> Vec<Node> {
+    let n = cols.starts.len();
+    let (_, top) = cols.origin;
+    let (first, last) = column_span(cols, extent);
+    let moved = |k: usize, nodes: Vec<Node>| {
+        let mut g = group(nodes);
+        g.matrix = Some(Affine::translate((cols.lefts[k], -cols.starts[k])).as_coeffs());
+        g
+    };
+    if first == last {
+        return vec![Node::Group(moved(first, nodes))];
+    }
+    (first..=last)
+        .map(|k| {
+            let from = if k == 0 { -1e7 } else { top + cols.starts[k] };
+            let to = if k + 1 == n { 1e7 } else { top + cols.starts[k + 1] };
+            let mut g = moved(k, nodes.clone());
+            g.clip = Some(Clip { x: -1e7, y: from, width: 2e7, height: to - from, radii: [0.0; 4], exclude: false, path: None, even_odd: false });
+            Node::Group(g)
+        })
+        .collect()
+}
+
+/// The first and last columns a box reaches, from where it is down the
+/// multi-column box (all of them when that isn't known).
+fn column_span(cols: &super::columns::Columns, extent: Option<(f64, f64)>) -> (usize, usize) {
+    const EPS: f64 = 0.01;
+    let top = cols.origin.1;
+    match extent {
+        Some((a, z)) => {
+            let (a, z) = (a - top, (z - top).max(a - top));
+            let first = cols.starts.iter().rposition(|s| *s <= a + EPS).unwrap_or(0);
+            let last = cols.starts.iter().rposition(|s| *s < z - EPS).unwrap_or(0).max(first);
+            (first, last)
+        }
+        None => (0, cols.starts.len() - 1),
+    }
+}
+
+/// The rules between columns (`column-rule`): one in the middle of each
+/// gap between two columns with content, as tall as they are, drawn as
+/// Blink draws a box's side (`GapDecorationsPainter`, `DrawBoxSide`): a
+/// whole number of pixels wide, its rectangle snapped to pixels; inset
+/// is drawn as ridge and outset as groove, as collapsed borders are.
+fn column_rules(s: &Computed, u: &Units, cols: &super::columns::Columns, o: (f64, f64), out: &mut Vec<Node>) {
+    let style = match s.get("columnRuleStyle").unwrap_or("none") {
+        "none" | "hidden" => return,
+        "inset" => "ridge",
+        "outset" => "groove",
+        v => v,
+    };
+    let w = line_width(s.get("columnRuleWidth"), u) as f64;
+    // Gaps take `currentcolor` as it is (`VisitedDependentGapColor`),
+    // not as borders shade it.
+    let Some(c) = s.color_of("columnRuleColor").or(Some(s.color)).filter(|c| c[3] > 0.0 && w > 0.0) else { return };
+    let (x0, y0) = cols.origin;
+    for k in 1..cols.starts.len() {
+        let middle = x0 + cols.lefts[k] - cols.gap / 2.0;
+        let r = snapped(o, KRect::new(middle - w / 2.0, y0, middle + w / 2.0, y0 + cols.height));
+        if r.width() <= 0.0 || r.height() <= 0.0 {
+            continue;
+        }
+        match style {
+            "dashed" | "dotted" => styled_line(r, style == "dotted", c, out),
+            _ => {
+                let none = (0.0, "none", None, false);
+                rings(r, &[(0.0, 0.0); 4], [none, none, none, (r.width(), style, Some(c), false)], out);
+            }
+        }
+    }
+}
+
+/// A dashed or dotted line down the middle of `r`, as Blink draws one
+/// (`DrawLineWithStyle`, `StyledStrokeData`): dashes twice as long as
+/// wide and a width apart from 3px (three and two below), spaced to end
+/// on one; dots up to 3px are squares a width apart with whole dots made
+/// at the ends (`EnforceDotsAtEndpoints`), wider ones round, spaced to
+/// fit. A line too short for two is solid.
+fn styled_line(r: KRect, dotted: bool, c: Rgba, out: &mut Vec<Node>) {
+    let w = r.width().round();
+    let half = (w / 2.0).floor();
+    let x = r.x0 + half;
+    let (mut from, mut to) = (r.y0, r.y1);
+    let length = (to - from).round();
+    let mut stroke = look(Paint::Color(hex(c)));
+    stroke.fill = None;
+    stroke.stroke = Some(Paint::Color(hex(c)));
+    stroke.stroke_width = w;
+    let square = !dotted || w <= 3.0;
+    if square {
+        let (dash, gap) = if dotted { (w, w) } else if w >= 3.0 { (2.0 * w, w) } else { (3.0 * w, 2.0 * w) };
+        if length > 2.0 * dash {
+            let two = 2.0 * dash + gap;
+            stroke.dash = Some(if length <= two {
+                vec![dash * length / two, gap * length / two]
+            } else if dotted {
+                vec![dash, gap]
+            } else {
+                vec![dash, best_gap(length, dash, gap)]
+            });
+        }
+        if dotted && stroke.dash.is_some() {
+            let (n, wi) = (length as i64, w as i64);
+            let (m4, m6) = (n % 4, n % 6);
+            let (mut start, mut grow, mut offset, mut end, mut end_grow) = (false, 0.0, 0.0, false, 0.0);
+            if (wi == 1 && n % 2 == 0) || (wi == 3 && m6 == 0) {
+                (start, grow, offset) = (true, 1.0, 1.0);
+            }
+            if (wi == 2 && (m4 == 0 || m4 == 1)) || (wi == 3 && (m6 == 1 || m6 == 2)) {
+                (start, offset) = (true, -1.0);
+            }
+            if (wi == 2 && m4 == 0) || (wi == 3 && m6 == 1) {
+                end = true;
+            }
+            if (wi == 2 && m4 == 3) || (wi == 3 && (m6 == 4 || m6 == 5)) {
+                (start, offset) = (true, 1.0);
+            }
+            if wi == 3 && m6 == 5 {
+                end = true;
+            } else if wi == 3 && m6 == 0 {
+                (end, end_grow) = (true, 1.0);
+            }
+            let dot = |y0: f64, y1: f64| Node::Path { d: KRect::new(x - half, y0, x - half + w, y1).to_path(0.1).to_svg(), style: look(Paint::Color(hex(c))) };
+            if start {
+                out.push(dot(from, from + w + grow));
+                from += 2.0 * w + offset;
+            }
+            if end {
+                out.push(dot(to - w - end_grow, to));
+                to -= w + end_grow + 1.0;
+            }
+        }
+    } else {
+        // Round dots: strokes of no length with round caps, from half a
+        // width in at each end.
+        // Each a circle where Skia's dash of no length with a round cap
+        // puts one.
+        let every = if length < 2.0 * w { 2.0 * w } else { best_gap(length, w, w) + w - 0.01 };
+        let (from, to) = (from + w / 2.0, to - w / 2.0);
+        let mut dots = BezPath::new();
+        let mut y = from;
+        while y <= to + 1e-6 {
+            dots.extend(vello::kurbo::Circle::new((r.x0 + w / 2.0, y), w / 2.0).path_elements(0.1));
+            y += every;
+        }
+        out.push(Node::Path { d: dots.to_svg(), style: look(Paint::Color(hex(c))) });
+        return;
+    }
+    if to <= from {
+        return;
+    }
+    let x = if w % 2.0 == 1.0 { x + 0.5 } else { x };
+    let mut path = BezPath::new();
+    path.move_to((x, from));
+    path.line_to((x, to));
+    out.push(Node::Path { d: path.to_svg(), style: stroke });
+}
+
+/// The gap between dashes `dash` long along a line `length` long that
+/// starts and ends on one, nearest to `gap` (Blink's `SelectBestDashGap`
+/// for an open path).
+fn best_gap(length: f64, dash: f64, gap: f64) -> f64 {
+    let fewer = ((length + gap) / (dash + gap)).floor();
+    let more = fewer + 1.0;
+    let at = |n: f64| (length - n * dash) / (n - 1.0);
+    let (a, b) = (at(fewer), at(more));
+    if b <= 0.0 || (a - gap).abs() < (b - gap).abs() { a } else { b }
+}
+
 /// A box painted in the stacking context it belongs to rather than inside
 /// its parent: positioned, or a stacking context itself. Handed up, it is
 /// placed in the coordinates of the box it was handed to.
@@ -1955,6 +2141,8 @@ pub struct Layered {
     clipped: bool,
     /// Its containing block, when that is further up than its parent.
     cb: Option<usize>,
+    /// The item it is.
+    item: usize,
 }
 
 /// Where a layered box with z-index `z` goes, `after` (its place in the
@@ -2145,6 +2333,14 @@ impl Lowering<'_, '_> {
             });
         }
         for &c in &item.children {
+            // In columns, where its column has it.
+            if let Some(cols) = self.columns.get(&i) {
+                let k = column_span(cols, self.extent_in(c, i)).0;
+                let (dx, dy) = (cols.lefts[k], -cols.starts[k]);
+                let moved = css::mul4(&m, &css::translate4(dx, dy, 0.0));
+                self.measure_item(c, Some(i), (o.0 + dx, o.1 + dy), &moved, inlines, out)?;
+                continue;
+            }
             self.measure_item(c, Some(i), o, &m, inlines, out)?;
         }
         Ok(())
@@ -2236,7 +2432,7 @@ impl Lowering<'_, '_> {
                     inner.extend(stack(flow, held, None));
                     if !inner.is_empty() {
                         let after = if l.0 == 0 { (0, 0) } else { (self.seq[l.0 - 1], 2) };
-                        up.push(Layered { order: layer_order(l.1, after), node: Node::Group(group(inner)), clipped: true, cb: None });
+                        up.push(Layered { order: layer_order(l.1, after), node: Node::Group(group(inner)), clipped: true, cb: None, item: i });
                     }
                 }
             }
@@ -2440,11 +2636,15 @@ impl Lowering<'_, '_> {
             self.contexts.push(Context3 { owner: i, planes: Vec::new() });
         }
         let outer = std::mem::replace(&mut self.origin, o);
+        // In columns, what each child paints, to be put in its column.
+        let mut spans = Vec::new();
         for &c in &item.children {
+            let from = content.len();
             if let Err(e) = self.item(c, &mut content, &mut layered, grid) {
                 self.origin = outer;
                 return Err(e);
             }
+            spans.push((c, from..content.len()));
         }
         // A table's collapsed borders, over its cells.
         if s.visible
@@ -2459,6 +2659,27 @@ impl Lowering<'_, '_> {
         }
         self.origin = outer;
         let planes = if preserve { self.contexts.pop().map(|c| c.planes).unwrap_or_default() } else { Vec::new() };
+        // In columns: what is in the flow once a column, moved there and
+        // cut to what that column holds; the rules between them.
+        if let Some(cols) = self.columns.get(&i) {
+            if s.visible {
+                column_rules(&s, &u, cols, o, &mut children);
+            }
+            let mut nodes = content.into_iter().map(Some).collect::<Vec<_>>();
+            content = Vec::new();
+            for (c, range) in spans {
+                let mine: Vec<Node> = nodes[range].iter_mut().filter_map(Option::take).collect();
+                if !mine.is_empty() {
+                    content.extend(split(cols, self.extent_in(c, i), mine));
+                }
+            }
+            for l in &mut layered {
+                if self.in_flow_of(l.item, i) {
+                    let node = std::mem::replace(&mut l.node, Node::Group(group(Vec::new())));
+                    l.node = Node::Group(group(split(cols, self.extent_in(l.item, i), vec![node])));
+                }
+            }
+        }
         for l in &mut layered {
             // Clips apply from a box's containing block up.
             if l.cb == Some(i) {
@@ -2585,16 +2806,47 @@ impl Lowering<'_, '_> {
             let n = self.seq[i];
             let order = layer_order(s.z_index.filter(|_| sc).unwrap_or(0), (n, 1));
             let cb = self.items[i].cb.flatten();
-            up.push(Layered { order, node: Node::Group(g), clipped: self.items[i].cb.is_none(), cb });
+            up.push(Layered { order, node: Node::Group(g), clipped: self.items[i].cb.is_none(), cb, item: i });
         } else if s.float.is_some() {
             // A float is painted by the stacking context it is in, after
             // the flow's boxes (a block after it draws its background
             // under it), before what is positioned.
-            up.push(Layered { order: (1, 0, self.seq[i], 1), node: Node::Group(g), clipped: true, cb: None });
+            up.push(Layered { order: (1, 0, self.seq[i], 1), node: Node::Group(g), clipped: true, cb: None, item: i });
         } else {
             out.push(Node::Group(g));
         }
         Ok(())
+    }
+
+    /// Where box `k` is down box `m` (from `m`'s border box), through
+    /// the boxes Taffy laid it out in.
+    fn extent_in(&self, k: usize, m: usize) -> Option<(f64, f64)> {
+        let stop = self.items[m].node;
+        let mut node = self.items[k].node;
+        let height = self.taffy.layout(node).ok()?.size.height as f64;
+        let mut y = 0.0;
+        while node != stop {
+            y += self.taffy.layout(node).ok()?.location.y as f64;
+            node = self.taffy.parent(node)?;
+        }
+        Some((y, y + height))
+    }
+
+    /// Whether item `k`, painted by a box above it, is in the flow of box
+    /// `m`'s content: not positioned against `m` or something outside it.
+    fn in_flow_of(&self, k: usize, m: usize) -> bool {
+        let item = &self.items[k];
+        // A run of text has its block's style, and is in the flow.
+        if matches!(item.kind, Kind::Text(..)) || !matches!(item.style.get("position"), Some("absolute" | "fixed")) {
+            return true;
+        }
+        // Positioned against its parent, or against a box further up.
+        let cb = match item.cb {
+            Some(cb) => cb,
+            None => (0..k).rev().find(|&p| self.items[p].end > k),
+        };
+        // Against the multi-column box itself, it isn't in the columns.
+        cb.is_some_and(|c| c > m && c < self.items[m].end)
     }
 
     /// The element's `mask-image` layers as the nodes of a mask (the

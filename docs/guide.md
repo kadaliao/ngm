@@ -551,7 +551,7 @@ The rule is: **would Remotion's Chromium draw this frame differently?**
   naming the property, the value and the element:
 
   ```
-  ngm can't do `column-count: 2` yet (use grid or flex), on <div class="card">
+  ngm can't do `grid-template-columns: subgrid` yet, on <div class="card">
   ```
 
   So do elements Chromium draws with the system's look (form controls, a

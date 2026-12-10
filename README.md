@@ -106,7 +106,7 @@ Left to right: Tailwind 4 with lucide-react Â· shadows under a full-frame blur Â
 |---|---|
 | **Frames and time** | `useCurrentFrame`, `useVideoConfig`, `interpolate`, `spring`, `Sequence`, `Series`, `Loop`, `AbsoluteFill`, `Interactive`, `Track`, `TransitionSeries`, `Img`, `Video`, `OffthreadVideo`, `Audio`, `staticFile`, `Composition` with `calculateMetadata`, `delayRender`, and more, as Remotion has them ([the list](docs/guide.md#what-you-can-import)) |
 | **Styles** | CSS files and CSS modules, inline styles, Tailwind 3 and 4 (the project's own), selectors, `@layer`, `@media`, nesting, custom properties |
-| **Layout** | block, flexbox, grid (named areas too), positioning and `z-index`, floats, boxes in lines of text, vertical writing |
+| **Layout** | block, flexbox, grid (named areas too), positioning and `z-index`, floats, multiple columns, boxes in lines of text, vertical writing |
 | **Text** | web fonts, Google Fonts, `@remotion/google-fonts`, font fallback and line breaking as Chromium does them, `text-wrap: balance`, decorations, shadows, variable fonts, Chinese and Japanese (punctuation trimming, vertical text) |
 | **Effects** | 2D and 3D transforms, perspective and `preserve-3d`, filters and backdrop filters, blend modes, `clip-path`, masks, gradients in any color space, shadows |
 | **Pictures and media** | PNG, JPEG, WebP, GIF, AVIF, SVG files; video (H.264, HEVC, ProRes, VP8, VP9, AV1) in Remotion's colors; sound mixed to AAC |
@@ -187,8 +187,8 @@ the value and the element, so the agent can fix it on its own.
 ## Not yet
 
 - **macOS on Apple silicon only.** No WebM (VP8, VP9) or AV1 output.
-- Not drawn yet, so the render stops with an error: multi-column
-  layout, `subgrid`; WebGL and three.js.
+- Not drawn yet, so the render stops with an error: `subgrid`; WebGL
+  and three.js.
   Lottie plays through lottie-web (see the [guide](docs/guide.md#lottie)).
 - ngm keeps Remotion's core API, not the rest of Remotion: of the
   `@remotion/*` packages it has `@remotion/transitions`,

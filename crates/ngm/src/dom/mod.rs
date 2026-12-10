@@ -10,6 +10,7 @@
 //! work as in a page.
 
 mod animate;
+mod columns;
 pub mod css;
 mod generated;
 mod html;
@@ -650,6 +651,9 @@ struct Builder<'d, 'a> {
     /// Boxes whose least or greatest width is sized by what they hold
     /// (`min-width: max-content`…), by their item: `size_limits`.
     limits: Vec<usize>,
+    /// Boxes laid out in columns (`columns`), by their item, and what
+    /// they are called in errors.
+    multicols: Vec<(usize, String)>,
     /// The table cell being made, by its element: one a table holds.
     cell_of_table: Option<*const Element>,
     /// Relatively positioned inline elements that absolutely positioned
@@ -1749,6 +1753,34 @@ impl<'d> Builder<'d, '_> {
         if ["minWidth", "maxWidth"].iter().any(|k| style.get(k).is_some_and(|v| size_keyword(v).is_some())) {
             self.limits.push(i);
         }
+        // Columns: a block's content laid out in them (`columns`). Flex
+        // and grid boxes and inline elements have none.
+        if matches!(kind, Kind::Box) && measure.is_none() && columns::Spec::of(&style, units).is_some() {
+            let name = describe(el);
+            let cant = |what: &str| Err(format!("ngm can't lay out columns {what} yet (on {name}); put them in a block"));
+            if style.display == Show::InlineBlock {
+                return cant("in an inline-block");
+            }
+            if style.part != table::Part::None {
+                return cant("in a table's part");
+            }
+            if style.display == Show::Block {
+                if style.writing.vertical() {
+                    return cant("in vertical writing");
+                }
+                if style.get("direction") == Some("rtl") {
+                    return cant("right to left");
+                }
+                if let Some(v) = style.get("columnHeight").filter(|v| *v != "auto" && css::length(v).is_some()) {
+                    return Err(format!("ngm can't lay out columns of a set height yet (`column-height: {v}` on {name}); use `height`"));
+                }
+                if style.get("columnWrap") == Some("wrap") {
+                    return Err(format!("ngm can't wrap columns into rows yet (`column-wrap: wrap` on {name}); use a grid of blocks"));
+                }
+                layout.display = taffy::Display::FlowRoot;
+                self.multicols.push((i, name));
+            }
+        }
         let vertical = style.writing.vertical() && matches!(kind, Kind::Box);
         if vertical {
             if matches!(style.display, Show::Flex | Show::Grid) {
@@ -2600,6 +2632,7 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
         letter_text: RefCell::default(),
         tables: Vec::new(),
         limits: Vec::new(),
+        multicols: Vec::new(),
         cell_of_table: None,
         inline_cbs: Vec::new(),
         making_away: false,
@@ -2668,6 +2701,7 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
         .map(|(k, a)| (a.2, 2, k))
         .chain(b.tables.iter().enumerate().map(|(t, table)| (table.item, 0, t)))
         .chain(b.limits.iter().map(|&i| (i, 1, i)))
+        .chain(b.multicols.iter().map(|&(i, _)| (i, 3, i)))
         .collect();
     ready.sort_by_key(|&(item, kind, _)| (std::cmp::Reverse(item), kind));
     for &(_, kind, k) in &ready {
@@ -2677,6 +2711,10 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
         }
         if kind == 1 {
             b.size_limits(text, k)?;
+            continue;
+        }
+        if kind == 3 {
+            columns::size(&mut b, text, k)?;
             continue;
         }
         let (t, span, a) = b.atomics[k];
@@ -2700,6 +2738,11 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
             .map_err(|e| e.to_string())
     };
     lay_page(&mut b, text)?;
+    // Columns: what is in them laid out as wide as one.
+    let narrowed = columns::narrow(&mut b)?;
+    if !narrowed.is_empty() {
+        lay_page(&mut b, text)?;
+    }
     // Boxes sized by a percentage, or wider than their line, laid out
     // again within it, outermost first; then the page again.
     let mut again = false;
@@ -2733,6 +2776,8 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
     if again {
         lay_page(&mut b, text)?;
     }
+    // Then broken into columns, and the boxes holding them as tall.
+    let columns = if narrowed.is_empty() { HashMap::new() } else { columns::balance(&mut b, text, narrowed, &lay_page)? };
     let (statics, wrapped) = out_of_flow_in_lines(&mut b, text)?;
     if std::env::var_os("NGM_DEBUG_LAYOUT").is_some() {
         fn dump(b: &Builder, i: usize, depth: usize) {
@@ -2788,7 +2833,7 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
     let tables = table::painted(&b)?;
     let seq = sequence(&b.items);
     let defs = defs(dom, &b.items);
-    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places, seq: &seq, contexts: Vec::new(), origin: (0.0, 0.0), lefts: vec![0.0; b.items.len()], svgs: &b.svg_docs, defs: &defs, tables: &tables, deco_moved: &b.deco_moved, deco_layer: &b.deco_layer };
+    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places, seq: &seq, contexts: Vec::new(), origin: (0.0, 0.0), lefts: vec![0.0; b.items.len()], svgs: &b.svg_docs, defs: &defs, tables: &tables, deco_moved: &b.deco_moved, deco_layer: &b.deco_layer, columns: &columns };
     if measuring {
         let boxes = painter.measure(&top, &b.inlines_of)?;
         let texts = if TEXTS.get() { painter.text_lengths()? } else { Vec::new() };
@@ -3112,23 +3157,7 @@ impl Builder<'_, '_> {
     /// own), and for `fit-content` and `stretch`, what its containing
     /// block leaves it, worked out as Taffy resolves the percentage.
     fn size_limits(&mut self, text: &mut Text, i: usize) -> Result<(), String> {
-        let node = self.items[i].node;
-        let style = self.taffy.style(node).map_err(|e| e.to_string())?.clone();
-        let mut probe = style.clone();
-        probe.size.width = Dimension::auto();
-        probe.min_size.width = LengthPercentageAuto::auto();
-        probe.max_size.width = LengthPercentageAuto::auto();
-        self.taffy.set_style(node, probe).map_err(|e| e.to_string())?;
-        let mut laid = |b: &mut Builder, room: AvailableSpace| -> Result<taffy::Layout, String> {
-            let items = &b.items;
-            let viewport = b.viewport;
-            b.taffy
-                .compute_layout_with_measure(node, Size { width: room, height: AvailableSpace::MaxContent }, |inputs, _id, ctx, style, floats| leaf(text, items, viewport, inputs, ctx, style, floats))
-                .map_err(|e| e.to_string())?;
-            b.taffy.layout(node).map(|l| *l).map_err(|e| e.to_string())
-        };
-        let narrowest = laid(self, AvailableSpace::MinContent)?;
-        let widest = laid(self, AvailableSpace::MaxContent)?;
+        let (narrowest, widest, style) = self.widths(text, i)?;
         // Taffy adds padding and borders to a content box's limits.
         let edges = if style.box_sizing == taffy::BoxSizing::ContentBox { widest.padding.left + widest.padding.right + widest.border.left + widest.border.right } else { 0.0 };
         let (min, max) = (narrowest.size.width.min(widest.size.width) - edges, widest.size.width - edges);
@@ -3155,7 +3184,31 @@ impl Builder<'_, '_> {
         if let Some(v) = value("maxWidth") {
             style.max_size.width = v;
         }
-        self.taffy.set_style(node, style).map_err(|e| e.to_string())
+        self.taffy.set_style(self.items[i].node, style).map_err(|e| e.to_string())
+    }
+
+    /// Box `i` laid out on its own with no width of its own, at its
+    /// narrowest and widest, and its style as it was (put back).
+    fn widths(&mut self, text: &mut Text, i: usize) -> Result<(taffy::Layout, taffy::Layout, Style), String> {
+        let node = self.items[i].node;
+        let style = self.taffy.style(node).map_err(|e| e.to_string())?.clone();
+        let mut probe = style.clone();
+        probe.size.width = Dimension::auto();
+        probe.min_size.width = LengthPercentageAuto::auto();
+        probe.max_size.width = LengthPercentageAuto::auto();
+        self.taffy.set_style(node, probe).map_err(|e| e.to_string())?;
+        let mut laid = |b: &mut Builder, room: AvailableSpace| -> Result<taffy::Layout, String> {
+            let items = &b.items;
+            let viewport = b.viewport;
+            b.taffy
+                .compute_layout_with_measure(node, Size { width: room, height: AvailableSpace::MaxContent }, |inputs, _id, ctx, style, floats| leaf(text, items, viewport, inputs, ctx, style, floats))
+                .map_err(|e| e.to_string())?;
+            b.taffy.layout(node).map(|l| *l).map_err(|e| e.to_string())
+        };
+        let narrowest = laid(self, AvailableSpace::MinContent)?;
+        let widest = laid(self, AvailableSpace::MaxContent)?;
+        self.taffy.set_style(node, style.clone()).map_err(|e| e.to_string())?;
+        Ok((narrowest, widest, style))
     }
 }
 
@@ -3465,8 +3518,13 @@ mod tests {
             let assets = Assets::new(PathBuf::from("/nonexistent"));
             lower(&dom(json), &mut text, &assets, &Styles::default(), 400.0, 200.0).map(|_| ())
         };
-        let err = lower(r##"[{"t":"div","a":{"className":"card"},"s":{"columnCount":"2"}}]"##).unwrap_err();
-        assert_eq!(err, "ngm can't do `column-count: 2` yet (use grid or flex), on <div class=\"card\">");
+        // The example in the guide, the README and the skill.
+        let err = lower(r##"[{"t":"div","a":{"className":"card"},"s":{"display":"grid","gridTemplateColumns":"subgrid"}}]"##).unwrap_err();
+        assert_eq!(err, "ngm can't do `grid-template-columns: subgrid` yet, on <div class=\"card\">");
+        let err = lower(r##"[{"t":"div","a":{"className":"card"},"s":{"columnCount":"2","columnSpan":"all"}}]"##).unwrap_err();
+        assert_eq!(err, "ngm can't do `column-span: all` yet, on <div class=\"card\">");
+        let nested = r##"[{"t":"div","s":{"columnCount":"2"},"c":[{"t":"div","a":{"className":"inner"},"s":{"columns":"2"}}]}]"##;
+        assert!(lower(nested).unwrap_err().contains("columns in columns"));
         assert!(lower(r##"[{"t":"div","s":{"font":"menu"}}]"##).unwrap_err().contains("`font: menu`"));
         // Not shown, not drawn wrong.
         assert!(lower(r##"[{"t":"div","s":{"display":"none","float":"left"}}]"##).is_ok());
@@ -4299,6 +4357,33 @@ mod tests {
         // Capitalized English words aren't hyphenated: at min-content the
         // widest is Extraordinary, and hyphenation fits in it.
         assert_eq!(lines(400, r##","hyphens":"auto","width":"min-content""##, r##""Extraordinary hyphenation""##), 2.0);
+    }
+
+    #[test]
+    fn columns_are_balanced_as_blink_balances_them() {
+        // How tall a multi-column box of boxes is (its red background).
+        let height = |style: &str, boxes: &[u32]| {
+            fn red(nodes: &[Node]) -> Option<f64> {
+                nodes.iter().find_map(|n| match n {
+                    Node::Group(g) => red(&g.children),
+                    Node::Rect { height, style, .. } if matches!(&style.fill, Some(display::Paint::Color(c)) if c == "#ff0000ff") => Some(*height),
+                    _ => None,
+                })
+            }
+            let kids: Vec<String> = boxes.iter().map(|h| format!(r##"{{"t":"div","s":{{"height":{h},"marginBottom":12,"breakInside":"avoid"}}}}"##)).collect();
+            let json = format!(r##"[{{"t":"div","s":{{"width":360,"background":"#ff0000"{style}}},"c":[{}]}}]"##, kids.join(","));
+            red(&lowered(&json)).unwrap_or(0.0)
+        };
+        // Two to a column: the content shared out evenly, margins and all
+        // (Blink's first guess; a margin at a column's end is cut off).
+        assert_eq!(height(r##","columnCount":3"##, &[50, 50, 50, 50, 50, 50]), 124.0);
+        // Measured in Chromium: seven cards of different heights in three
+        // columns, the shortest that holds them.
+        assert_eq!(height(r##","columns":3,"columnGap":12"##, &[60, 110, 40, 90, 70, 50, 80]), 224.0);
+        // As many as 100px columns fit (with 1em gaps), here 3.
+        assert_eq!(height(r##","columnWidth":100"##, &[50, 50, 50, 50, 50, 50]), 124.0);
+        // A height given is kept; column-fill: auto fills it in turn.
+        assert_eq!(height(r##","columnCount":3,"height":80,"columnFill":"auto""##, &[50, 50, 50]), 80.0);
     }
 
     #[test]

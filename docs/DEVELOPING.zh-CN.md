@@ -54,6 +54,8 @@ crates/ngm/src/
     list.rs          列表标记：计数器样式、项目符号的几何
     table.rs         表格：整理行和单元格，按 Chromium 的方式分列宽，
                      合并边框，单元格的 vertical-align
+    columns.rs       多栏：内容先排成一栏，在 Blink 会断开的地方切开，
+                     按它的方式平衡各栏
     style.rs         计算样式；UA 默认值；font-family 映射；
                      简写和别名到实际读取的长属性
     support.rs       Chromium 认识的每个 CSS 属性：读取、无影响、或
@@ -182,6 +184,7 @@ python3 bench/compare.py Showcase --project bench/tailwind --frames 60
 - 合成的子元素是一列和视频一样大的 flex 项
 - 行里的绝对定位盒子照 Blink 放：没给偏移的轴取它在行里的位置；在相对定位的行内元素里按这个元素的框定位
 - 浮动由 Taffy 放置，文字在 parley 里逐行绕开：Taffy 把块格式化上下文交给测量函数，每行按它整个高度旁边剩下的宽度来排
+- 多栏是把一栏内容切开：断点和优劣照 Blink（`orphans` 不够算违规，`widows` 不够就提前断），平衡照 Blink 先均分再按最小缺口加高；每个盒子画在它所在的那一栏
 
 **文字与字体**
 
@@ -281,6 +284,7 @@ python3 bench/compare.py Showcase --project bench/tailwind --frames 60
 - 表格里的：标题（caption）、列和列组的背景、实线或 hidden 以外的合并边框、行和单元格的百分比高度、`empty-cells: hide`；会让渲染停下并报错。跨行的单元格比它跨的几行都高时，多出的高度按 Taffy 网格的方式分给这几行，没有对照 Chromium 量过。
 - 行内元素里的块不会把行内元素拆开，这个行内元素会按块排版。竖排文字里绝对定位的盒子排在文字后面，不在它在行里本来的位置。
 - `subgrid` 和 `masonry`（Taffy 都没有）；会让渲染停下并报错。
+- 多栏里的：`column-span: all`、强制分栏、`column-height` 和 `column-wrap`（Multicol 2）、栏里再套多栏或行里的盒子里的多栏、竖排、从右到左；会让渲染停下并报错。flex 盒子、grid 和表格不会跨栏拆开（Blink 会拆），比一栏还高的会报错。跨栏断开的盒子，背景到这一栏的内容结束处为止（Chromium 画到栏底）；一行画到行框外的东西（很高的字形、阴影）在栏的边界被裁掉。
 - 超过 168 个色标的渐变（色标存在色带的一行里）；会让渲染停下并报错。
 - `text-spacing-trim: space-first` 和 `trim-start`（行首的开括号或开引号要挤压）；会让渲染停下并报错。
 - 不是 `auto` 的 `hyphenate-character`；`min-height` 和 `max-height` 里的 `min-content` 等关键字（要先知道盒子的宽度）。都会让渲染停下并报错。

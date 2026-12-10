@@ -94,6 +94,9 @@ crates/ngm/src/
     table.rs         tables: rows and cells sorted out, column widths
                      as Chromium shares them, collapsed borders, cells'
                      vertical-align
+    columns.rs       multiple columns: the content laid out as one
+                     column, cut where Blink breaks it, balanced as it
+                     balances columns
     style.rs         computed style; UA defaults; font-family mapping;
                      shorthands and other names to the longhands read
     support.rs       every CSS property Chromium knows: read, inert, or
@@ -279,6 +282,7 @@ way are fine; update the table.
 | Floats | bench/remotion | 0 | 0.79 | 0.79 |
 | CanvasPixels | bench/remotion | 0 | 0.10 | 0.09 |
 | Hyphens | bench/remotion | 0 | 0.21 | 0.21 |
+| Columns | bench/remotion | 0 | 0.60 | 0.61 |
 
 By default the largest are Motifs, Dense and Cards: a filter over the
 whole frame folded into the colors, gradients from samples, the whole
@@ -2058,6 +2062,53 @@ machine are noise: look at `uptime` first.
   Until December 2026 a table stopped the render, and KaTeX, which
   lays out every fraction, matrix and root with `display: table` and
   `inline-table`, rendered nothing. Tables: 0.42/255.
+- **Columns are one column cut up** (`dom/columns.rs`; `paint::split`,
+  `column_rules`), from Blink's `ColumnLayoutAlgorithm` and measured. A
+  block with `column-count` or `column-width` (a flex or grid box has
+  none) is a block formatting context whose content is laid out once,
+  as wide as a column: the box keeps its width and its right padding
+  takes the rest, so Taffy lays it all out as any block. N is the
+  count, or as many columns of the width as fit with the gaps
+  (`normal` is 1em), the fewer of the two; a column is the room less
+  the gaps over N, in 64ths of a pixel. Then the content is cut. Lines,
+  and boxes that aren't broken (pictures, flex and grid boxes, tables,
+  boxes that clip), are pieces; the places to break are between them,
+  each with Blink's appeal: perfect; before a line that leaves fewer
+  than `orphans` in its column (`orphans` or `widows`, the more, after
+  a break in the paragraph); inside `break-inside: avoid` or at a
+  `break-before`/`-after: avoid`; and last, before a box's first
+  content with nothing of the box before it (`has_container_separation`).
+  Too few widows isn't a violation: Blink breaks earlier, leaving
+  `widows` lines or `orphans` before, whichever is later, and only
+  there. The columns start as tall as the content over N, rounded up to
+  1/64 px (its last margin counts; a margin at a column's end is cut
+  off), or as the tallest piece, and are filled in turn, each to the
+  latest place of the best appeal before what doesn't fit; when that
+  takes more than N columns or a place less than perfect, they grow by
+  the least that would fit one more piece, until it fits or they can't
+  (a `height` or `max-height`; past it, columns go on beyond the box).
+  `column-fill: auto` with a height fills them to it. Painted, what each
+  child of the box paints goes to the column its box is in, whole (a
+  faded or turned box reaching out of its column isn't cut), or, broken,
+  once in each column it reaches, cut to what that column holds: sliced.
+  Boxes handed up (positioned, stacking contexts) go by their own box;
+  one positioned against the multi-column box itself is in no column.
+  Code measuring a box (`getBoundingClientRect()`) finds it in its
+  column too (`measure_item`), to the pixel of Chromium's.
+  Rules go in the middle of each gap between columns with content, as
+  tall as the columns, a box's side as Blink draws one
+  (`DrawLineWithStyle`): dashes spaced to end on one; dots up to 3px
+  square, with whole dots made at the ends (`EnforceDotsAtEndpoints`: a
+  3px rule 142px long has 4px after its first dot, 3 after the rest),
+  wider ones round and spaced to fit; inset and outset as ridge and
+  groove; `currentcolor` as it is, not a border's grays. A multi-column
+  box sized by its content (positioned absolutely without both insets,
+  a float, a flex item in a row) is as wide as Blink makes it
+  (`ComputeMinMaxSizes`: a column's content times the count, with the
+  gaps; with a column width, the narrowest no wider than it); laid out
+  as one column, a short list in two came out half as wide as
+  Chromium's. Columns: 18 cases, each within 1.2/255, what 16px
+  Helvetica is off by without columns.
 - **A relatively positioned inline element stays in its line**
   (`InlineEl::moved`, `Span::moved`): its text is drawn moved by its
   offset as a copy with the other spans hidden, its background and
@@ -2223,6 +2274,14 @@ machine are noise: look at `uptime` first.
   vertical text is laid out after the text, not where it would have
   been in its line.
 - `subgrid` and `masonry` (Taffy has neither); they stop the render.
+- In columns: `column-span: all`, forced breaks, `column-height` and
+  `column-wrap` (Multicol 2), columns in columns or in a box standing in
+  a line, vertical writing, right to left; they stop the render. Flex
+  boxes, grids and tables aren't broken between columns (Blink breaks
+  them): one taller than its column stops. A box broken across columns
+  ends its background where the column's content does (Chromium's goes
+  on to the column's end), and what a line draws outside its line box
+  (a tall glyph, a shadow) is cut where its column ends.
 - A gradient of more than 168 color stops (a ramp row holds the stops);
   it stops the render.
 - `text-spacing-trim: space-first` and `trim-start` (an opening bracket

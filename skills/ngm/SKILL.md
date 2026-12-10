@@ -125,7 +125,7 @@ draw stops the render with an error naming the property, the value and the
 element, or the file and line:
 
 ```
-ngm can't do `column-count: 2` yet (use grid or flex), on <div class="card">
+ngm can't do `grid-template-columns: subgrid` yet, on <div class="card">
 ```
 
 Change that one thing (the table below says to what) and render again.
@@ -140,7 +140,8 @@ nothing in a video.
 | `@remotion/*` packages other than `transitions`, `google-fonts` and `fonts` (`paths`, `shapes`, `noise`, `media-utils`, `motion-blur`, `three`…) | the SVG or the arithmetic in the project's own code (next section) |
 | `@remotion/lottie` | lottie-web held at the frame: `lottie.loadAnimation({ container, renderer: "svg", autoplay: false, animationData })` in a layout effect, then `anim.goToAndStop((frame / fps) * 1000)` in one that depends on the frame |
 | `getBBox` of a group or text, `getBoundingClientRect()` of an element inside an `<svg>` | `getBoundingClientRect()` of the `<svg>`, or of an HTML element holding the text; a shape's own `getBBox()`; sizes from constants and `useVideoConfig()` |
-| Multi-column layout, `subgrid` | flex or grid |
+| `subgrid` | a grid in the item with the same `grid-template-columns` |
+| In columns (`columns`, `column-count`): `column-span: all`, `break-before: column`, columns in columns or in an inline-block; a flex box, grid or table taller than its column | a heading above the multi-column box, outside it; one multi-column box with blocks in it; a shorter box, or a grid instead of columns |
 | A float after text in its line, or inside an inline element (`<span>`) | the float first in its block, before the text |
 | A table's `<caption>`, column backgrounds, collapsed borders other than solid, percentage heights on rows or cells | a heading above the table, the background on the cells, `border-collapse: separate` or solid borders, heights in px |
 | `box-shadow` or `backdrop-filter` on an inline element (`<span>`) | the span as `inline-block` |

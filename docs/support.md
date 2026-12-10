@@ -81,6 +81,11 @@ pixel. The current difference for each is in
   `vertical-align` in cells, row and row-group backgrounds, `<thead>`
   first and `<tfoot>` last; `inline-table` in a line. KaTeX's formulas,
   which are laid out with tables.
+- Multiple columns (`columns`, `column-count`, `column-width`,
+  `column-gap`): the content broken between lines and boxes and
+  balanced as Chromium balances it (`orphans`, `widows`, `break-inside:
+  avoid`), or filled to the height (`column-fill: auto`); `column-rule`
+  in every style; a box broken across columns is sliced.
 - Relatively positioned inline elements (`<span style={{ position:
   "relative", top: -4 }}>`), moved where they are in the line.
 - Boxes positioned absolutely inside a line of text (a badge, a bar under
@@ -324,7 +329,11 @@ core API and doesn't follow it further. None is drawn wrong instead.
 
 **Layout and CSS**
 
-- Multi-column layout, `subgrid`, `masonry`; MathML.
+- `subgrid`, `masonry`; MathML.
+- In columns: `column-span: all`, a forced break (`break-before:
+  column`), `column-height`, `column-wrap: wrap`; columns in columns, in
+  an inline-block, in vertical writing or right to left; a flex box, grid
+  or table taller than its column (ngm doesn't break them).
 - A float after text in its line, or inside an inline element (put it
   first in its block); a float in vertical text; `shape-outside`.
 - In tables: captions, column and column-group backgrounds, collapsed
@@ -423,6 +432,7 @@ core API and doesn't follow it further. None is drawn wrong instead.
 | Borders and outlines | [`Borders.tsx`](../bench/remotion/src/Borders.tsx) |
 | Grids by name, `order` | [`Grids.tsx`](../bench/remotion/src/Grids.tsx) |
 | Tables | [`Tables.tsx`](../bench/remotion/src/Tables.tsx) |
+| Multiple columns | [`Columns.tsx`](../bench/remotion/src/Columns.tsx) |
 | Widths sized by content, `min()`, `max()`, `clamp()` | [`Limits.tsx`](../bench/remotion/src/Limits.tsx) |
 | `::before`, `::after`, `::first-letter`, list markers | [`Generated.tsx`](../bench/remotion/src/Generated.tsx), [`Lists.tsx`](../bench/remotion/src/Lists.tsx), [`Counters.tsx`](../bench/remotion/src/Counters.tsx), [`Numbering.tsx`](../bench/remotion/src/Numbering.tsx), [`FirstLetter.tsx`](../bench/remotion/src/FirstLetter.tsx) |
 | The composition's own layout | [`Stage.tsx`](../bench/remotion/src/Stage.tsx) |

@@ -41,7 +41,10 @@ const INERT: &[&str] = &[
     "scrollTimelineAxis", "scrollTimelineName", "viewTimeline", "viewTimelineAxis", "viewTimelineInset",
     "viewTimelineName", "viewTransitionClass", "viewTransitionGroup", "viewTransitionName", "viewTransitionScope",
     "interpolateSize",
-    // Pages and columns that aren't there; scroll offsets.
+    // Pages that aren't there; scroll offsets. Breaks, orphans, widows
+    // and column-fill are read only in columns (`columns.rs`), which
+    // stops on what it doesn't do (a forced break, column-height);
+    // nothing elsewhere.
     "breakAfter", "breakBefore", "breakInside", "pageBreakAfter", "pageBreakBefore", "pageBreakInside", "orphans",
     "widows", "columnFill", "columnWrap", "columnHeight", "scrollMargin", "scrollMarginBlock", "scrollMarginBlockEnd",
     "scrollMarginBlockStart", "scrollMarginBottom", "scrollMarginInline", "scrollMarginInlineEnd",
@@ -97,11 +100,7 @@ const NOT_DONE: &[(&str, &[&str], &str)] = &[
     ("boxDecorationBreak", &["slice"], ""),
     ("webkitBoxDecorationBreak", &["slice"], ""),
     ("clip", &["auto"], "use clip-path"),
-    ("columnCount", &["auto"], "use grid or flex"),
-    ("columnWidth", &["auto"], "use grid or flex"),
-    ("columns", &["auto", "auto auto"], "use grid or flex"),
     ("columnSpan", &["none"], ""),
-    ("columnRuleStyle", &["none", "hidden"], ""),
     ("rowRuleStyle", &["none", "hidden"], ""),
     ("ruleStyle", &["none", "hidden"], ""),
     ("contentVisibility", &["visible", "auto"], ""),

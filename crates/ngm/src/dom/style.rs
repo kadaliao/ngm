@@ -556,6 +556,20 @@ fn expand(name: &str, value: &str, out: &mut HashMap<String, String>) {
             set("gridRowEnd", at(2, 0));
             set("gridColumnEnd", at(3, if v.len() > 1 { 1 } else { 0 }));
         }
+        // A count (an integer) and a width, in any order; auto for the
+        // one left out.
+        "columns" => {
+            let (mut count, mut width) = ("auto", "auto");
+            for part in value.split_whitespace() {
+                if part.parse::<u32>().is_ok() {
+                    count = part;
+                } else if part != "auto" {
+                    width = part;
+                }
+            }
+            set("columnCount", count);
+            set("columnWidth", width);
+        }
         "columnRule" | "rowRule" | "rule" => {
             let (w, s, c) = border_parts(value);
             let targets: &[&str] = match name {

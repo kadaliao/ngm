@@ -37,6 +37,7 @@
 - 嵌在文字行里的 `inline-block`、`inline-flex` 和图片，支持 `vertical-align`。
 - 浮动（`float: left` 和 `right`，Tailwind 的 `float-left`），文字逐行绕开浮动，后面的段落也一样；`clear`；首字下沉（浮动的 `::first-letter`）；包住浮动的盒子（`display: flow-root`、`overflow: hidden`、flex 和 grid 的项目）。
 - 表格，用 `<table>` 或 `display: table` 等写的都行：列宽按 Chromium 的算法分（`table-layout: auto` 和 `fixed`、`colspan`、`rowspan`、`<col>` 的宽度），`border-spacing`，`border-collapse`（实线边框，相邻边框谁胜出和 Chromium 一致），单元格里的 `vertical-align`，行和行组的背景，`<thead>` 排最前、`<tfoot>` 排最后；文字行里的 `inline-table`。KaTeX 的公式也是用表格排版的，可以渲染。
+- 多栏（`columns`、`column-count`、`column-width`、`column-gap`）：内容在行与盒子之间断开，按 Chromium 的方式平衡各栏（`orphans`、`widows`、`break-inside: avoid`），或者按高度依次填满（`column-fill: auto`）；各种样式的 `column-rule`；跨栏断开的盒子按切片画。
 - 相对定位的行内元素（`<span style={{ position: "relative", top: -4 }}>`），在它所在的行里移动。
 - 文字行里绝对定位的盒子（角标、词下面的横条、词后面的高亮）：放在它在行里本来的位置，或者按包着它的相对定位行内元素来定位；那个行内元素设了 z-index 时会形成层叠上下文。
 - 合成的子元素和 Remotion 一样，是一列 flex 项目，容器和视频一样大。
@@ -137,7 +138,8 @@ ngm 能写出的格式（见[输出](guide.zh-CN.md#输出)）：MP4 里的 H.26
 
 **布局和 CSS**
 
-- 多栏布局、`subgrid`、`masonry`；MathML。
+- `subgrid`、`masonry`；MathML。
+- 多栏里的：`column-span: all`，强制分栏（`break-before: column`），`column-height`，`column-wrap: wrap`；栏里再套多栏，inline-block、竖排或从右到左的多栏；比一栏还高的 flex 盒子、grid 或表格（ngm 不拆分它们）。
 - 跟在同一行文字后面的浮动，或者行内元素里面的浮动（把它放到块的最前面）；竖排文字里的浮动；`shape-outside`。
 - 表格里的：标题（caption），列和列组的背景，实线以外的合并边框（dashed、double……），行和单元格的百分比高度，`empty-cells: hide`；表格以外的表格部件（`display: table-row` 等）。
 - 行内元素上的：`box-shadow`、`backdrop-filter`，百分比的相对偏移。
@@ -197,6 +199,7 @@ ngm 能写出的格式（见[输出](guide.zh-CN.md#输出)）：MP4 里的 H.26
 | 边框和轮廓 | [`Borders.tsx`](../bench/remotion/src/Borders.tsx) |
 | 按名称放置的网格、`order` | [`Grids.tsx`](../bench/remotion/src/Grids.tsx) |
 | 表格 | [`Tables.tsx`](../bench/remotion/src/Tables.tsx) |
+| 多栏 | [`Columns.tsx`](../bench/remotion/src/Columns.tsx) |
 | 按内容定的宽度、`min()`、`max()`、`clamp()` | [`Limits.tsx`](../bench/remotion/src/Limits.tsx) |
 | `::before`、`::after`、`::first-letter`、列表标记 | [`Generated.tsx`](../bench/remotion/src/Generated.tsx), [`Lists.tsx`](../bench/remotion/src/Lists.tsx)、[`Counters.tsx`](../bench/remotion/src/Counters.tsx)、[`Numbering.tsx`](../bench/remotion/src/Numbering.tsx)、[`FirstLetter.tsx`](../bench/remotion/src/FirstLetter.tsx) |
 | 合成自身的布局 | [`Stage.tsx`](../bench/remotion/src/Stage.tsx) |
