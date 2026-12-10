@@ -52,6 +52,8 @@ crates/ngm/src/
                      元素（html5ever），在读页面之前
     generated.rs     作为元素的 ::before 和 ::after、content、引号
     list.rs          列表标记：计数器样式、项目符号的几何
+    table.rs         表格：整理行和单元格，按 Chromium 的方式分列宽，
+                     合并边框，单元格的 vertical-align
     style.rs         计算样式；UA 默认值；font-family 映射；
                      简写和别名到实际读取的长属性
     support.rs       Chromium 认识的每个 CSS 属性：读取、无影响、或

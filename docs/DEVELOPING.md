@@ -91,6 +91,9 @@ crates/ngm/src/
                      elements (html5ever), before anything reads the page
     generated.rs     ::before and ::after as elements, content, quotes
     list.rs          list markers: counter styles, bullet geometry
+    table.rs         tables: rows and cells sorted out, column widths
+                     as Chromium shares them, collapsed borders, cells'
+                     vertical-align
     style.rs         computed style; UA defaults; font-family mapping;
                      shorthands and other names to the longhands read
     support.rs       every CSS property Chromium knows: read, inert, or
@@ -263,6 +266,7 @@ way are fine; update the table.
 | Blended | bench/remotion | 0 | 0.29 | 0.01 |
 | Shaped | bench/remotion | 0 | 0.11 | 0.11 |
 | Animations | bench/remotion | 15 | 0.06 | 0.06 |
+| Tables | bench/remotion | 0 | 0.42 | 0.42 |
 
 By default the largest are Motifs, Dense and Cards: a filter over the
 whole frame folded into the colors, gradients from samples, the whole
@@ -1875,6 +1879,60 @@ machine are noise: look at `uptime` first.
   screenshot, so comparing I420 stills cost 1 to 1.5/255 of nothing but
   that (the numbers above fell by it in December 2026).
 
+- **Tables are grids whose columns are given** (`dom/table.rs`;
+  `vendor/taffy`, `TableColumns`), from Blink's LayoutNG table code and
+  measured. The builder sorts a table's children into its sections (the
+  first `<thead>` first, the first `<tfoot>` last), rows and cells, makes
+  anonymous rows and a body for cells and rows that are loose, and
+  places each cell on a grid (`rowspan` 0 reaching to its group's end,
+  `colspan` at most 1000). Each cell is measured at its narrowest and
+  widest; the columns take them as Blink's `ComputeColumnInlineConstraints`
+  does (a `<col>`'s or a first-row cell's width, a percentage, colspans
+  spread over the columns they cover by what each has), and the width
+  the table is given is shared out as `DistributeInlineSizeToComputedInlineSizeAuto`
+  shares it: up to the widest of each, percentages first, then fixed,
+  then auto, the rest by the widest. `table-layout: fixed` with a width
+  reads the first row only. Taffy lays the grid out with those columns
+  (a function of the width it settles on); rows are grid rows, as tall
+  as their tallest cell or their own height, row groups and rows are
+  boxes of no content spanning all columns (their backgrounds are cut
+  to their cells). `border-spacing` is the grid's gap and the table's
+  padding; collapsed borders are each edge's winner (hidden, then the
+  widest, then the style, the first on ties: cells, rows, groups, the
+  table), half on each side in layout, drawn by the table as rects.
+  A cell's content is moved down by its `vertical-align` (middle: half
+  the room; baseline: to the row's baseline, its cells' first lines'),
+  after layout (`aligned`). A table's baseline is its first row's.
+  Until December 2026 a table stopped the render, and KaTeX, which
+  lays out every fraction, matrix and root with `display: table` and
+  `inline-table`, rendered nothing. Tables: 0.42/255.
+- **A relatively positioned inline element stays in its line**
+  (`InlineEl::moved`, `Span::moved`): its text is drawn moved by its
+  offset as a copy with the other spans hidden, its background and
+  borders moved with it, and a box standing in it moved too. Being
+  positioned, it is painted with the positioned boxes, not with the
+  text around it (`Span::layer`): its copy is handed up to the stacking
+  context after the box before it in the document, by its z-index. An
+  outline drawn as absolutely positioned copies of a title, under the
+  title in a `position: relative` span, is how an AI wrote a sale
+  banner's lettering; painted with the line, the title was under its
+  outline, black (17/255). It was a block on a line of its own, as was
+  one with a transform (which Chromium ignores on an inline element) or
+  a `box-shadow` (now an error). KaTeX moves its accents and limits so. An inline element's
+  margins count in the line whether it draws a box or not; they were
+  dropped unless it had a background, border or padding, so KaTeX's
+  spaces (`margin-right: 0.2778em` on an operator's span) were gone.
+- **A box standing in a line has the line height of the element it is
+  in**, not the block's: its span in parley stands for that element's
+  box, so `line-height: 1.2` on a span around an inline-block with
+  `vertical-align: -17px` gave a line 2px taller than Chromium's
+  (KaTeX's struts in its `.base` spans: every formula 2px low).
+- **`inherit` on a property not inherited takes the parent's value**
+  (`style.rs`, `made`): its declared value, `em` made px at the
+  parent's size. It was taken as the initial value, and KaTeX's root
+  sign (an `<svg>` with `height: inherit`) was as tall as its own
+  content. A style using it is kept from the frame before only if its
+  parent's declarations are as they were.
 - **List markers, measured from Chromium** (`Builder::marker`,
   `list.rs`, `Lowering::marker`). A list item's number is its `value`,
   or one on from the item before in its list (the nearest `<ol>`,
@@ -1951,8 +2009,14 @@ Likely next, in that order: `min-content` and the other keywords in
   counter styles (armenian, cjk…), right to left, on a pseudo-element,
   or outside an item whose first line can't be found (one that starts
   with a flex box or a picture, or has only empty blocks).
-- Tables (`display: table` and the rest, `<table>`): they stop the
-  render. KaTeX lays its formulas out with them.
+- In tables: captions, column and column-group backgrounds, collapsed
+  borders other than solid or hidden, percentage heights on rows and
+  cells, `empty-cells: hide`; they stop the render. A cell spanning rows
+  that is taller than they are has the room shared among them as Taffy's
+  grid shares it, not measured against Chromium.
+- An absolutely positioned element inside an inline element makes that
+  element a block; one inside a relatively positioned inline element
+  stops the render. A block inside an inline element isn't split around.
 - `subgrid` and `masonry` (Taffy has neither); they stop the render.
 - A gradient of more than 168 color stops (a ramp row holds the stops);
   it stops the render.

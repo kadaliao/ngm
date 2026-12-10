@@ -35,6 +35,8 @@
 - `position` 的 relative、absolute 和 fixed，都和浏览器一样放在各自的包含块里；`z-index` 和层叠上下文，按浏览器的顺序绘制。
 - 外边距、内边距、边框、`box-sizing`；按内容定尺寸（`min-content`、`max-content`、`fit-content`、`stretch`），`min-` 和 `max-` 尺寸，`aspect-ratio`；`display: none` 和 `contents`。
 - 嵌在文字行里的 `inline-block`、`inline-flex` 和图片，支持 `vertical-align`。
+- 表格，用 `<table>` 或 `display: table` 等写的都行：列宽按 Chromium 的算法分（`table-layout: auto` 和 `fixed`、`colspan`、`rowspan`、`<col>` 的宽度），`border-spacing`，`border-collapse`（实线边框，相邻边框谁胜出和 Chromium 一致），单元格里的 `vertical-align`，行和行组的背景，`<thead>` 排最前、`<tfoot>` 排最后；文字行里的 `inline-table`。KaTeX 的公式也是用表格排版的，可以渲染。
+- 相对定位的行内元素（`<span style={{ position: "relative", top: -4 }}>`），在它所在的行里移动。
 - 合成的子元素和 Remotion 一样，是一列 flex 项目，容器和视频一样大。
 - 代码可以读出元素在哪，数值和 Chromium 一致：`getBoundingClientRect()` 和 `getClientRects()`（算上变换；行内元素给出每一行的框）、`offsetLeft`、`offsetTop`、`offsetWidth`、`offsetHeight`、`offsetParent`、`clientWidth`、`clientHeight`、`scrollWidth`、`scrollHeight`；`ResizeObserver`，在这一帧画出来之前通知。SVG 图形的 `getTotalLength()`、`getPointAtLength()` 和 `getBBox()`。
 
@@ -128,7 +130,9 @@ ngm 能写出的格式（见[输出](guide.zh-CN.md#输出)）：MP4 里的 H.26
 
 **布局和 CSS**
 
-- 浮动、多栏布局、表格（`display: table` 等）、`subgrid`、`masonry`；MathML。
+- 浮动、多栏布局、`subgrid`、`masonry`；MathML。
+- 表格里的：标题（caption），列和列组的背景，实线以外的合并边框（dashed、double……），行和单元格的百分比高度，`empty-cells: hide`；表格以外的表格部件（`display: table-row` 等）。
+- 行内元素上的：`box-shadow`，百分比的相对偏移，相对定位的行内元素里绝对定位的元素。
 - 断词连字符（在软连字符处断行、`hyphens: auto`）；`min-` 和 `max-` 尺寸里的 `min-content` 等关键字。
 - `content` 里的图片，`::first-line`，浮动的 `::first-letter`（首字下沉），`initial-letter`；其他计数样式（armenian、cjk……）的列表标记和计数器，图片形式的列表标记；对 list-item 计数器用 `counter-reset` 等（给列表项重新编号）。
 - `preserve-3d` 里互相穿插的盒子；透视中跑到观察者身后的盒子。

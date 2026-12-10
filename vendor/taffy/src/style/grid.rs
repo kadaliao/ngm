@@ -216,6 +216,13 @@ pub trait GridContainerStyle: CoreStyle {
     /// Defines the size of implicitly created rows
     fn grid_template_row_names(&self) -> Option<Self::TemplateLineNames<'_>>;
 
+    /// An HTML table's columns, for a grid that lays out a table (ngm):
+    /// they are sized from these, not from the items in them.
+    #[inline(always)]
+    fn table_columns(&self) -> Option<&TableColumns> {
+        None
+    }
+
     /// Controls how items get placed into the grid for auto-placed items
     #[inline(always)]
     fn grid_auto_flow(&self) -> GridAutoFlow {
@@ -1976,5 +1983,33 @@ mod expand_tests {
             MaxTrackSizingFunction::calc(handle)
         );
         assert_eq!(MinTrackSizingFunction::calc(handle).expand(), ExpandedMinTrackSizingFunction::Calc(handle));
+    }
+}
+
+/// A table's columns as ngm sizes them (Chromium's auto table layout): the
+/// grid's columns take the widths `sizes` gives for the width the table
+/// has to share out, and the grid is as wide as they and the gaps are.
+#[derive(Clone)]
+pub struct TableColumns {
+    /// The width the columns need at least: the table's min-content
+    /// width, less its gaps.
+    pub min: f32,
+    /// The most they would take: its max-content width, less its gaps.
+    pub max: f32,
+    /// The gaps between the columns, all together.
+    pub gaps: f32,
+    /// Each column's width, for a width to share out (at least `min`).
+    pub sizes: std::sync::Arc<dyn Fn(f32) -> Vec<f32> + Send + Sync>,
+}
+
+impl PartialEq for TableColumns {
+    fn eq(&self, other: &Self) -> bool {
+        self.min == other.min && self.max == other.max && self.gaps == other.gaps && std::sync::Arc::ptr_eq(&self.sizes, &other.sizes)
+    }
+}
+
+impl core::fmt::Debug for TableColumns {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TableColumns").field("min", &self.min).field("max", &self.max).field("gaps", &self.gaps).finish()
     }
 }

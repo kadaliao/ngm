@@ -544,6 +544,15 @@ pub struct Span {
     /// drawn, its shadow neither.
     #[serde(default)]
     pub hidden: bool,
+    /// Where it is drawn from where it is laid out: by the relatively
+    /// positioned inline elements it is in.
+    #[serde(default)]
+    pub moved: (f32, f32),
+    /// The positioned inline element it is in, painted with the
+    /// positioned boxes (`paint::Layered`), not with the text around it:
+    /// how many boxes come before it in the document, and its z-index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<(usize, i32)>,
 }
 
 /// A line height, as CSS computes it: the font's (`normal`), a multiple

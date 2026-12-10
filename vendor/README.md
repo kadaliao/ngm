@@ -38,6 +38,16 @@ published on crates.io, with these changes:
   `<canvas width={400} height={200}>` in a wrapping row 300px tall, or in
   a row of no height given with 400px below it, was 600 or 800 wide
   through its proportions; in Chromium it is 400.
+- A grid can be given its columns' widths by the caller (`Style::table_columns`,
+  `TableColumns` in `src/style/grid.rs`; read in `src/compute/grid/mod.rs`):
+  the table's narrowest and widest widths, the gaps between columns, and a
+  function from the width the columns share to each column's width. When
+  set, the grid's columns are those fixed widths, worked out from the grid's
+  own width when it has one, else from what it is laid out at (the narrowest
+  at min-content, the widest at max-content, the room it has up to the widest
+  otherwise), never under the narrowest. ngm lays tables out as grids this
+  way (`crates/ngm/src/dom/table.rs`), with Chromium's table algorithm for
+  the widths.
 
 Benches, tests and examples are left out.
 

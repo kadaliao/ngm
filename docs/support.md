@@ -68,6 +68,15 @@ pixel. The current difference for each is in
   `max-` sizes, `aspect-ratio`; `display: none` and `contents`.
 - `inline-block`, `inline-flex` and pictures standing in lines of text, with
   `vertical-align`.
+- Tables, as `<table>` or `display: table` and the rest: column widths by
+  Chromium's algorithm (`table-layout: auto` and `fixed`, `colspan`,
+  `rowspan`, `<col>` widths), `border-spacing`, `border-collapse`
+  (solid borders, the winner of each edge as Chromium picks it),
+  `vertical-align` in cells, row and row-group backgrounds, `<thead>`
+  first and `<tfoot>` last; `inline-table` in a line. KaTeX's formulas,
+  which are laid out with tables.
+- Relatively positioned inline elements (`<span style={{ position:
+  "relative", top: -4 }}>`), moved where they are in the line.
 - A composition's children are flex items in a column as big as the video,
   as in Remotion.
 - Where elements are, read from code as Chromium gives it:
@@ -274,8 +283,13 @@ core API and doesn't follow it further. None is drawn wrong instead.
 
 **Layout and CSS**
 
-- Floats, multi-column layout, tables (`display: table` and the rest),
-  `subgrid`, `masonry`; MathML.
+- Floats, multi-column layout, `subgrid`, `masonry`; MathML.
+- In tables: captions, column and column-group backgrounds, collapsed
+  borders other than solid (dashed, double…), percentage heights on rows
+  and cells, `empty-cells: hide`; a table part (`display: table-row`…)
+  outside a table.
+- On an inline element: `box-shadow`, a relative offset in percentages,
+  an absolutely positioned element inside a relatively positioned one.
 - Hyphenation (a line broken at a soft hyphen, `hyphens: auto`);
   `min-content` and other keywords in `min-` and `max-` sizes.
 - Pictures in `content`, `::first-line`, a floated `::first-letter` (a

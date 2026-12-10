@@ -43,6 +43,8 @@ pub(crate) use self::grid::{GridAreaAxis, GridAreaEnd};
 #[cfg(feature = "grid")]
 pub use self::grid::{GridTemplateArea, GridTemplateAreas, NamedGridLine, TemplateLineNames};
 #[cfg(feature = "grid")]
+pub use self::grid::TableColumns;
+#[cfg(feature = "grid")]
 pub(crate) use self::grid::{NonNamedGridPlacement, OriginZeroGridPlacement};
 
 use crate::geometry::{Point, Rect, Size};
@@ -869,6 +871,11 @@ pub struct Style<S: CheapCloneStr = DefaultCheapStr> {
     /// Defines which column in the grid the item should start and end at
     #[cfg(feature = "grid")]
     pub grid_column: Line<GridPlacement<S>>,
+    /// For a grid that lays out an HTML table (ngm): its columns, sized as
+    /// a table's are.
+    #[cfg(feature = "grid")]
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub table_columns: Option<TableColumns>,
 }
 
 impl<S: CheapCloneStr> Style<S> {
@@ -947,6 +954,8 @@ impl<S: CheapCloneStr> Style<S> {
         grid_row: Line { start: GridPlacement::<S>::Auto, end: GridPlacement::<S>::Auto },
         #[cfg(feature = "grid")]
         grid_column: Line { start: GridPlacement::<S>::Auto, end: GridPlacement::<S>::Auto },
+        #[cfg(feature = "grid")]
+        table_columns: None,
     };
 }
 
@@ -1430,6 +1439,10 @@ impl<S: CheapCloneStr> GridContainerStyle for Style<S> {
         self.grid_auto_columns.iter().copied()
     }
     #[inline(always)]
+    fn table_columns(&self) -> Option<&TableColumns> {
+        self.table_columns.as_ref()
+    }
+    #[inline(always)]
     fn grid_auto_flow(&self) -> GridAutoFlow {
         self.grid_auto_flow
     }
@@ -1550,6 +1563,10 @@ impl<T: GridContainerStyle> GridContainerStyle for &'_ T {
     #[inline(always)]
     fn grid_template_row_names(&self) -> Option<Self::TemplateLineNames<'_>> {
         (*self).grid_template_row_names()
+    }
+    #[inline(always)]
+    fn table_columns(&self) -> Option<&TableColumns> {
+        (*self).table_columns()
     }
     #[inline(always)]
     fn grid_auto_flow(&self) -> GridAutoFlow {
@@ -1701,6 +1718,8 @@ mod tests {
             grid_row: Line { start: GridPlacement::Auto, end: GridPlacement::Auto },
             #[cfg(feature = "grid")]
             grid_column: Line { start: GridPlacement::Auto, end: GridPlacement::Auto },
+            #[cfg(feature = "grid")]
+            table_columns: None,
         };
 
         assert_eq!(Style::DEFAULT, Style::<DefaultCheapStr>::default());

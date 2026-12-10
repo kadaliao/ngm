@@ -139,7 +139,9 @@ nothing in a video.
 |---|---|
 | `@remotion/*` packages other than `transitions`, `google-fonts` and `fonts` (`paths`, `shapes`, `noise`, `media-utils`, `motion-blur`, `three`, `lottie`…) | the SVG or the arithmetic in the project's own code (next section) |
 | `getBBox` of a group or text, `getBoundingClientRect()` of an element inside an `<svg>` | `getBoundingClientRect()` of the `<svg>`, or of an HTML element holding the text; a shape's own `getBBox()`; sizes from constants and `useVideoConfig()` |
-| Floats, multi-column layout, tables (`<table>`, `display: table`), `subgrid` | flex or grid (a table as a grid of cells) |
+| Floats, multi-column layout, `subgrid` | flex or grid |
+| A table's `<caption>`, column backgrounds, collapsed borders other than solid, percentage heights on rows or cells | a heading above the table, the background on the cells, `border-collapse: separate` or solid borders, heights in px |
+| `box-shadow` on an inline element (`<span>`), an absolutely positioned element in a relatively positioned span | the span as `inline-block`; the positioned element in a box that isn't inline |
 | Form controls; a `<button>` with no background or border of its own | a `<div>` styled as the control, or the button with its own background or border |
 | `font-family: -apple-system` alone | `system-ui` (headless Chromium doesn't know `-apple-system` either) |
 | `counter-reset` of `list-item`, counter styles beyond decimal, roman, alpha and greek, `::first-line`, a floated `::first-letter` (drop cap), `initial-letter`, `hyphens: auto` | a counter of your own, the number as text; a big `::first-letter` in the line, or the letter as a flex item beside the paragraph |

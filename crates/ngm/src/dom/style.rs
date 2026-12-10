@@ -761,6 +761,62 @@ fn animation_layer(layer: &str) -> [String; 8] {
 /// The values every property takes.
 const WIDE: &[&str] = &["inherit", "initial", "unset", "revert", "revert-layer"];
 
+/// Whether a property is inherited (CSS's, and SVG's presentation
+/// properties).
+fn inherited(name: &str) -> bool {
+    if name.starts_with("textDecoration") {
+        return name == "textDecorationSkipInk";
+    }
+    if matches!(name, "textOverflow" | "textBox" | "textBoxTrim" | "textBoxEdge") {
+        return false;
+    }
+    const PREFIXES: &[&str] = &[
+        "font", "color", "letterSpacing", "wordSpacing", "lineHeight", "text", "whiteSpace", "visibility", "cursor",
+        "direction", "writingMode", "listStyle", "quotes", "tabSize", "hyphen", "wordBreak", "overflowWrap", "wordWrap",
+        "lineBreak", "webkitText", "webkitHyphenate", "webkitLocale", "webkitRtlOrdering", "webkitUserModify",
+        "webkitTapHighlightColor", "webkitPrintColorAdjust", "paintOrder", "fill", "stroke", "marker", "imageRendering",
+        "borderCollapse", "borderSpacing", "webkitBorderHorizontalSpacing", "webkitBorderVerticalSpacing", "captionSide",
+        "emptyCells", "orphans", "widows", "accentColor", "caretColor", "pointerEvents", "colorInterpolation",
+        "colorRendering", "shapeRendering", "clipRule", "dominantBaseline", "ruby", "math", "speak", "forcedColorAdjust",
+        "printColorAdjust", "interpolateSize",
+    ];
+    PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
+/// `v` with each length in `em` made px, at a font size of `size`.
+fn ems_made_px(v: &str, size: f32) -> String {
+    let b = v.as_bytes();
+    let mut out = String::with_capacity(v.len());
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        let starts = (c.is_ascii_digit() || (c == b'.' && b.get(i + 1).is_some_and(u8::is_ascii_digit))) && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'-' && i >= 2 && b[i - 2].is_ascii_alphanumeric()));
+        if !starts {
+            out.push(c as char);
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < b.len() && (b[j].is_ascii_digit() || b[j] == b'.' || ((b[j] == b'e' || b[j] == b'E') && b.get(j + 1).is_some_and(|n| n.is_ascii_digit() || *n == b'-' || *n == b'+'))) {
+            j += if b[j] == b'e' || b[j] == b'E' { 2 } else { 1 };
+        }
+        let em = v[j..].starts_with("em") && !b.get(j + 2).is_some_and(|n| n.is_ascii_alphanumeric());
+        match v[i..j].parse::<f32>() {
+            Ok(n) if em => {
+                // A minus sign before it is already out.
+                out.push_str(&format!("{}px", n * size));
+                i = j + 2;
+            }
+            _ => {
+                out.push_str(&v[i..j]);
+                i = j;
+            }
+        }
+    }
+    // Non-ASCII text (a string in `content`) went out byte by byte.
+    if v.is_ascii() { out } else { v.to_string() }
+}
+
 /// `-webkit-` names Chromium takes for the unprefixed property.
 const WEBKIT_ALIASES: &[&str] = &[
     "webkitAlignContent", "webkitAlignItems", "webkitAlignSelf", "webkitAnimation", "webkitAnimationDelay",
@@ -1002,14 +1058,16 @@ fn defaults(tag: &str) -> &'static [(&'static str, &'static str)] {
         | "address" | "details" | "summary" | "fieldset" | "dl" | "dt" | "html" | "body" | "center" | "legend" | "search"
         | "hgroup" | "dialog" => &[("display", "block")],
         "li" => &[("display", "list-item")],
-        // Laid out as Chromium does, which ngm doesn't: the check names them.
-        "table" => &[("display", "table")],
-        "caption" => &[("display", "table-caption")],
-        "thead" => &[("display", "table-header-group")],
-        "tbody" => &[("display", "table-row-group")],
-        "tfoot" => &[("display", "table-footer-group")],
-        "tr" => &[("display", "table-row")],
-        "td" | "th" => &[("display", "table-cell")],
+        // Chromium's sheet, and the padding of 1px a table gives its cells
+        // (HTMLTableElement's).
+        "table" => &[("display", "table"), ("borderSpacing", "2px"), ("borderCollapse", "separate"), ("textIndent", "0")],
+        "caption" => &[("display", "table-caption"), ("textAlign", "center")],
+        "thead" => &[("display", "table-header-group"), ("verticalAlign", "middle")],
+        "tbody" => &[("display", "table-row-group"), ("verticalAlign", "middle")],
+        "tfoot" => &[("display", "table-footer-group"), ("verticalAlign", "middle")],
+        "tr" => &[("display", "table-row"), ("verticalAlign", "inherit")],
+        "td" => &[("display", "table-cell"), ("verticalAlign", "inherit"), ("paddingTop", "1px"), ("paddingRight", "1px"), ("paddingBottom", "1px"), ("paddingLeft", "1px")],
+        "th" => &[("display", "table-cell"), ("verticalAlign", "inherit"), ("paddingTop", "1px"), ("paddingRight", "1px"), ("paddingBottom", "1px"), ("paddingLeft", "1px"), ("fontWeight", "bold"), ("textAlign", "center")],
         "col" => &[("display", "table-column")],
         "colgroup" => &[("display", "table-column-group")],
         "ruby" => &[("display", "ruby")],
@@ -1342,6 +1400,12 @@ pub struct Computed {
     pub stroke_color: Option<Rgba>,
     /// paint-order puts the stroke under the fill.
     pub stroke_first: bool,
+    /// Which part of a table it is (`display: table-cell`…), if any.
+    pub part: super::table::Part,
+    /// border-collapse: collapse (inherited).
+    pub collapse: bool,
+    /// border-spacing, across and down (inherited).
+    pub spacing: (f32, f32),
 }
 
 pub const ROOT_FONT_SIZE: f32 = 16.0;
@@ -1432,6 +1496,9 @@ impl Computed {
             stroke_width,
             stroke_color,
             stroke_first,
+            part: _,
+            collapse,
+            spacing,
         } = self;
         let o = other;
         (Rc::ptr_eq(vars, &o.vars) || vars == &o.vars)
@@ -1476,6 +1543,8 @@ impl Computed {
             && *stroke_width == o.stroke_width
             && *stroke_color == o.stroke_color
             && *stroke_first == o.stroke_first
+            && *collapse == o.collapse
+            && *spacing == o.spacing
     }
 
     /// The style of the root, before any element: the browser's.
@@ -1533,6 +1602,9 @@ impl Computed {
             stroke_width: 0.0,
             stroke_color: None,
             stroke_first: false,
+            part: super::table::Part::None,
+            collapse: false,
+            spacing: (0.0, 0.0),
         }
     }
 
@@ -1620,6 +1692,24 @@ impl Computed {
             }
         }
 
+        // `inherit` on a property that isn't inherited is the parent's
+        // value as computed (its `em` made px); vertical-align is left for
+        // a table's cells, which inherit it from their rows (`table.rs`).
+        // On one that is, the fields below take the parent's.
+        if decls.values().any(|v| v == "inherit") {
+            let wanted: Vec<String> = decls.iter().filter(|(k, v)| *v == "inherit" && !inherited(k) && *k != "verticalAlign").map(|(k, _)| k.clone()).collect();
+            for k in wanted {
+                match parent.decls.get(&k) {
+                    Some(v) => {
+                        let v = ems_made_px(v, parent.font_size);
+                        decls.insert(k, v);
+                    }
+                    None => {
+                        decls.remove(&k);
+                    }
+                }
+            }
+        }
         let get = |k: &str| decls.get(k).map(String::as_str).filter(|v| *v != "inherit" && *v != "unset");
         // `initial` on an inherited property is the browser's own value.
         let initial = Computed::root();
@@ -1719,6 +1809,14 @@ impl Computed {
         let filtered = display == Display::Inline && !out_of_flow && get("filter").is_some_and(|v| v != "none");
         let display = if filtered { Display::InlineBlock } else { display };
         let atomic = !out_of_flow && (filtered || matches!(get("display"), Some("inline-block" | "inline-flex" | "inline-grid" | "inline-table")));
+        // A table's parts are boxes of a table only where they are in the
+        // flow and not flex or grid items, which are blocks (CSS's
+        // blockification); a table stays a table.
+        let part = match super::table::Part::of(get("display")) {
+            super::table::Part::Table => super::table::Part::Table,
+            _ if out_of_flow || matches!(parent.display, Display::Flex | Display::Grid) => super::table::Part::None,
+            p => p,
+        };
         // A length is inherited as the length, a number as the number. A
         // percentage is a whole one (Blink reads it as an integer: 107.5%
         // is 107%).
@@ -1975,6 +2073,25 @@ impl Computed {
                         }
                     }
                     order.iter().position(|w| *w == "stroke") < order.iter().position(|w| *w == "fill")
+                }
+            },
+            part,
+            collapse: match get("borderCollapse") {
+                Some("collapse") => true,
+                Some("separate") => false,
+                _ => parent.collapse,
+            },
+            spacing: match (get("borderSpacing"), get("webkitBorderHorizontalSpacing"), get("webkitBorderVerticalSpacing")) {
+                (None, None, None) => parent.spacing,
+                (v, x, y) => {
+                    let px = |v: &str| css::length(v).and_then(|l| l.px(&units, 0.0)).map(|v| v.max(0.0));
+                    let both: Vec<f32> = v.map(|v| v.split_whitespace().filter_map(px).collect()).unwrap_or_default();
+                    let (bx, by) = match both.as_slice() {
+                        [a] => (*a, *a),
+                        [a, b] => (*a, *b),
+                        _ => parent.spacing,
+                    };
+                    (x.and_then(px).unwrap_or(bx), y.and_then(px).unwrap_or(by))
                 }
             },
             vars,

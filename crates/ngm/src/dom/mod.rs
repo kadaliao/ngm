@@ -22,6 +22,7 @@ pub mod sheet;
 pub(crate) mod style;
 mod support;
 pub mod svg;
+mod table;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -485,7 +486,16 @@ struct InlineEl {
     parent: Option<Rc<InlineEl>>,
     /// The element's number in a page being measured.
     of: Option<u32>,
+    /// How far what is in it is drawn from where it is laid out: by its
+    /// `position: relative` and that of the inline elements it is in.
+    moved: (f32, f32),
+    /// The positioned inline element it is (or is in): `Span::layer`.
+    layer: Option<(usize, i32)>,
 }
+
+/// In `Builder::cbs`: absolutely positioned boxes would be placed in a
+/// relatively positioned inline element, which ngm doesn't do yet.
+const INLINE_CB: usize = usize::MAX;
 
 /// The numbered inline elements of a run of text (`Element::i`): where
 /// each is in `TextNode::inlines`, its number and its style.
@@ -562,8 +572,12 @@ struct Builder<'d, 'a> {
     tree: Tree<'d>,
     styles: Styles,
     calcs: paint::Calcs,
-    /// Inline elements drawn with a box of their own.
+    /// Inline elements drawn with a box of their own, and how far each is
+    /// drawn from where it is laid out (`InlineEl::moved`).
     decos: Vec<Rc<Computed>>,
+    deco_moved: Vec<(f32, f32)>,
+    /// And the positioned inline element each is or is in (`Span::layer`).
+    deco_layer: Vec<Option<(usize, i32)>>,
     /// The numbered inline elements of each run of text, by its item.
     inlines_of: HashMap<usize, InlinesOf>,
     /// Numbered elements with no box: not shown (`display: none`), or
@@ -598,6 +612,10 @@ struct Builder<'d, 'a> {
     letters: RefCell<HashMap<usize, (&'d Element, usize)>>,
     /// Each `::first-letter` element's text, by its address.
     letter_text: RefCell<HashMap<usize, String>>,
+    /// The tables, as laid out in their grids (`table.rs`).
+    tables: Vec<table::Table>,
+    /// The table cell being made, by its element: one a table holds.
+    cell_of_table: Option<*const Element>,
 }
 
 /// How a search for a first letter goes on.
@@ -1342,10 +1360,43 @@ impl<'d> Builder<'d, '_> {
         if style.display != Show::Inline {
             return Ok(false);
         }
-        let boxed = style.has_box();
-        if boxed && (style.positioned || ["transform", "filter", "boxShadow"].iter().any(|k| style.get(k).is_some_and(|v| v != "none"))) {
+        // Out of the flow: a box of its own.
+        if matches!(style.get("position"), Some("absolute" | "fixed")) {
             return Ok(false);
         }
+        // A transform doesn't apply to an inline element (CSS Transforms:
+        // it isn't transformable), and Chromium draws it where it is.
+        if style.get("boxShadow").is_some_and(|v| v != "none") {
+            return Err(format!("ngm can't draw a box shadow on an inline element yet ({}); make it `display: inline-block`", describe(el)));
+        }
+        let boxed = style.has_box();
+        // `position: relative` moves what it holds where it is drawn, not
+        // where it is laid out.
+        let relative = style.get("position") == Some("relative");
+        let moved = {
+            let (x, y) = within.map_or((0.0, 0.0), |w| w.moved);
+            if relative {
+                let u = style.units(self.viewport);
+                let px = |k: &str, name: &str| -> Result<Option<f32>, String> {
+                    match style.get(k).map(str::trim).filter(|v| *v != "auto") {
+                        None => Ok(None),
+                        Some(v) if v.contains('%') => Err(format!("ngm can't move an inline element by a percentage yet (`{name}: {v}` on {}); use a length", describe(el))),
+                        Some(v) => Ok(css::length(v).and_then(|l| l.px(&u, 0.0))),
+                    }
+                };
+                let dx = match px("left", "left")? {
+                    Some(l) => l,
+                    None => -px("right", "right")?.unwrap_or(0.0),
+                };
+                let dy = match px("top", "top")? {
+                    Some(t) => t,
+                    None => -px("bottom", "bottom")?.unwrap_or(0.0),
+                };
+                (x + dx, y + dy)
+            } else {
+                (x, y)
+            }
+        };
         let start = pieces.len();
         let mark = (self.items.len(), self.atomics.len(), self.numbered.len());
         if el.t == "br" {
@@ -1356,7 +1407,10 @@ impl<'d> Builder<'d, '_> {
             return Ok(true);
         }
         let own = valign(style, self.viewport);
-        let me = Rc::new(InlineEl { style: style.clone(), valign: own, parent: within.cloned(), of: el.i });
+        // Positioned, it is painted with the positioned boxes, after those
+        // before it in the document.
+        let layer = if relative { Some((self.items.len(), style.z_index.unwrap_or(0))) } else { within.and_then(|w| w.layer) };
+        let me = Rc::new(InlineEl { style: style.clone(), valign: own, parent: within.cloned(), of: el.i, moved, layer });
         let raised = match own {
             display::VAlign::Baseline => raised,
             own => own,
@@ -1370,6 +1424,8 @@ impl<'d> Builder<'d, '_> {
         let decos = if boxed {
             self.svg_backgrounds(el, style)?;
             self.decos.push(style.clone());
+            self.deco_moved.push(moved);
+            self.deco_layer.push(layer);
             let mut d = (**decos).clone();
             d.push(self.decos.len() - 1);
             Rc::new(d)
@@ -1379,6 +1435,9 @@ impl<'d> Builder<'d, '_> {
         let alpha = alpha * style.opacity;
         let mut kids = Vec::new();
         self.kids(el, style, &mut kids)?;
+        if relative {
+            self.cbs.push((Some(INLINE_CB), false));
+        }
         for k in kids {
             let ok = match k {
                 Child::Text(t, s) => {
@@ -1390,9 +1449,20 @@ impl<'d> Builder<'d, '_> {
                     pieces.push(p);
                     true
                 }
-                Child::Element(e, s) => self.inline(e, &s, style, raised, alpha, block, pieces, &decos, Some(&me))?,
+                Child::Element(e, s) => match self.inline(e, &s, style, raised, alpha, block, pieces, &decos, Some(&me)) {
+                    Ok(ok) => ok,
+                    Err(e) => {
+                        if relative {
+                            self.cbs.pop();
+                        }
+                        return Err(e);
+                    }
+                },
             };
             if !ok {
+                if relative {
+                    self.cbs.pop();
+                }
                 // Laid out as a box after all: what was made for the line
                 // inside it goes.
                 pieces.truncate(start);
@@ -1415,7 +1485,13 @@ impl<'d> Builder<'d, '_> {
                 return Ok(false);
             }
         }
-        if boxed {
+        if relative {
+            self.cbs.pop();
+        }
+        // The room its margins, borders and padding take before and after
+        // what it holds (margins whether or not it draws a box).
+        let margins = ["marginLeft", "marginRight"].iter().any(|k| style.get(k).and_then(css::length).is_some_and(|l| l != css::Length::Px(0.0) && l != css::Length::Auto));
+        if boxed || margins {
             let u = style.units(self.viewport);
             let edge = |side: &str| -> f32 {
                 let px = |k: String| style.get(&k).and_then(css::length).and_then(|l| l.px(&u, 0.0)).unwrap_or(0.0);
@@ -1479,6 +1555,11 @@ impl<'d> Builder<'d, '_> {
 
     /// Lays out `el`, a child of item `parent` (None: the page).
     fn element(&mut self, el: &'d Element, style: Rc<Computed>, parent: Option<usize>) -> Result<usize, String> {
+        // A table's parts are laid out by the table they are in
+        // (`table`); one elsewhere would be in a table CSS makes round it.
+        if !matches!(style.part, table::Part::None | table::Part::Table) && self.cell_of_table.take() != Some(el as *const Element) {
+            return Err(format!("ngm can't lay out {} outside a table yet (`display: {}`); put it in one (`display: table`), or use flex or grid", describe(el), style.get("display").unwrap_or("table-cell")));
+        }
         let units = style.units(self.viewport);
         // The box an absolutely positioned one is placed in.
         let cb = match style.get("position") {
@@ -1487,6 +1568,9 @@ impl<'d> Builder<'d, '_> {
             _ => None,
         }
         .filter(|cb| *cb != parent);
+        if cb == Some(Some(INLINE_CB)) {
+            return Err(format!("ngm can't place {} in a relatively positioned inline element yet; position the block it is in (`position: relative`), or make the element `display: inline-block`", describe(el)));
+        }
         self.svg_backgrounds(el, &style)?;
         let mut layout = paint::layout_style(&style, &units, &self.calcs);
         let tag = el.t.as_str();
@@ -1584,6 +1668,10 @@ impl<'d> Builder<'d, '_> {
             }
             let mut kids = Vec::new();
             self.kids(el, &style, &mut kids)?;
+            if style.part == table::Part::Table {
+                children = self.table(el, &style, i, kids, &mut layout)?;
+                kids = Vec::new();
+            }
             let flow = matches!(style.display, Show::Block | Show::Inline | Show::InlineBlock);
             let mut pieces: Vec<Piece> = Vec::new();
             // A list item's marker: inside it, the first thing in its
@@ -1844,8 +1932,14 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
                 font: Some(s.font_family.to_string()),
                 italic: Some(s.italic),
                 atomic: Some(display::Atomic { width: 0.0, height: 0.0, baseline: None, min_width: 0.0 }),
+                // Its span stands for the element it is in, with that
+                // element's line height: of the block's (`normal`), a box
+                // in a span with `line-height: 1.2` raised the line.
+                leading: Some(s.leading),
                 valign: p.valign,
                 inline: p.inline.as_ref().map(|e| inline_index(e, &mut inlines, &mut seen, &mut of)),
+                moved: p.inline.as_ref().map_or((0.0, 0.0), |e| e.moved),
+            layer: p.inline.as_ref().and_then(|e| e.layer),
                 ..Default::default()
             });
             decos.push(p.decos.clone());
@@ -1940,6 +2034,8 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
             after: p.after,
             valign: p.valign,
             inline: p.inline.as_ref().map(|e| inline_index(e, &mut inlines, &mut seen, &mut of)),
+            moved: p.inline.as_ref().map_or((0.0, 0.0), |e| e.moved),
+            layer: p.inline.as_ref().and_then(|e| e.layer),
             ..Default::default()
         });
         decos.push(p.decos.clone());
@@ -2114,7 +2210,10 @@ impl Memo {
     /// that moves or fades each frame doesn't make what is in it styled
     /// again.
     fn find(&mut self, key: (u64, usize), tag: &str, own: &[(String, String)], viewport: (f32, f32), parent: &Rc<Computed>) -> Option<Rc<Computed>> {
-        let same = |k: &Kept| k.tag == tag && k.viewport == viewport && k.own == own && (Rc::ptr_eq(&k.parent, parent) || k.parent.inherits_alike(parent));
+        // `inherit` on a property that isn't inherited reads the parent's
+        // declarations too.
+        let reads = own.iter().any(|(_, v)| v.trim() == "inherit");
+        let same = |k: &Kept| k.tag == tag && k.viewport == viewport && k.own == own && (Rc::ptr_eq(&k.parent, parent) || (k.parent.inherits_alike(parent) && (!reads || k.parent.decls == parent.decls)));
         if let Some(k) = self.now.get(&key) {
             return same(k).then(|| k.style.clone());
         }
@@ -2224,6 +2323,8 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
         styles,
         calcs: paint::Calcs::default(),
         decos: Vec::new(),
+        deco_moved: Vec::new(),
+        deco_layer: Vec::new(),
         inlines_of: HashMap::new(),
         unboxed: RefCell::default(),
         raised: HashMap::new(),
@@ -2236,6 +2337,8 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
         svg_docs: HashMap::new(),
         letters: RefCell::default(),
         letter_text: RefCell::default(),
+        tables: Vec::new(),
+        cell_of_table: None,
     };
     b.taffy.disable_rounding();
     MEMO.with(|m| m.borrow_mut().next_frame());
@@ -2287,9 +2390,18 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
     // Boxes standing in lines of text first, the innermost first: the
     // lines make room for them. Each is as wide as its content (CSS's
     // shrink-to-fit, for a line wide enough).
+    // Tables' columns are sized from what their cells hold before the
+    // page too, in the same order: a table in a box in a line, or a box
+    // in a line in a table, is ready before what holds it.
     let mut order: Vec<usize> = (0..b.atomics.len()).collect();
     order.sort_by_key(|&k| std::cmp::Reverse(b.atomics[k].2));
-    for &k in &order {
+    let mut ready: Vec<(usize, u8, usize)> = b.atomics.iter().enumerate().map(|(k, a)| (a.2, 1, k)).chain(b.tables.iter().enumerate().map(|(t, table)| (table.item, 0, t))).collect();
+    ready.sort_by_key(|&(item, kind, _)| (std::cmp::Reverse(item), kind));
+    for &(_, kind, k) in &ready {
+        if kind == 0 {
+            b.size_table(text, k)?;
+            continue;
+        }
         let (t, span, a) = b.atomics[k];
         // A percentage is of the block the line is in, known only once the
         // page is laid out (below); till then the box is as narrow as can
@@ -2388,13 +2500,17 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
         let placed = paint::placed(&b.items[t].style, node, area);
         if let Some((_, r)) = text.boxes(&placed).into_iter().find(|(s, _)| *s == span) {
             let m = b.taffy.layout(b.items[a].node).map_err(|e| e.to_string())?.margin;
-            boxes.insert(a, (r.x0 as f32 + m.left, r.y0 as f32 + m.top));
+            let (dx, dy) = node.spans[span].moved;
+            boxes.insert(a, (r.x0 as f32 + m.left + dx, r.y0 as f32 + m.top + dy));
         }
     }
-    let places = places(&b, &top, &boxes)?;
+    // Each table cell's content where its `vertical-align` puts it.
+    let (shift, _) = table::aligned(&b, text)?;
+    let places = places(&b, &top, &boxes, &shift)?;
+    let tables = table::painted(&b)?;
     let seq = sequence(&b.items);
     let defs = defs(dom, &b.items);
-    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places, seq: &seq, contexts: Vec::new(), origin: (0.0, 0.0), lefts: vec![0.0; b.items.len()], svgs: &b.svg_docs, defs: &defs };
+    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places, seq: &seq, contexts: Vec::new(), origin: (0.0, 0.0), lefts: vec![0.0; b.items.len()], svgs: &b.svg_docs, defs: &defs, tables: &tables, deco_moved: &b.deco_moved, deco_layer: &b.deco_layer };
     if measuring {
         let boxes = painter.measure(&top, &b.inlines_of)?;
         let (none, contents) = b.unboxed.take();
@@ -2523,22 +2639,27 @@ fn sequence(items: &[Item]) -> Vec<usize> {
 /// Where each box laid out in a containing block further up than its
 /// parent is, from its parent, and each box in a line of text (`boxes`),
 /// from the text's parent; others are where Taffy put them.
-fn places(b: &Builder, top: &[usize], boxes: &HashMap<usize, (f32, f32)>) -> Result<Vec<Option<(f32, f32)>>, String> {
+fn places(b: &Builder, top: &[usize], boxes: &HashMap<usize, (f32, f32)>, shift: &HashMap<usize, f32>) -> Result<Vec<Option<(f32, f32)>>, String> {
+    /// `dy`: how far what is in the flow of the parent moves down (a table
+    /// cell's content, by its `vertical-align`).
     #[allow(clippy::too_many_arguments)]
-    fn walk(b: &Builder, i: usize, parent: (f32, f32), at: &mut [(f32, f32)], out: &mut [Option<(f32, f32)>], boxes: &HashMap<usize, (f32, f32)>) -> Result<(), String> {
+    fn walk(b: &Builder, i: usize, parent: (f32, f32), dy: f32, at: &mut [(f32, f32)], out: &mut [Option<(f32, f32)>], boxes: &HashMap<usize, (f32, f32)>, shift: &HashMap<usize, f32>) -> Result<(), String> {
         let item = &b.items[i];
         let l = b.taffy.layout(item.node).map_err(|e| e.to_string())?.location;
         if let Some(&p) = boxes.get(&i) {
-            at[i] = (parent.0 + p.0, parent.1 + p.1);
-            out[i] = Some(p);
+            at[i] = (parent.0 + p.0, parent.1 + p.1 + dy);
+            out[i] = Some((p.0, p.1 + dy));
         } else {
             // From the page: boxes between a containing block and what it
             // holds aren't transformed (a transform makes one).
             at[i] = match item.cb {
-                None => (parent.0 + l.x, parent.1 + l.y),
+                None => (parent.0 + l.x, parent.1 + l.y + dy),
                 Some(None) => (l.x, l.y),
                 Some(Some(cb)) => (at[cb].0 + l.x, at[cb].1 + l.y),
             };
+            if dy != 0.0 && item.cb.is_none() {
+                out[i] = Some((l.x, l.y + dy));
+            }
         }
         if item.cb.is_some() {
             let mut p = (at[i].0 - parent.0, at[i].1 - parent.1);
@@ -2548,23 +2669,23 @@ fn places(b: &Builder, top: &[usize], boxes: &HashMap<usize, (f32, f32)>) -> Res
                     p.0 = stand_in.x;
                 }
                 if sy {
-                    p.1 = stand_in.y;
+                    p.1 = stand_in.y + dy;
                 }
             }
             at[i] = (parent.0 + p.0, parent.1 + p.1);
             out[i] = Some(p);
         }
         // Text is drawn where its parent is; so are the boxes in it.
-        let inside = if matches!(item.kind, Kind::Text(..)) { parent } else { at[i] };
+        let (inside, dy) = if matches!(item.kind, Kind::Text(..)) { (parent, dy) } else { (at[i], shift.get(&i).copied().unwrap_or(0.0)) };
         for &c in &item.children {
-            walk(b, c, inside, at, out, boxes)?;
+            walk(b, c, inside, dy, at, out, boxes, shift)?;
         }
         Ok(())
     }
     let mut at = vec![(0.0, 0.0); b.items.len()];
     let mut out = vec![None; b.items.len()];
     for &i in top {
-        walk(b, i, (0.0, 0.0), &mut at, &mut out, boxes)?;
+        walk(b, i, (0.0, 0.0), 0.0, &mut at, &mut out, boxes, shift)?;
     }
     Ok(out)
 }
@@ -2645,8 +2766,17 @@ fn baseline(b: &Builder, text: &mut Text, a: usize) -> Result<Option<f32>, Strin
     if last && clipped {
         return Ok(None);
     }
+    find_baseline(b, text, a, last).map(|y| y.map(|y| y as f32))
+}
+
+/// The first or last baseline of what item `i` holds, from the top of its
+/// border box. A table's is its first row's.
+fn find_baseline(b: &Builder, text: &mut Text, i: usize, last: bool) -> Result<Option<f64>, String> {
     fn find(b: &Builder, text: &mut Text, i: usize, last: bool) -> Result<Option<f64>, String> {
         let item = &b.items[i];
+        if b.tables.iter().any(|t| t.item == i) {
+            return table::baseline(b, text, i);
+        }
         if let Kind::Text(node, ..) = &item.kind {
             let l = b.taffy.layout(item.node).map_err(|e| e.to_string())?;
             let placed = paint::placed(&item.style, node, vello::kurbo::Rect::new(0.0, 0.0, l.size.width as f64, l.size.height as f64));
@@ -2664,7 +2794,12 @@ fn baseline(b: &Builder, text: &mut Text, a: usize) -> Result<Option<f32>, Strin
         }
         Ok(None)
     }
-    Ok(find(b, text, a, last)?.map(|y| y as f32))
+    find(b, text, i, last)
+}
+
+/// The first baseline of what a table cell holds, from its top.
+fn first_baseline(b: &Builder, text: &mut Text, i: usize) -> Result<Option<f64>, String> {
+    find_baseline(b, text, i, false)
 }
 
 #[cfg(test)]
@@ -3675,6 +3810,34 @@ mod tests {
     }
 
     #[test]
+    fn relatively_positioned_inline_elements_stay_in_the_line() {
+        // A span moved by `top` and `left` is drawn as the paragraph's text
+        // again, moved, not laid out as a block on a line of its own.
+        let t = texts(&lowered(r##"[{"t":"div","s":{"fontSize":20},"c":["A ",{"t":"span","s":{"position":"relative","top":-4,"left":3},"c":["B"]}," C"]}]"##));
+        assert_eq!(t.len(), 2, "{t:?}");
+        assert_eq!(t[0].0, t[1].0, "{t:?}");
+        assert_eq!((t[1].1 - t[0].1, t[1].2 - t[0].2), (3.0, -4.0), "{t:?}");
+        // It is painted with the positioned boxes, in document order: over
+        // an absolutely positioned box before it (an outline drawn as a
+        // copy of the text behind it), under one after it.
+        fn order(nodes: &[Node], out: &mut Vec<String>) {
+            for n in nodes {
+                match n {
+                    Node::Group(g) => order(&g.children, out),
+                    Node::Rect { style, .. } => out.extend(style.fill.iter().filter_map(|f| if let display::Paint::Color(c) = f { Some(c.clone()) } else { None })),
+                    Node::Text(t) if t.runs().iter().any(|r| r.text.contains('B')) => out.push("B".into()),
+                    _ => {}
+                }
+            }
+        }
+        let boxed = |color: &str| format!(r##"{{"t":"span","s":{{"position":"absolute","left":0,"top":0,"width":10,"height":10,"background":"{color}"}}}}"##);
+        let json = format!(r##"[{{"t":"div","s":{{"fontSize":20}},"c":[{},{{"t":"span","s":{{"position":"relative"}},"c":["B"]}},{}]}}]"##, boxed("#f00"), boxed("#00f"));
+        let mut seen = Vec::new();
+        order(&lowered(&json), &mut seen);
+        assert_eq!(seen, ["#ff0000ff", "B", "#0000ffff"]);
+    }
+
+    #[test]
     fn inline_blocks_stand_in_lines() {
         // Words in inline-blocks flow along lines and wrap, and sit on the
         // baseline the text around them does.
@@ -3730,6 +3893,13 @@ mod tests {
         }
         let h = height(&nodes).unwrap();
         assert!(h > 42.0 && h < 50.0, "{h}");
+        // A box in a span stands for that span in the line, with its line
+        // height, not the block's: 61px of box, 17px below the baseline,
+        // in a 60px span 10px tall, is a line 61px tall (as KaTeX's struts
+        // are), not one the span's font at its normal line height raises.
+        let nodes = lowered(r##"[{"t":"div","s":{"fontSize":10,"fontFamily":"Arial","background":"#f00"},"c":[{"t":"span","s":{"fontSize":60,"lineHeight":"10px"},
+             "c":[{"t":"span","s":{"display":"inline-block","width":20,"height":61,"verticalAlign":-17}}]}]}]"##);
+        assert_eq!(height(&nodes), Some(61.0));
         // A percentage width is of the line, and adds nothing to the
         // narrowest the column can be.
         let json = r##"[{"t":"div","s":{"display":"grid","gridTemplateColumns":"repeat(3, 1fr)","width":300},

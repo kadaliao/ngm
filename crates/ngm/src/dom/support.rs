@@ -276,11 +276,13 @@ pub fn check(name: &str, value: &str, cx: &Context) -> Result<(), String> {
             const DONE: &[&str] = &[
                 "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "none", "contents",
                 "flow-root", "-webkit-box", "-webkit-inline-box", "-webkit-flex", "-webkit-inline-flex", "list-item",
+                // Tables; what of them can't be laid out yet the builder
+                // stops on (`table.rs`).
+                "table", "inline-table", "table-row-group", "table-header-group", "table-footer-group", "table-row",
+                "table-cell", "table-column-group", "table-column", "table-caption",
             ];
             if DONE.contains(&lower.as_str()) {
                 Ok(())
-            } else if lower.contains("table") {
-                cant("use grid or flex")
             } else {
                 cant("")
             }
@@ -1272,7 +1274,8 @@ mod tests {
         assert_eq!(check("float", "left", &cx).unwrap_err(), "ngm can't do `float: left` yet (use flex or grid)");
         assert!(check("cursor", "pointer", &cx).is_ok());
         assert!(check("display", "inline-flex", &cx).is_ok());
-        assert!(check("display", "table-cell", &cx).is_err());
+        assert!(check("display", "table-cell", &cx).is_ok());
+        assert!(check("display", "ruby", &cx).is_err());
         // Read; what vertical text can't have yet the builder stops on.
         assert!(check("writingMode", "vertical-rl", &cx).is_ok());
         // Animations run on the video's clock (`animate`).

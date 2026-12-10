@@ -4,7 +4,7 @@
 use super::common::scrollable_overflow::{ScrollableOverflowContainer, finalize_scrollable_overflow};
 use crate::geometry::{AbsoluteAxis, AbstractAxis, InBothAbsAxis};
 use crate::geometry::{Line, Point, Rect, Size};
-use crate::style::{AlignContent, AlignItems, AvailableSpace, Contain, ContainingBlockClaims, Overflow};
+use crate::style::{AlignContent, AlignItems, AvailableSpace, Contain, ContainingBlockClaims, MaxTrackSizingFunction, MinTrackSizingFunction, Overflow};
 use crate::tree::{
     AxisStaticPosition, Baselines, Layout, LayoutInput, LayoutOutput, LayoutPartialTreeExt, NodeId, OofCandidate,
     OofCandidates, OofPositioningArea, RunMode, SizingMode,
@@ -397,6 +397,26 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
         row_auto_repetition_count,
         |row_index| cell_occupancy_matrix.row_is_occupied(row_index),
     );
+
+    // An HTML table's columns (ngm) are sized as a table's: from what they
+    // hold, measured beforehand, sharing out the width there is to fill
+    // (the container's, or within the space available, shrunk to fit).
+    if let Some(table) = style.table_columns() {
+        let target = match inner_node_size.width {
+            Some(width) => width - table.gaps,
+            None => match available_grid_space.width {
+                AvailableSpace::MinContent => table.min,
+                AvailableSpace::MaxContent => table.max,
+                AvailableSpace::Definite(room) => (room - table.gaps).min(table.max),
+            },
+        }
+        .max(table.min);
+        let sizes = (table.sizes)(target);
+        for (track, size) in columns.iter_mut().filter(|t| t.kind == GridTrackKind::Track).zip(sizes) {
+            track.min_track_sizing_function = MinTrackSizingFunction::length(size);
+            track.max_track_sizing_function = MaxTrackSizingFunction::length(size);
+        }
+    }
 
     drop(grid_template_rows);
     drop(grid_template_columns);

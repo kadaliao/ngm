@@ -105,7 +105,7 @@ fn lp(v: Option<&str>, u: &Units, calcs: &Calcs) -> LengthPercentage {
 const SIDES: [&str; 4] = ["Top", "Right", "Bottom", "Left"];
 
 /// A side's border width, 0 when it has no style.
-fn border_width(c: &Computed, side: &str, u: &Units) -> f32 {
+pub(super) fn border_width(c: &Computed, side: &str, u: &Units) -> f32 {
     match c.get(&format!("border{side}Style")) {
         None | Some("none" | "hidden") => return 0.0,
         _ => {}
@@ -1760,6 +1760,11 @@ pub struct Lowering<'a, 'd> {
     /// The elements with an id in the page's `<svg>`s (`<filter>`s among
     /// them), the first of each.
     pub defs: &'a svg::Defs<'a>,
+    /// Tables' rows' cells and collapsed borders.
+    pub tables: &'a super::table::Paint,
+    /// How far each of `decos` is drawn from where it is laid out.
+    pub deco_moved: &'a [(f32, f32)],
+    pub deco_layer: &'a [Option<(usize, i32)>],
 }
 
 /// What a script reads of an element's box (`dom::measure`), in the
@@ -1895,14 +1900,36 @@ fn snapped(o: (f64, f64), r: KRect) -> KRect {
 /// placed in the coordinates of the box it was handed to.
 pub struct Layered {
     /// Paint order: below the flow (negative z-index), with it, or above
-    /// (positive), then z-index, then document order.
-    order: (u8, i32, usize),
+    /// (positive), then z-index, then document order (a box's place, and
+    /// 1; a positioned inline element's, after the box before it, 2).
+    order: (u8, i32, usize, u8),
     node: Node,
     /// Whether the clips of the boxes it is handed through apply: those
     /// from its containing block up.
     clipped: bool,
     /// Its containing block, when that is further up than its parent.
     cb: Option<usize>,
+}
+
+/// Where a layered box with z-index `z` goes, `after` (its place in the
+/// document) among those of its z-index.
+fn layer_order(z: i32, after: (usize, u8)) -> (u8, i32, usize, u8) {
+    match z {
+        z if z < 0 => (0, z, after.0, after.1),
+        z if z > 0 => (2, z, after.0, after.1),
+        _ => (1, 0, after.0, after.1),
+    }
+}
+
+/// A span drawn as nothing, its room kept: for copies of a text that draw
+/// only some of it.
+fn hide_span(span: &mut crate::display::Span) {
+    span.moved = (0.0, 0.0);
+    span.layer = None;
+    span.hidden = true;
+    span.color = Some("#00000000".into());
+    span.stroke = None;
+    span.decorations.clear();
 }
 
 /// The boxes of a stacking context in paint order: those below the flow,
@@ -2109,10 +2136,42 @@ impl Lowering<'_, '_> {
             if item.style.writing.vertical() {
                 return self.vertical_text(item, node, b, out);
             }
-            if !decos.is_empty() {
-                self.inline_boxes(item, node, decos, b, out)?;
+            // Positioned inline elements are painted with the positioned
+            // boxes: the text is drawn with them hidden, and each again
+            // with only its own shown, handed up.
+            let mut layers: Vec<(usize, i32)> = Vec::new();
+            for l in node.spans.iter().filter_map(|s| s.layer) {
+                if !layers.contains(&l) {
+                    layers.push(l);
+                }
             }
-            self.text_nodes(item, node, b, out, true);
+            if !decos.is_empty() {
+                self.inline_boxes(item, node, decos, b, out, None)?;
+            }
+            if layers.is_empty() {
+                self.text_nodes(item, node, b, out, true);
+            } else {
+                let mut still = node.clone();
+                for span in still.spans.iter_mut().filter(|s| s.layer.is_some()) {
+                    hide_span(span);
+                }
+                self.text_nodes(item, &still, b, out, true);
+                for l in layers {
+                    let mut inner = Vec::new();
+                    if !decos.is_empty() {
+                        self.inline_boxes(item, node, decos, b, &mut inner, Some(l))?;
+                    }
+                    let mut copy = node.clone();
+                    for span in copy.spans.iter_mut().filter(|s| s.layer != Some(l)) {
+                        hide_span(span);
+                    }
+                    self.text_nodes(item, &copy, b, &mut inner, true);
+                    if !inner.is_empty() {
+                        let after = if l.0 == 0 { (0, 0) } else { (self.seq[l.0 - 1], 2) };
+                        up.push(Layered { order: layer_order(l.1, after), node: Node::Group(group(inner)), clipped: true, cb: None });
+                    }
+                }
+            }
             // The boxes in its lines, placed from the text's parent.
             for &c in &item.children {
                 self.item(c, out, up, false)?;
@@ -2192,6 +2251,21 @@ impl Lowering<'_, '_> {
                     pixelate(&mut back);
                 }
             }
+            // A table's row or row group: its background only behind its
+            // cells.
+            if let Some(cells) = self.tables.cells.get(&i).filter(|_| !back.is_empty()) {
+                use std::fmt::Write;
+                let mut path = String::new();
+                for c in cells {
+                    let r = snapped(o, KRect::new(c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64));
+                    let _ = write!(path, "M{} {}H{}V{}H{}Z", r.x0, r.y0, r.x1, r.y1, r.x0);
+                }
+                let mut g = group(std::mem::take(&mut back));
+                g.clip = Some(Clip { path: Some(path), ..clip(bx_p, &[(0.0, 0.0); 4], false) });
+                back.push(Node::Group(g));
+            } else if !back.is_empty() && matches!(s.part, super::table::Part::Row | super::table::Part::Group(_)) {
+                back.clear();
+            }
             if text_clip {
                 let mut mask = Vec::new();
                 for c in stacking(self.items, &item.children) {
@@ -2203,7 +2277,10 @@ impl Lowering<'_, '_> {
             } else {
                 children.extend(back);
             }
-            self.border(&s, &u, bx_p, &r, border, padding_p, &r_padding, &mut children);
+            // Collapsed, a table's borders and its cells' are the edges
+            // between them, which the table draws.
+            let own = if s.collapse && s.part != super::table::Part::None { [0.0; 4] } else { border };
+            self.border(&s, &u, bx_p, &r, own, padding_p, &r_padding, &mut children);
             self.inset_shadows(&s, &u, padding_p, &r_padding, &mut children);
         }
         let mut content = Vec::new();
@@ -2264,6 +2341,17 @@ impl Lowering<'_, '_> {
             if let Err(e) = self.item(c, &mut content, &mut layered, grid) {
                 self.origin = outer;
                 return Err(e);
+            }
+        }
+        // A table's collapsed borders, over its cells.
+        if s.visible
+            && let Some(rects) = self.tables.borders.get(&i)
+        {
+            for (r, color) in rects {
+                let r = snapped(o, KRect::new(r[0] as f64, r[1] as f64, r[2] as f64, r[3] as f64));
+                if r.width() > 0.0 && r.height() > 0.0 {
+                    content.push(shape(r, &[(0.0, 0.0); 4], Paint::Color(hex(*color))));
+                }
             }
         }
         self.origin = outer;
@@ -2388,11 +2476,7 @@ impl Lowering<'_, '_> {
         }
         if sc || s.positioned {
             let n = self.seq[i];
-            let order = match s.z_index.filter(|_| sc) {
-                Some(z) if z < 0 => (0, z, n),
-                Some(z) if z > 0 => (2, z, n),
-                _ => (1, 0, n),
-            };
+            let order = layer_order(s.z_index.filter(|_| sc).unwrap_or(0), (n, 1));
             let cb = self.items[i].cb.flatten();
             up.push(Layered { order, node: Node::Group(g), clipped: self.items[i].cb.is_none(), cb });
         } else {
@@ -2578,10 +2662,18 @@ impl Lowering<'_, '_> {
 
     /// The backgrounds and borders of inline elements in a run of text,
     /// drawn around the lines of text each holds.
-    fn inline_boxes(&mut self, item: &Item, node: &TextNode, decos: &[(usize, Vec<usize>)], b: KRect, out: &mut Vec<Node>) -> Result<(), String> {
+    /// The boxes of the inline elements in the text that are in the
+    /// positioned inline element `layer` (None: in none).
+    fn inline_boxes(&mut self, item: &Item, node: &TextNode, decos: &[(usize, Vec<usize>)], b: KRect, out: &mut Vec<Node>, layer: Option<(usize, i32)>) -> Result<(), String> {
+        if decos.iter().all(|(d, _)| self.deco_layer.get(*d).copied().flatten() != layer) {
+            return Ok(());
+        }
         let placed = self.placed(item, node, b);
         let fragments = self.text.fragments(&placed);
         for (d, spans) in decos {
+            if self.deco_layer.get(*d).copied().flatten() != layer {
+                continue;
+            }
             let s = self.decos[*d].clone();
             if !s.visible {
                 continue;
@@ -2597,9 +2689,14 @@ impl Lowering<'_, '_> {
                 let innermost = decos.iter().filter(|(_, list)| list.contains(&span)).min_by_key(|(_, list)| list.len()).map(|(e, _)| *e);
                 innermost == Some(*d) && placed.spans[span].size.unwrap_or(placed.size) == s.font_size
             };
-            let boxes = inline_lines(&fragments, |span| spans.contains(&span), own, &s, &u);
+            let mut boxes = inline_lines(&fragments, |span| spans.contains(&span), own, &s, &u);
             if boxes.is_empty() {
                 continue;
+            }
+            if let Some(&(dx, dy)) = self.deco_moved.get(*d).filter(|m| **m != (0.0, 0.0)) {
+                for bx in &mut boxes {
+                    *bx = *bx + vello::kurbo::Vec2::new(dx as f64, dy as f64);
+                }
             }
             let clip_text = s.get("backgroundClip") == Some("text");
             let area = boxes.iter().skip(1).fold(boxes[0], |a, r| a.union(*r));
@@ -2710,6 +2807,40 @@ impl Lowering<'_, '_> {
     }
 
     fn text_nodes(&mut self, item: &Item, node: &TextNode, b: KRect, out: &mut Vec<Node>, shadows: bool) {
+        // Spans in relatively positioned inline elements are drawn moved:
+        // the text laid out as it is, each part drawn in a copy with the
+        // others hidden.
+        let mut moves: Vec<(f32, f32)> = Vec::new();
+        for m in node.spans.iter().map(|s| s.moved).filter(|m| *m != (0.0, 0.0)) {
+            if !moves.contains(&m) {
+                moves.push(m);
+            }
+        }
+        if !moves.is_empty() {
+            let hide = hide_span;
+            let mut still = node.clone();
+            for span in still.spans.iter_mut().filter(|s| s.moved != (0.0, 0.0)) {
+                hide(span);
+            }
+            self.text_nodes(item, &still, b, out, shadows);
+            for m in moves {
+                let mut copy = node.clone();
+                for span in &mut copy.spans {
+                    if span.moved == m {
+                        span.moved = (0.0, 0.0);
+                    } else {
+                        hide(span);
+                    }
+                }
+                let mut inner = Vec::new();
+                self.text_nodes(item, &copy, b, &mut inner, shadows);
+                let mut g = group(inner);
+                g.x = m.0 as f64;
+                g.y = m.1 as f64;
+                out.push(Node::Group(g));
+            }
+            return;
+        }
         let s = &item.style;
         // Visibility is each span's: a hidden word in a sentence, a
         // visible one in a hidden block.
