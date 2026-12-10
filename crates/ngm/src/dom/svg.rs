@@ -12,7 +12,7 @@ use std::cell::{Cell, RefCell};
 
 use super::css::{self, Rgba};
 use super::{DomNode, Element};
-use crate::display::{Clip, Effect, Group, Node, Paint, Span, Style, TextNode, TextStroke, Transfer};
+use crate::display::{Clip, Effect, Group, Morph, Node, Paint, Span, Style, TextNode, TextStroke, Transfer};
 use crate::noise::{Made, Picture, Turbulence};
 use crate::text::Text;
 
@@ -1747,6 +1747,20 @@ impl<'e> Lower<'e, '_> {
                     let i = input("in")?;
                     if funcs.iter().all(Option::is_none) { i } else { Fx::Transfer(Box::new(funcs), Box::new(i)) }
                 }
+                "feMorphology" => {
+                    // As Blink reads it: a radius each way (one is both),
+                    // each at least 0; none either way is the input.
+                    let v = c.attr("radius").unwrap_or_else(|| "0".into());
+                    let n: Vec<f64> = v.split(|ch: char| ch == ',' || ch.is_whitespace()).filter(|t| !t.is_empty()).map(|t| t.parse::<f64>()).collect::<Result<_, _>>().map_err(|_| bad(&format!("ngm can't read radius=\"{v}\"")))?;
+                    let (x, y) = match n.as_slice() {
+                        [r] => (r.max(0.0), r.max(0.0)),
+                        [x, y] => (x.max(0.0), y.max(0.0)),
+                        _ => return Err(bad(&format!("ngm can't read radius=\"{v}\""))),
+                    };
+                    let dilate = c.attr("operator").is_some_and(|o| o.trim() == "dilate");
+                    let i = input("in")?;
+                    if x > 0.0 || y > 0.0 { Fx::Morph(Morph { x, y, dilate }, Box::new(i)) } else { i }
+                }
                 "feTurbulence" => {
                     // As Blink reads them: a frequency for each way (one is
                     // both; either negative, neither), whole octaves.
@@ -1983,6 +1997,8 @@ enum Fx {
     /// feComponentTransfer: red, green, blue and alpha through functions
     /// (None leaves the channel).
     Transfer(Box<[Option<Transfer>; 4]>, Box<Fx>),
+    /// feMorphology: made thicker (dilate) or thinner.
+    Morph(Morph, Box<Fx>),
 }
 
 impl Fx {
@@ -1991,7 +2007,7 @@ impl Fx {
         match self {
             Fx::Noise(_) => true,
             Fx::Source | Fx::Alpha | Fx::Flood(_) => false,
-            Fx::Blur(_, x) | Fx::BlurBy(_, _, x) | Fx::Offset(_, _, x) | Fx::Matrix(_, _, x) | Fx::Full(_, x) | Fx::Transfer(_, x) => x.noisy(),
+            Fx::Blur(_, x) | Fx::BlurBy(_, _, x) | Fx::Offset(_, _, x) | Fx::Matrix(_, _, x) | Fx::Full(_, x) | Fx::Transfer(_, x) | Fx::Morph(_, x) => x.noisy(),
             Fx::In(a, b) | Fx::Out(a, b) => a.noisy() || b.noisy(),
             Fx::Merge(items) => items.iter().any(Fx::noisy),
         }
@@ -2013,7 +2029,7 @@ impl Fx {
             Fx::Merge(items) => Made::Over(items.iter().map(Fx::made).collect::<Option<_>>()?),
             Fx::In(a, b) => Made::In(Box::new(a.made()?), Box::new(b.made()?)),
             Fx::Out(a, b) => Made::Out(Box::new(a.made()?), Box::new(b.made()?)),
-            Fx::Source | Fx::Alpha | Fx::Blur(..) | Fx::BlurBy(..) | Fx::Offset(..) => return None,
+            Fx::Source | Fx::Alpha | Fx::Blur(..) | Fx::BlurBy(..) | Fx::Offset(..) | Fx::Morph(..) => return None,
         })
     }
 }
@@ -2155,6 +2171,11 @@ fn effects_of(fx: &Fx, linear: bool, opaque: bool) -> Result<Vec<Effect>, String
             e.push(Effect::Table { rgb: None, alpha, red, green, blue });
             Ok(e)
         }
+        Fx::Morph(m, x) => {
+            let mut e = effects_of(x, linear, opaque)?;
+            e.push(Effect::Morph(*m));
+            Ok(e)
+        }
         Fx::Merge(items) => match items.as_slice() {
             [under, over] => {
                 let mut e = effects_of(over, linear, opaque)?;
@@ -2170,7 +2191,8 @@ fn effects_of(fx: &Fx, linear: bool, opaque: bool) -> Result<Vec<Effect>, String
 
 /// What is under `over` as an effect: the same picture blurred (a glow),
 /// or a shadow of it: its alpha (or that made all or nothing, as Figma's
-/// `hardAlpha`), moved and blurred, in a color.
+/// `hardAlpha`), moved and blurred, in a color. Either made thicker or
+/// thinner (feMorphology) before it is blurred: an outline, a spread.
 fn under_of(under: &Fx, over: &Fx, linear: bool, opaque: bool) -> Result<Effect, String> {
     const CANT: &str = "ngm can't draw what these primitives make yet";
     // An alpha made all or nothing: black, alpha times 127 or more.
@@ -2197,17 +2219,23 @@ fn under_of(under: &Fx, over: &Fx, linear: bool, opaque: bool) -> Result<Effect,
         Fx::Out(..) => return Err(CANT.into()),
         _ => (false, body),
     };
-    // Moved and blurred, in either order.
+    // Moved and blurred, in either order, and made thicker or thinner
+    // before it is blurred (moving goes either side of either).
     let (mut dx, mut dy, mut sigma) = (0.0, 0.0, 0.0);
     let (mut moved, mut blurred) = (false, false);
+    let mut morph = None;
     loop {
         match body {
             Fx::Offset(x, y, b) if !moved => {
                 (dx, dy, moved) = (*x, *y, true);
                 body = b;
             }
-            Fx::Blur(s, b) if !blurred => {
+            Fx::Blur(s, b) if !blurred && morph.is_none() => {
                 (sigma, blurred) = (*s, true);
+                body = b;
+            }
+            Fx::Morph(m, b) if morph.is_none() => {
+                morph = Some(*m);
                 body = b;
             }
             _ => break,
@@ -2222,7 +2250,7 @@ fn under_of(under: &Fx, over: &Fx, linear: bool, opaque: bool) -> Result<Effect,
         if moved && (dx != 0.0 || dy != 0.0) {
             return Err(CANT.into());
         }
-        return Ok(Effect::Glow { radius: 2.0 * sigma, color: None, strength: 1.0 });
+        return Ok(Effect::Glow { radius: 2.0 * sigma, color: None, strength: 1.0, morph });
     } else if *over == Fx::Source && (*body == Fx::Alpha || hard(body)) {
         if hard(body) && !opaque {
             return Err("ngm can't cast a shadow from alpha made all or nothing (hardAlpha) of what is translucent yet".into());
@@ -2236,7 +2264,7 @@ fn under_of(under: &Fx, over: &Fx, linear: bool, opaque: bool) -> Result<Effect,
     if cut && !opaque {
         return Err("ngm can't cut a shadow out of what is translucent yet".into());
     }
-    Ok(Effect::Shadow { x: dx, y: dy, blur: 2.0 * sigma, color: css::hex(color), only: false, cut })
+    Ok(Effect::Shadow { x: dx, y: dy, blur: 2.0 * sigma, color: css::hex(color), only: false, cut, morph })
 }
 
 /// Where `transform-origin` puts the origin in `reference`: keywords,
@@ -2467,7 +2495,7 @@ mod tests {
         for f in [drop, classic] {
             let nodes = with(f, "").unwrap();
             let e = &effects(&nodes).unwrap().0.effects;
-            assert!(matches!(&e[..], [Effect::Shadow { x, y, blur, color, only: false, cut: false }] if *x == 3.0 && *y == 4.0 && *blur == 4.0 && color == "#ff000080"), "{e:?}");
+            assert!(matches!(&e[..], [Effect::Shadow { x, y, blur, color, only: false, cut: false, morph: None }] if *x == 3.0 && *y == 4.0 && *blur == 4.0 && color == "#ff000080"), "{e:?}");
         }
         // Figma's drop shadow: cut out where the shape is.
         let figma = r#"{"t":"feFlood","a":{"floodOpacity":0,"result":"BackgroundImageFix"}},{"t":"feColorMatrix","a":{"in":"SourceAlpha","type":"matrix","values":"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0","result":"hardAlpha"}},{"t":"feOffset","a":{"dy":4}},{"t":"feGaussianBlur","a":{"stdDeviation":2}},{"t":"feComposite","a":{"in2":"hardAlpha","operator":"out"}},{"t":"feColorMatrix","a":{"type":"matrix","values":"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.25 0"}},{"t":"feBlend","a":{"mode":"normal","in2":"BackgroundImageFix","result":"effect1_dropShadow"}},{"t":"feBlend","a":{"mode":"normal","in":"SourceGraphic","in2":"effect1_dropShadow","result":"shape"}}"#;
@@ -2617,7 +2645,7 @@ mod tests {
             (r##"{"t":"svg","c":[{"t":"foreignObject"}]}"##, "<foreignObject>"),
             (r##"{"t":"svg","c":[{"t":"text","a":{"x":"1 2 3"},"s":{"ngm:font":{"family":"Arial","size":10,"weight":400}},"c":["Hi"]}]}"##, "each character"),
             (r##"{"t":"svg","c":[{"t":"rect","a":{"width":5,"height":5,"clipPath":"circle(50%)"}}]}"##, "clip-path"),
-            (r##"{"t":"svg","c":[{"t":"filter","a":{"id":"f"},"c":[{"t":"feMorphology"}]},{"t":"rect","a":{"width":5,"height":5,"filter":"url(#f)"}}]}"##, "filter #f: <feMorphology>"),
+            (r##"{"t":"svg","c":[{"t":"filter","a":{"id":"f"},"c":[{"t":"feDisplacementMap"}]},{"t":"rect","a":{"width":5,"height":5,"filter":"url(#f)"}}]}"##, "filter #f: <feDisplacementMap>"),
             (r##"{"t":"svg","c":[{"t":"filter","a":{"id":"f"},"c":[{"t":"feTurbulence"},{"t":"feGaussianBlur","a":{"stdDeviation":"2"}}]},{"t":"rect","a":{"width":5,"height":5,"filter":"url(#f)"}}]}"##, "blur or move feTurbulence's noise"),
             (r##"{"t":"svg","c":[{"t":"pattern","a":{"id":"p"}},{"t":"rect","a":{"width":5,"height":5,"stroke":"url(#p)"}}]}"##, "stroke with a <pattern>"),
             (r##"{"t":"svg","c":[{"t":"rect","a":{"width":5,"height":5},"c":[{"t":"animate"}]}]}"##, "clock"),
@@ -2706,6 +2734,26 @@ mod tests {
         let Node::Group(root) = &masked[0] else { panic!() };
         let Node::Group(g) = &root.children[0] else { panic!() };
         assert!(g.luminance && g.mask.is_some());
+    }
+
+    #[test]
+    fn morphology() {
+        let with = |filter: &str| draw(&format!(r##"{{"t":"svg","c":[{{"t":"filter","a":{{"id":"f"}},"c":[{filter}]}},{{"t":"rect","a":{{"width":10,"height":10,"filter":"url(#f)"}}}}]}}"##));
+        // On the picture: erode unless it says dilate; one radius is both,
+        // a negative one none, and none either way changes nothing.
+        let e = |f: &str| effects(&with(f).unwrap()).unwrap().0.effects.clone();
+        assert!(matches!(e(r#"{"t":"feMorphology","a":{"radius":3}}"#)[..], [Effect::Morph(Morph { x: 3.0, y: 3.0, dilate: false })]));
+        assert!(matches!(e(r#"{"t":"feMorphology","a":{"radius":"4 -1","operator":"dilate"}}"#)[..], [Effect::Morph(Morph { x: 4.0, y: 0.0, dilate: true })]));
+        assert!(effects(&with(r#"{"t":"feMorphology","a":{"radius":0}}"#).unwrap()).is_none());
+        // An outline: the alpha made thicker, flooded, under the picture.
+        let outline = r#"{"t":"feMorphology","a":{"in":"SourceAlpha","operator":"dilate","radius":2,"result":"t"}},{"t":"feFlood","a":{"floodColor":"red"}},{"t":"feComposite","a":{"in2":"t","operator":"in"}},{"t":"feMerge","c":[{"t":"feMergeNode"},{"t":"feMergeNode","a":{"in":"SourceGraphic"}}]}"#;
+        assert!(matches!(&e(outline)[..], [Effect::Shadow { blur: 0.0, color, morph: Some(Morph { x: 2.0, dilate: true, .. }), .. }] if color == "#ff0000ff"));
+        // Made thicker, then blurred: a glow with a spread. Blurred first
+        // it would be another thing, which isn't done.
+        let glow = |a: &str, b: &str| format!(r#"{a},{b},{{"t":"feMerge","c":[{{"t":"feMergeNode"}},{{"t":"feMergeNode","a":{{"in":"SourceGraphic"}}}}]}}"#);
+        let (m, b) = (r#"{"t":"feMorphology","a":{"operator":"dilate","radius":2}}"#, r#"{"t":"feGaussianBlur","a":{"stdDeviation":3}}"#);
+        assert!(matches!(&e(&glow(m, b))[..], [Effect::Glow { radius: 6.0, morph: Some(_), .. }]));
+        assert!(with(&glow(b, m)).is_err());
     }
 
     #[test]

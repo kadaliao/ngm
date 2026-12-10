@@ -24,7 +24,7 @@ use vello::kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, RoundedRect,
 use vello::peniko::{Blob, BlendMode, Brush, Color, ColorStop, Compose, Extend, Fill, Gradient, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality, InterpolationAlphaSpace, Mix};
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene, wgpu};
 
-use crate::display::{self, Clip, Effect, Group, Meta, Node, Paint, Style};
+use crate::display::{self, Clip, Effect, Group, Meta, Morph, Node, Paint, Style};
 use crate::gpu::Gpu;
 use crate::text::Text;
 use effects::{Effects, Tex};
@@ -1362,7 +1362,7 @@ fn in_frame(effects: &[Effect], t: Affine) -> Result<Vec<Effect>, String> {
         Effect::Blur { radius } => *radius > 0.0 && along.is_none(),
         Effect::Glow { radius, .. } => *radius > 0.0,
         Effect::Shadow { blur, .. } => *blur > 0.0,
-        Effect::BlurBy { .. } | Effect::Color { .. } | Effect::Table { .. } => false,
+        Effect::BlurBy { .. } | Effect::Color { .. } | Effect::Table { .. } | Effect::Morph(_) => false,
     });
     // Blurred with the mean of the two: an edge's value moves by at most
     // 0.242 Δσ/σ (at a σ from it), so scales 10% apart (each σ 5% off the
@@ -1379,6 +1379,14 @@ fn in_frame(effects: &[Effect], t: Affine) -> Result<Vec<Effect>, String> {
     if along.is_none() && effects.iter().any(|e| matches!(e, Effect::BlurBy { x, y } if x != y)) {
         return Err("ngm can't blur more one way than the other on a box turned other than by quarter turns yet".into());
     }
+    // A morphology's box in the frame: its sides each way, on a box
+    // upright or on its side; turned otherwise, the box is the frame's
+    // (Chromium's turns with the element), as big as the mean scale makes it.
+    let morphed = |m: Morph| match along {
+        Some(false) => Morph { x: m.x * sx, y: m.y * sy, ..m },
+        Some(true) => Morph { x: m.y * sy, y: m.x * sx, ..m },
+        None => Morph { x: m.x * s, y: m.y * s, ..m },
+    };
     // Each way in the frame: across, down.
     let each = |x: f64, y: f64| if along == Some(true) { Effect::BlurBy { x: y * sy, y: x * sx } } else { Effect::BlurBy { x: x * sx, y: y * sy } };
     Ok(effects
@@ -1388,8 +1396,11 @@ fn in_frame(effects: &[Effect], t: Affine) -> Result<Vec<Effect>, String> {
             Effect::BlurBy { x, y } if x == y => Effect::Blur { radius: x * s },
             Effect::BlurBy { x, y } => each(*x, *y),
             Effect::Blur { radius } => Effect::Blur { radius: radius * s },
-            Effect::Glow { radius, color, strength } => Effect::Glow { radius: radius * s, color: color.clone(), strength: *strength },
-            Effect::Shadow { x, y, blur, color, only, cut } => Effect::Shadow { x: a * x + c * y, y: b * x + d * y, blur: blur * s, color: color.clone(), only: *only, cut: *cut },
+            Effect::Glow { radius, color, strength, morph } => Effect::Glow { radius: radius * s, color: color.clone(), strength: *strength, morph: morph.map(morphed) },
+            Effect::Shadow { x, y, blur, color, only, cut, morph } => {
+                Effect::Shadow { x: a * x + c * y, y: b * x + d * y, blur: blur * s, color: color.clone(), only: *only, cut: *cut, morph: morph.map(morphed) }
+            }
+            Effect::Morph(m) => Effect::Morph(morphed(*m)),
             Effect::Color { .. } | Effect::Table { .. } => e.clone(),
         })
         .collect())
@@ -1536,7 +1547,7 @@ mod tests {
 
     #[test]
     fn effects_scale_and_turn_with_their_group() {
-        let e = [Effect::Blur { radius: 8.0 }, Effect::Shadow { x: 6.0, y: 0.0, blur: 4.0, color: "#fff".into(), only: false, cut: false }];
+        let e = [Effect::Blur { radius: 8.0 }, Effect::Shadow { x: 6.0, y: 0.0, blur: 4.0, color: "#fff".into(), only: false, cut: false, morph: None }];
         let out = in_frame(&e, Affine::scale(2.0)).unwrap();
         assert!(matches!(out[0], Effect::Blur { radius } if radius == 16.0));
         assert!(matches!(out[1], Effect::Shadow { x, y, blur, .. } if x == 12.0 && y == 0.0 && blur == 8.0));

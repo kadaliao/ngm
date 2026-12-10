@@ -886,6 +886,10 @@ pub enum Effect {
         /// `hardAlpha`), so it doesn't show through what is translucent.
         #[serde(default)]
         cut: bool,
+        /// What casts it made thicker or thinner first (an feMorphology
+        /// of its alpha before the blur: an outline, a spread).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        morph: Option<Morph>,
     },
     /// Each pixel's color through a matrix: rows for red, green and blue,
     /// each [r, g, b, offset], on display (sRGB-encoded) values, or linear
@@ -902,7 +906,12 @@ pub enum Effect {
         color: Option<String>,
         #[serde(default = "one")]
         strength: f64,
+        /// The content made thicker or thinner before it is blurred.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        morph: Option<Morph>,
     },
+    /// SVG's feMorphology.
+    Morph(Morph),
     /// Each pixel's channels through tables of 256 bytes, unpremultiplied:
     /// red, green and blue through `rgb`, alpha through `alpha` (None
     /// leaves them), as Blink's FilterEffects make a canvas's
@@ -921,6 +930,24 @@ pub enum Effect {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         blue: Option<Transfer>,
     },
+}
+
+/// Each channel (premultiplied) the most (`dilate`) or the least of it
+/// within `x` across and `y` down either way, in the group's units:
+/// SVG's feMorphology. Skia rounds them to whole pixels where it runs,
+/// and takes at most 256.
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq)]
+pub struct Morph {
+    pub x: f64,
+    pub y: f64,
+    pub dilate: bool,
+}
+
+impl Morph {
+    /// How far it can reach past the content.
+    pub fn reach(&self) -> f64 {
+        if self.dilate { self.x.max(self.y).max(0.0) } else { 0.0 }
+    }
 }
 
 /// A component transfer function (SVG's feComponentTransfer), with the
@@ -991,9 +1018,11 @@ impl Effect {
     /// How far past the content this effect can paint.
     pub fn reach(&self) -> f64 {
         match self {
-            Effect::Blur { radius } | Effect::Glow { radius, .. } => radius * 1.5,
+            Effect::Blur { radius } => radius * 1.5,
+            Effect::Glow { radius, morph, .. } => radius * 1.5 + morph.map_or(0.0, |m| m.reach()),
             Effect::BlurBy { x, y } => x.max(*y) * 1.5,
-            Effect::Shadow { x, y, blur, .. } => blur * 1.5 + x.abs().max(y.abs()),
+            Effect::Shadow { x, y, blur, morph, .. } => blur * 1.5 + x.abs().max(y.abs()) + morph.map_or(0.0, |m| m.reach()),
+            Effect::Morph(m) => m.reach(),
             Effect::Color { .. } | Effect::Table { .. } => 0.0,
         }
     }

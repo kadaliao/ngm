@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use vello::peniko::Color;
 use vello::wgpu;
 
-use crate::display::Effect;
+use crate::display::{Effect, Morph};
 
 const WGSL: &str = include_str!("effects.wgsl");
 /// Bytes per uniform record: one per dispatch, at an offset every backend
@@ -44,6 +44,8 @@ enum Kernel {
     Load,
     Down,
     Blur,
+    /// One axis of a morphology (feMorphology).
+    Morph,
     Composite,
     CompositeFinal,
     /// Projects a flat drawing into the result atlas (8-bit, like
@@ -154,7 +156,7 @@ fn factor_for(sigma: f64) -> u32 {
 pub fn prescale(effects: &[Effect]) -> u32 {
     let radius = match effects {
         [Effect::Blur { radius }] => radius,
-        [Effect::Shadow { blur, only: true, .. }] => blur,
+        [Effect::Shadow { blur, only: true, morph: None, .. }] => blur,
         _ => return 1,
     };
     let sigma = radius / 2.0;
@@ -200,6 +202,7 @@ impl Effects {
         pipelines.insert(Kernel::Load, pipeline(&f16, &layout_f16, "load_layer"));
         pipelines.insert(Kernel::Down, pipeline(&f16, &layout_f16, "down"));
         pipelines.insert(Kernel::Blur, pipeline(&f16, &layout_f16, "blur"));
+        pipelines.insert(Kernel::Morph, pipeline(&f16, &layout_f16, "morph"));
         pipelines.insert(Kernel::Composite, pipeline(&f16, &layout_f16, "composite"));
         pipelines.insert(Kernel::CompositeFinal, pipeline(&u8, &layout_u8, "composite"));
         pipelines.insert(Kernel::Warp, pipeline(&u8, &layout_u8, "warp"));
@@ -261,6 +264,18 @@ impl Effects {
         Ok(())
     }
 
+    /// Queues a morphology of `from` (a layer `w` by `h`) into `Tex::Full`:
+    /// across into `FullTmp`, then down. Its box in whole pixels, as Skia
+    /// rounds it, at most 256 each way.
+    fn morph(&mut self, from: Tex, m: Morph, w: f32, h: f32) -> Result<Tex, String> {
+        let pixels = |r: f64| (r.max(0.0) + 0.5).floor().min(256.0) as f32;
+        let dilate = if m.dilate { 1.0 } else { 0.0 };
+        let zero = [0.0; 4];
+        self.push(Kernel::Morph, from, from, Tex::FullTmp, [[w, h, w, h], zero, zero, [pixels(m.x), 0.0, dilate, 0.0], zero, zero])?;
+        self.push(Kernel::Morph, Tex::FullTmp, Tex::FullTmp, Tex::Full, [[w, h, w, h], zero, zero, [pixels(m.y), 1.0, dilate, 0.0], zero, zero])?;
+        Ok(Tex::Full)
+    }
+
     fn push(&mut self, kernel: Kernel, src: Tex, aux: Tex, dst: Tex, k: [[f32; 4]; 6]) -> Result<(), String> {
         let record = (self.records.len() as u64 / RECORD) as u32;
         if record as u64 >= RECORDS {
@@ -309,6 +324,15 @@ impl Effects {
                 }
                 continue;
             }
+            if let Effect::Morph(m) = effect {
+                // Read back as a blur of none would be: factor 1, texel for pixel.
+                let morphed = self.morph(cur, *m, w, h)?;
+                self.push(kernel, cur, morphed, dst, [[w, h, w, h], [0.0, 0.0, dst_origin.0, dst_origin.1], [w, h, 0.0, 0.0], [0.0, 0.0, 1.0, lin], zero, zero])?;
+                if !last {
+                    std::mem::swap(&mut cur, &mut other);
+                }
+                continue;
+            }
             if let Some(tables) = crate::display::tables(effect) {
                 // Four tables of 64 words, each word four bytes, lowest first.
                 let base = self.table_words.len() as f32;
@@ -321,22 +345,27 @@ impl Effects {
                 }
                 continue;
             }
-            let (radius, kind, offset, color, strength) = match effect {
-                Effect::Blur { radius } => (*radius, 0.0, (0.0, 0.0), None, 1.0),
-                Effect::BlurBy { x, y } => (x.max(*y), 0.0, (0.0, 0.0), None, 1.0),
-                Effect::Shadow { x, y, blur, color, only, cut } => {
+            let (radius, kind, offset, color, strength, morph) = match effect {
+                Effect::Blur { radius } => (*radius, 0.0, (0.0, 0.0), None, 1.0, None),
+                Effect::BlurBy { x, y } => (x.max(*y), 0.0, (0.0, 0.0), None, 1.0, None),
+                Effect::Shadow { x, y, blur, color, only, cut, morph } => {
                     let kind = match (only, cut) {
                         (true, _) => 3.0,
                         (false, true) => 5.0,
                         (false, false) => 1.0,
                     };
-                    (*blur, kind, (*x, *y), Some(crate::display::color(color)?), 1.0)
+                    (*blur, kind, (*x, *y), Some(crate::display::color(color)?), 1.0, *morph)
                 }
-                Effect::Glow { radius, color, strength } => {
+                Effect::Glow { radius, color, strength, morph } => {
                     let c = color.as_deref().map(crate::display::color).transpose()?;
-                    (*radius, 2.0, (0.0, 0.0), c, *strength)
+                    (*radius, 2.0, (0.0, 0.0), c, *strength, *morph)
                 }
-                Effect::Color { .. } | Effect::Table { .. } => unreachable!("handled above"),
+                Effect::Color { .. } | Effect::Table { .. } | Effect::Morph(_) => unreachable!("handled above"),
+            };
+            // What is blurred: the content, or that made thicker or thinner.
+            let caster = match morph {
+                Some(m) => self.morph(cur, m, w, h)?,
+                None => cur,
             };
             let s = scale as f64;
             let sigma = radius.max(0.0) / 2.0 / s;
@@ -352,7 +381,7 @@ impl Effects {
             let prescaled = if scale > 1 { (1.0 - 1.0 / (s * s)) / 12.0 + 1.0 / 6.0 } else { 0.0 };
             // The blur of `cur`: which texture, its region, how reduced.
             let (blurred, region, factor) = if sigma < 0.3 {
-                (cur, (w, h), 1u32)
+                (caster, (w, h), 1u32)
             } else {
                 // Reduced only as far as the lesser way allows: reducing
                 // blurs both ways.
@@ -362,11 +391,11 @@ impl Effects {
                 let spent = prescaled + if d > 1 { (df * df - 1.0) / 12.0 + df * df / 6.0 } else { 0.0 };
                 let low = |sigma: f64| ((sigma * sigma - spent).max(0.0).sqrt() / df) as f32;
                 if d == 1 {
-                    self.push(Kernel::Blur, cur, cur, Tex::FullTmp, [[w, h, w, h], zero, zero, [low(across), 0.0, 1.0, 0.0], zero, zero])?;
+                    self.push(Kernel::Blur, caster, caster, Tex::FullTmp, [[w, h, w, h], zero, zero, [low(across), 0.0, 1.0, 0.0], zero, zero])?;
                     self.push(Kernel::Blur, Tex::FullTmp, Tex::FullTmp, Tex::Full, [[w, h, w, h], zero, zero, [low(down), 1.0, 1.0, 0.0], zero, zero])?;
                     (Tex::Full, (w, h), 1)
                 } else {
-                    let (mut from, mut fw, mut fh) = (cur, w, h);
+                    let (mut from, mut fw, mut fh) = (caster, w, h);
                     let mut n = 0;
                     while (2u32 << n) <= d {
                         let (nw, nh) = ((fw / 2.0).ceil(), (fh / 2.0).ceil());

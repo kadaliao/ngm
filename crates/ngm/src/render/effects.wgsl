@@ -133,6 +133,26 @@ fn blur(@builtin(global_invocation_id) id: vec3u) {
     store(id.xy, sum / total);
 }
 
+// One axis of a morphology (feMorphology): each channel the most of it
+// (params.z 1, dilate) or the least within params.x texels either way;
+// what is outside the layer is transparent, as in Skia.
+@compute @workgroup_size(16, 16)
+fn morph(@builtin(global_invocation_id) id: vec3u) {
+    if outside(id) { return; }
+    let r = i32(k.params.x);
+    var step = vec2i(1, 0);
+    if k.params.y > 0.5 { step = vec2i(0, 1); }
+    let dilate = k.params.z > 0.5;
+    let q = vec2i(id.xy);
+    var m = load(q);
+    for (var t = 1; t <= r; t++) {
+        let a = load(q + step * t);
+        let b = load(q - step * t);
+        m = select(min(m, min(a, b)), max(m, max(a, b)), dilate);
+    }
+    store(id.xy, m);
+}
+
 fn tint() -> vec4f {
     return vec4f(working(k.color.rgb) * k.color.a, k.color.a);
 }

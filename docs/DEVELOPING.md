@@ -241,6 +241,7 @@ way are fine; update the table.
 | Tiles | bench/remotion | 0 | 0.64 | 0.63 |
 | Filtered | bench/remotion | 0 | 0.37 | 0.36 |
 | Transfers | bench/remotion | 0 | 0.34 | 0.34 |
+| Morphology | bench/remotion | 0 | 0.22 | 0.22 |
 
 By default the largest are Dense and Cards: a filter over the whole
 frame folded into the colors, gradients from samples, the whole frame
@@ -953,7 +954,7 @@ machine are noise: look at `uptime` first.
 - **An SVG filter is read as what its primitives make** (`svg.rs`, `Fx`),
   then matched to the effects the renderer has (`effects_of`,
   `under_of`): a blur, a color matrix (rows that don't read alpha, alpha
-  scaled), a component transfer (below), and under the picture a glow (it, blurred) or a shadow (its
+  scaled), a component transfer and a morphology (below), and under the picture a glow (it, blurred) or a shadow (its
   alpha, or that made all or nothing as Figma's `hardAlpha`, moved,
   blurred, colored by a flood or a matrix, cut out under it by `out`).
   feBlend normal, feComposite over and feMerge are one merge; transparent
@@ -992,6 +993,21 @@ machine are noise: look at `uptime` first.
   region in Chromium: it stops the render. What it is used for: the
   "gooey" look (a blur whose alpha a steep table cuts back to a shape),
   posterizing, duotones, a grain made all or nothing.
+- **feMorphology, from Skia's source and measured** (`svg.rs`
+  `Fx::Morph`, `display::Morph`, `morph` in `effects.wgsl`). Each
+  channel, premultiplied, is the most (`dilate`) or the least (`erode`,
+  the default) of itself within the radius either way, a box: two
+  passes, across and down. The radius is in the frame's pixels, the
+  element's scale taken in, then rounded (halves up, Skia's `round()`)
+  and at most 256; a negative one is 0, and none either way is no
+  filter. Outside the layer is transparent, so erosion eats in from its
+  edges too. It goes on the picture, or under it inside a shadow or a
+  glow, made thicker before the blur: an outline (the alpha made
+  thicker, flooded, put under the text), a glow with a spread. Made
+  thicker after a blur, it stops the render. On a box turned other than
+  by quarter turns the box is the frame's, not turned with the element
+  as Skia's is: at the radii outlines have, a corner a fraction of a
+  pixel out.
 - **What `url(#id)` and `<use>` name is the page's first element with
   that id**, whatever `<svg>` it is in (`dom::defs`, `Lower::find`),
   measured with the defs in an `<svg>` of their own (as icon sets and
@@ -1496,15 +1512,14 @@ machine are noise: look at `uptime` first.
 
 ## Not done yet
 
-Likely next, in that order: SVG `feMorphology`, a `<tspan>` placed on
-its own, an SVG filter chained
+Likely next, in that order: a `<tspan>` placed on its own, an SVG filter chained
 with others (`filter: url(#a) blur(2px)`), then the rest below.
 
 - SVG filters: more than one shadow or glow under one picture (Figma's
   stacked shadows), inner shadows (`arithmetic`), `feTurbulence`'s noise
   blurred, moved or put together with the element's picture (a
   displacement map, noise cut to the element's shape),
-  `feMorphology`, lighting, displacement, blends other than normal,
+  lighting, displacement, blends other than normal,
   subregions, `feOffset` alone, an `feFuncA` that makes the transparent
   visible; on a box of the
   page, an SVG filter chained with others (`filter: url(#a) blur(2px)`);

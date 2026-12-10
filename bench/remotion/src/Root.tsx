@@ -28,6 +28,7 @@ import { Grain } from "./Grain";
 import { Tiles } from "./Tiles";
 import { Filtered } from "./Filtered";
 import { Transfers } from "./Transfers";
+import { Morphology } from "./Morphology";
 import { Decorations } from "./Decorations";
 import { Compositing } from "./Compositing";
 import { Dense } from "./Dense";
@@ -70,6 +71,7 @@ export const Root = () => (
     <Composition id="Tiles" component={Tiles} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Filtered" component={Filtered} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Transfers" component={Transfers} durationInFrames={30} fps={30} width={1280} height={720} />
+    <Composition id="Morphology" component={Morphology} durationInFrames={30} fps={30} width={1280} height={720} />
     <Composition id="Decorations" component={Decorations} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Typography" component={Typography} durationInFrames={90} fps={30} width={1920} height={1080} />
   </>

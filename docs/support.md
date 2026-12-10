@@ -157,7 +157,8 @@ pixel. The current difference for each is in
 - Filters: blurs (each way its own amount, too), glows and shadows
   (`feDropShadow`, the same made of primitives, Figma's), color
   matrices, `feComponentTransfer` (posterizing, duotones, the gooey
-  look), CSS's filter functions;
+  look), `feMorphology` (thicker and thinner; outlines, glows with a
+  spread), CSS's filter functions;
   `feTurbulence`'s noise for film grain and paper, as it is or through
   color matrices, floods and merges.
 - Style sheet rules and Tailwind classes on the elements in it; CSS
@@ -227,9 +228,8 @@ core API and doesn't follow it further. None is drawn wrong instead.
 - `<textPath>`, a `<tspan>` placed on its own, `<foreignObject>`, markers,
   a stroke or text filled with a `<pattern>`, SVG's own animations
   (`<animate>`).
-- Filter primitives ngm doesn't draw (`feMorphology`, lighting,
-  displacement, an `feFuncA` that makes the transparent visible) or
-  combines differently
+- Filter primitives ngm doesn't draw (lighting, displacement, an
+  `feFuncA` that makes the transparent visible) or combines differently
   (more than one shadow under one picture, inner shadows, `feTurbulence`'s
   noise blurred or put together with the element's own picture).
 
@@ -280,7 +280,7 @@ core API and doesn't follow it further. None is drawn wrong instead.
 | `::before`, `::after`, list markers | [`Generated.tsx`](../bench/remotion/src/Generated.tsx), [`Lists.tsx`](../bench/remotion/src/Lists.tsx) |
 | The composition's own layout | [`Stage.tsx`](../bench/remotion/src/Stage.tsx) |
 | Pictures, SVG files as backgrounds | [`Pictures.tsx`](../bench/remotion/src/Pictures.tsx), [`Patterns.tsx`](../bench/remotion/src/Patterns.tsx) |
-| Inline SVG, patterns, noise, SVG filters on boxes | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx), [`Tiles.tsx`](../bench/remotion/src/Tiles.tsx), [`Grain.tsx`](../bench/remotion/src/Grain.tsx), [`Filtered.tsx`](../bench/remotion/src/Filtered.tsx), [`Transfers.tsx`](../bench/remotion/src/Transfers.tsx) |
+| Inline SVG, patterns, noise, SVG filters on boxes | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx), [`Tiles.tsx`](../bench/remotion/src/Tiles.tsx), [`Grain.tsx`](../bench/remotion/src/Grain.tsx), [`Filtered.tsx`](../bench/remotion/src/Filtered.tsx), [`Transfers.tsx`](../bench/remotion/src/Transfers.tsx), [`Morphology.tsx`](../bench/remotion/src/Morphology.tsx) |
 | Canvas | [`Canvas.tsx`](../bench/remotion/src/Canvas.tsx), [`CanvasText.tsx`](../bench/remotion/src/CanvasText.tsx), [`CanvasImages.tsx`](../bench/remotion/src/CanvasImages.tsx), [`CanvasFilters.tsx`](../bench/remotion/src/CanvasFilters.tsx), [`CanvasShadows.tsx`](../bench/remotion/src/CanvasShadows.tsx), [`CanvasPatterns.tsx`](../bench/remotion/src/CanvasPatterns.tsx) |
 | Video, sound, video frames on a canvas | [`bench/media`](../bench/media) (`./make-assets.sh` makes its files) |
 | Data, `fetch`, `calculateMetadata`, charts | [`bench/data`](../bench/data) |
