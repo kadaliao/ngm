@@ -251,7 +251,7 @@ way are fine; update the table.
 | Markers | bench/remotion | 0 | 0.19 | 0.20 |
 | FirstLetter | bench/remotion | 0 | 0.22 | 0.22 |
 | Lighting | bench/remotion | 0 | 0.23 | 0.23 |
-| Displaced | bench/remotion | 0 | 0.50 | 0.47 |
+| Displaced | bench/remotion | 0 | 0.51 | 0.49 |
 | Unscaled | bench/remotion | 0 | 0.19 | 0.19 |
 | Blended | bench/remotion | 0 | 0.29 | 0.01 |
 
@@ -1242,7 +1242,11 @@ machine are noise: look at `uptime` first.
   glitch's bands), drawn in the cell beside the layer's in the atlas
   (`Layer::map`), where the kernel reads it; one made of the element's
   own picture stops the render. Displaced content reaches half the
-  scale past the box.
+  scale past the box. Under the picture, what casts a shadow can be
+  displaced after it is made thicker and before it is blurred
+  (`Shadow::displace`, into the blur's scratch texture): a sticker's
+  torn white border is the alpha dilated, displaced and flooded, merged
+  under the picture. One map a layer: two different ones stop.
 - **A `<pattern>` is its tile's content copied** (`svg.rs`
   `Lower::pattern`): over the tiles the shape's box reaches, in the
   pattern's space (the tile at x, y, the content drawn from its corner,
@@ -1724,8 +1728,8 @@ Likely next, in that order: `min-content` and the other keywords in
   than an inner shadow's, `feTurbulence`'s noise
   blurred, moved or put together with the element's picture (noise cut
   to the element's shape), lighting the element's own picture (a
-  bevel), displacement by the element's own picture or under a shadow
-  or glow, blends
+  bevel), displacement by the element's own picture, by two maps in
+  one filter, or under a glow, blends
   other than normal with the element's picture, the non-separable
   blends (hue, saturation, color, luminosity), subregions, `feOffset` alone, an `feFuncA` that makes the transparent
   visible; on an element in an `<svg>`, an SVG filter chained with

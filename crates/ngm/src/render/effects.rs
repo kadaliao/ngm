@@ -324,19 +324,16 @@ impl Effects {
                 }
                 continue;
             }
-            if let Effect::Displace { x, y, channels, .. } = effect {
-                // The map is in the cell beside the content's, in the
-                // source atlas.
+            // The map is in the cell beside the content's, in the source atlas.
+            let map = (sx + w + super::GAP as f32, sy);
+            let displace = |d: &crate::display::Displacement| {
                 let select = |c: u8| std::array::from_fn::<f32, 4, _>(|i| if i == c.min(3) as usize { 1.0 } else { 0.0 });
                 let s = scale as f32;
-                let map = (sx + w + super::GAP as f32, sy);
-                self.push(
-                    kernel,
-                    cur,
-                    Tex::Source(result),
-                    dst,
-                    [[w, h, w, h], [0.0, 0.0, dst_origin.0, dst_origin.1], [*x as f32 / s, *y as f32 / s, map.0, map.1], [0.0, 0.0, 1.0, 8.0 + lin], select(channels[0]), select(channels[1])],
-                )?;
+                ([d.x as f32 / s, d.y as f32 / s, map.0, map.1], select(d.channels[0]), select(d.channels[1]))
+            };
+            if let Effect::Displace(d) = effect {
+                let (amounts, x, y) = displace(d);
+                self.push(kernel, cur, Tex::Source(result), dst, [[w, h, w, h], [0.0, 0.0, dst_origin.0, dst_origin.1], amounts, [0.0, 0.0, 1.0, 8.0 + lin], x, y])?;
                 if !last {
                     std::mem::swap(&mut cur, &mut other);
                 }
@@ -366,7 +363,7 @@ impl Effects {
             let (radius, kind, offset, color, strength, morph, source, hard) = match effect {
                 Effect::Blur { radius } => (*radius, 0.0, (0.0, 0.0), None, 1.0, None, false, false),
                 Effect::BlurBy { x, y } => (x.max(*y), 0.0, (0.0, 0.0), None, 1.0, None, false, false),
-                Effect::Shadow { x, y, blur, color, only, cut, morph, source, inner, hard } => {
+                Effect::Shadow { x, y, blur, color, only, cut, morph, source, inner, hard, .. } => {
                     let kind = match (*only, *cut) {
                         _ if *inner => 7.0,
                         (true, _) => 3.0,
@@ -379,7 +376,7 @@ impl Effects {
                     let c = color.as_deref().map(crate::display::color).transpose()?;
                     (*radius, 2.0, (0.0, 0.0), c, *strength, *morph, *source, false)
                 }
-                Effect::Color { .. } | Effect::Table { .. } | Effect::Morph(_) | Effect::Displace { .. } => unreachable!("handled above"),
+                Effect::Color { .. } | Effect::Table { .. } | Effect::Morph(_) | Effect::Displace(_) => unreachable!("handled above"),
             };
             // What casts it: what the effects before made, or the layer
             // as it was (loaded again; its alpha made all or nothing for
@@ -395,6 +392,16 @@ impl Effects {
                 Some(m) => self.morph(cast, m, w, h)?,
                 None => cast,
             };
+            // Then displaced, into FullTmp (the blur goes around it).
+            let caster = match crate::display::displacement(effect) {
+                Some(d) => {
+                    let (amounts, x, y) = displace(d);
+                    self.push(Kernel::Composite, caster, Tex::Source(result), Tex::FullTmp, [[w, h, w, h], zero, amounts, [0.0, 0.0, 1.0, 8.0 + lin], x, y])?;
+                    Tex::FullTmp
+                }
+                None => caster,
+            };
+            let (tmp, full) = if caster == Tex::FullTmp { (Tex::Full, Tex::FullTmp) } else { (Tex::FullTmp, Tex::Full) };
             let s = scale as f64;
             let sigma = radius.max(0.0) / 2.0 / s;
             // Across and down: the same, but for a blur by its own amount each way.
@@ -419,9 +426,9 @@ impl Effects {
                 let spent = prescaled + if d > 1 { (df * df - 1.0) / 12.0 + df * df / 6.0 } else { 0.0 };
                 let low = |sigma: f64| ((sigma * sigma - spent).max(0.0).sqrt() / df) as f32;
                 if d == 1 {
-                    self.push(Kernel::Blur, caster, caster, Tex::FullTmp, [[w, h, w, h], zero, zero, [low(across), 0.0, 1.0, 0.0], zero, zero])?;
-                    self.push(Kernel::Blur, Tex::FullTmp, Tex::FullTmp, Tex::Full, [[w, h, w, h], zero, zero, [low(down), 1.0, 1.0, 0.0], zero, zero])?;
-                    (Tex::Full, (w, h), 1)
+                    self.push(Kernel::Blur, caster, caster, tmp, [[w, h, w, h], zero, zero, [low(across), 0.0, 1.0, 0.0], zero, zero])?;
+                    self.push(Kernel::Blur, tmp, tmp, full, [[w, h, w, h], zero, zero, [low(down), 1.0, 1.0, 0.0], zero, zero])?;
+                    (full, (w, h), 1)
                 } else {
                     let (mut from, mut fw, mut fh) = (caster, w, h);
                     let mut n = 0;

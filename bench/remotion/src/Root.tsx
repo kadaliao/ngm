@@ -93,7 +93,7 @@ export const Root = () => (
     <Composition id="Markers" component={Markers} durationInFrames={30} fps={30} width={1280} height={720} />
     <Composition id="FirstLetter" component={FirstLetter} durationInFrames={30} fps={30} width={1280} height={720} />
     <Composition id="Lighting" component={Lighting} durationInFrames={30} fps={30} width={1280} height={720} />
-    <Composition id="Displaced" component={Displaced} durationInFrames={30} fps={30} width={1280} height={720} />
+    <Composition id="Displaced" component={Displaced} durationInFrames={30} fps={30} width={1280} height={940} />
     <Composition id="Unscaled" component={Unscaled} durationInFrames={30} fps={30} width={1280} height={520} />
     <Composition id="Blended" component={Blended} durationInFrames={30} fps={30} width={1240} height={460} />
     <Composition id="Decorations" component={Decorations} durationInFrames={30} fps={30} width={1920} height={1080} />

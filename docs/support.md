@@ -180,7 +180,8 @@ pixel. The current difference for each is in
   color matrices, floods, merges and `feBlend`'s modes; lit by
   `feDiffuseLighting` and `feSpecularLighting` (distant, point and spot
   lights) for crumpled paper, stone and relief; `feDisplacementMap`
-  by noise or a flood (ripples, heat haze, torn edges, glitches).
+  by noise or a flood (ripples, heat haze, torn edges, glitches, a
+  sticker's torn border under the picture).
 - Style sheet rules and Tailwind classes on the elements in it; CSS
   transforms about `transform-origin`.
 

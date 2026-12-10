@@ -97,10 +97,7 @@ impl Layer {
     /// The map a displacement reads (its picture and where it is in the
     /// group), drawn in the cell beside the content's.
     fn map(&self) -> Option<(&str, Rect)> {
-        self.effects.iter().find_map(|e| match e {
-            Effect::Displace { map, at, .. } => Some((map.as_str(), Rect::new(at[0], at[1], at[0] + at[2], at[1] + at[3]))),
-            _ => None,
-        })
+        self.effects.iter().find_map(display::displacement).map(|d| (d.map.as_str(), Rect::new(d.at[0], d.at[1], d.at[0] + d.at[2], d.at[1] + d.at[3])))
     }
 
     /// The room it takes in the atlas: its size, twice as wide with a map.
@@ -581,6 +578,13 @@ impl Painter {
                 self.measure(&g.children, flat_at, inside, depth + 1, out)?;
             } else if !g.effects.is_empty() {
                 let effects = in_frame(&g.effects, t)?;
+                // One map, drawn beside the layer.
+                let mut maps = effects.iter().filter_map(display::displacement);
+                if let Some(first) = maps.next() {
+                    if maps.any(|d| d.map != first.map || d.at != first.at) {
+                        return Err("ngm can't displace by two different maps (feDisplacementMap) in one filter yet".into());
+                    }
+                }
                 let reach: f64 = effects.iter().map(Effect::reach).sum::<f64>().ceil();
                 let visible = view.inflate(reach, reach);
                 let bounds = self.bounds(&g.children, t)?;
@@ -1391,11 +1395,11 @@ fn in_frame(effects: &[Effect], t: Affine) -> Result<Vec<Effect>, String> {
         Effect::Blur { radius } => *radius > 0.0 && along.is_none(),
         Effect::Glow { radius, .. } => *radius > 0.0,
         Effect::Shadow { blur, .. } => *blur > 0.0,
-        Effect::BlurBy { .. } | Effect::Color { .. } | Effect::Table { .. } | Effect::Morph(_) | Effect::Displace { .. } => false,
+        Effect::BlurBy { .. } | Effect::Color { .. } | Effect::Table { .. } | Effect::Morph(_) | Effect::Displace(_) => false,
     });
     // A displacement is along the box's own sides: in the frame's only
     // where those are the frame's.
-    if along != Some(false) && effects.iter().any(|e| matches!(e, Effect::Displace { .. })) {
+    if along != Some(false) && effects.iter().any(|e| display::displacement(e).is_some()) {
         return Err("ngm can't displace (feDisplacementMap) a box turned other than upright yet".into());
     }
     // Blurred with the mean of the two: an edge's value moves by at most
@@ -1421,6 +1425,9 @@ fn in_frame(effects: &[Effect], t: Affine) -> Result<Vec<Effect>, String> {
         Some(true) => Morph { x: m.y * sy, y: m.x * sx, ..m },
         None => Morph { x: m.x * s, y: m.y * s, ..m },
     };
+    // Its amounts in the frame's pixels; its map stays where it is in the
+    // group, drawn with it.
+    let displaced = |m: &display::Displacement| display::Displacement { x: a * m.x, y: d * m.y, ..m.clone() };
     // Each way in the frame: across, down.
     let each = |x: f64, y: f64| if along == Some(true) { Effect::BlurBy { x: y * sy, y: x * sx } } else { Effect::BlurBy { x: x * sx, y: y * sy } };
     Ok(effects
@@ -1431,7 +1438,7 @@ fn in_frame(effects: &[Effect], t: Affine) -> Result<Vec<Effect>, String> {
             Effect::BlurBy { x, y } => each(*x, *y),
             Effect::Blur { radius } => Effect::Blur { radius: radius * s },
             Effect::Glow { radius, color, strength, morph, source } => Effect::Glow { radius: radius * s, color: color.clone(), strength: *strength, morph: morph.map(morphed), source: *source },
-            Effect::Shadow { x, y, blur, color, only, cut, morph, source, inner, hard } => Effect::Shadow {
+            Effect::Shadow { x, y, blur, color, only, cut, morph, source, inner, hard, displace } => Effect::Shadow {
                 x: a * x + c * y,
                 y: b * x + d * y,
                 blur: blur * s,
@@ -1442,11 +1449,12 @@ fn in_frame(effects: &[Effect], t: Affine) -> Result<Vec<Effect>, String> {
                 source: *source,
                 inner: *inner,
                 hard: *hard,
+                displace: displace.as_ref().map(|d| Box::new(displaced(d))),
             },
             Effect::Morph(m) => Effect::Morph(morphed(*m)),
             // Its amounts in the frame's pixels; its map stays where it is
             // in the group, drawn with it.
-            Effect::Displace { x, y, channels, map, at } => Effect::Displace { x: a * x, y: d * y, channels: *channels, map: map.clone(), at: *at },
+            Effect::Displace(m) => Effect::Displace(displaced(m)),
             Effect::Color { .. } | Effect::Table { .. } => e.clone(),
         })
         .collect())
@@ -1460,7 +1468,7 @@ fn in_frame(effects: &[Effect], t: Affine) -> Result<Vec<Effect>, String> {
 /// place, its opacity and blending on that one. None when there are none.
 fn turned_displacements(nodes: &[Node], transform: Affine) -> Option<Vec<Node>> {
     fn displaces(g: &Group) -> bool {
-        g.effects.iter().any(|e| matches!(e, Effect::Displace { .. }))
+        g.effects.iter().any(|e| display::displacement(e).is_some())
     }
     fn any(nodes: &[Node]) -> bool {
         nodes.iter().any(|n| matches!(n, Node::Group(g) if displaces(g) || any(&g.children)))
@@ -1640,7 +1648,7 @@ mod tests {
 
     #[test]
     fn effects_scale_and_turn_with_their_group() {
-        let e = [Effect::Blur { radius: 8.0 }, Effect::Shadow { x: 6.0, y: 0.0, blur: 4.0, color: "#fff".into(), only: false, cut: false, morph: None, source: false, inner: false, hard: false }];
+        let e = [Effect::Blur { radius: 8.0 }, Effect::Shadow { x: 6.0, y: 0.0, blur: 4.0, color: "#fff".into(), only: false, cut: false, morph: None, source: false, inner: false, hard: false, displace: None }];
         let out = in_frame(&e, Affine::scale(2.0)).unwrap();
         assert!(matches!(out[0], Effect::Blur { radius } if radius == 16.0));
         assert!(matches!(out[1], Effect::Shadow { x, y, blur, .. } if x == 12.0 && y == 0.0 && blur == 8.0));

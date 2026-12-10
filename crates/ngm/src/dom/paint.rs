@@ -1479,7 +1479,7 @@ pub(super) fn filter_functions(v: &str, color: Rgba, u: &Units) -> Vec<Effect> {
                     // Its blur length is the standard deviation (Filter
                     // Effects; measured in Chromium), where a shadow's
                     // blur is twice it.
-                    out.push(Effect::Shadow { x: px(&s.x), y: px(&s.y), blur: 2.0 * px(&s.blur), color: hex(s.color.unwrap_or(color)), only: false, cut: false, morph: None, source: false, inner: false, hard: false });
+                    out.push(Effect::Shadow { x: px(&s.x), y: px(&s.y), blur: 2.0 * px(&s.blur), color: hex(s.color.unwrap_or(color)), only: false, cut: false, morph: None, source: false, inner: false, hard: false, displace: None });
                 }
             }
             "opacity" => {
@@ -2616,7 +2616,7 @@ impl Lowering<'_, '_> {
                     }
                     copy.blurred = true;
                     let mut g = group(vec![Node::Text(copy)]);
-                    g.effects = vec![Effect::Shadow { x: px(&sh.x), y: px(&sh.y), blur: px(&sh.blur), color: hex(color), only: true, cut: false, morph: None, source: false, inner: false, hard: false }];
+                    g.effects = vec![Effect::Shadow { x: px(&sh.x), y: px(&sh.y), blur: px(&sh.blur), color: hex(color), only: true, cut: false, morph: None, source: false, inner: false, hard: false, displace: None }];
                     out.push(Node::Group(g));
                 }
             }
@@ -2649,7 +2649,7 @@ impl Lowering<'_, '_> {
                 group(vec![Node::Rect { x: at.x0, y: at.y0, width: at.width(), height: at.height(), radius: cr[0].0.min(at.width() / 2.0).min(at.height() / 2.0), radii: None, style: look }])
             } else {
                 let mut g = group(vec![shape(caster, &cr, Paint::Color("#000000ff".into()))]);
-                g.effects = vec![Effect::Shadow { x: dx, y: dy, blur, color: hex(color), only: true, cut: false, morph: None, source: false, inner: false, hard: false }];
+                g.effects = vec![Effect::Shadow { x: dx, y: dy, blur, color: hex(color), only: true, cut: false, morph: None, source: false, inner: false, hard: false, displace: None }];
                 g
             };
             let mut g = group(vec![Node::Group(inner)]);
@@ -2671,7 +2671,7 @@ impl Lowering<'_, '_> {
             let mut caster = look(Paint::Color("#000000ff".into()));
             caster.even_odd = true;
             let mut g = group(vec![Node::Path { d: path.to_svg(), style: caster }]);
-            g.effects = vec![Effect::Shadow { x: dx, y: dy, blur: blur.max(0.01), color: hex(color), only: true, cut: false, morph: None, source: false, inner: false, hard: false }];
+            g.effects = vec![Effect::Shadow { x: dx, y: dy, blur: blur.max(0.01), color: hex(color), only: true, cut: false, morph: None, source: false, inner: false, hard: false, displace: None }];
             let mut outer = group(vec![Node::Group(g)]);
             outer.clip = Some(clip(pbox, r, false));
             out.push(Node::Group(outer));

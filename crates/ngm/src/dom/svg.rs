@@ -2649,8 +2649,7 @@ fn effects_of(fx: &Fx, linear: bool, opaque: bool) -> Result<Vec<Effect>, String
         }
         Fx::Displace(x, map, at, scale, channels) => {
             let mut e = effects_of(x, linear, opaque)?;
-            let map = Picture { made: (**map).clone(), linear, raw: true }.src();
-            e.push(Effect::Displace { x: *scale, y: *scale, channels: *channels, map, at: *at });
+            e.push(Effect::Displace(displacement(map, *at, *scale, *channels, linear)));
             Ok(e)
         }
         // The picture is the last of them that is it (one under it is the
@@ -2704,6 +2703,12 @@ fn effects_of(fx: &Fx, linear: bool, opaque: bool) -> Result<Vec<Effect>, String
         },
         _ => Err(CANT.into()),
     }
+}
+
+/// A displacement by a map made of noise or floods: its values as made,
+/// not encoded (Skia reads them as numbers).
+fn displacement(map: &Made, at: [f64; 4], scale: f64, channels: [u8; 2], linear: bool) -> crate::display::Displacement {
+    crate::display::Displacement { x: scale, y: scale, channels, map: Picture { made: map.clone(), linear, raw: true }.src(), at }
 }
 
 /// An alpha made all or nothing: black, alpha times 127 or more
@@ -2761,7 +2766,7 @@ fn inner_of(fx: &Fx, linear: bool) -> Result<Effect, String> {
         return Err(CANT.into());
     }
     let color = color.unwrap_or([0.0, 0.0, 0.0, 1.0]);
-    Ok(Effect::Shadow { x: dx, y: dy, blur: 2.0 * sigma, color: css::hex(color), only: false, cut: false, morph: None, source: false, inner: true, hard: hard(body) })
+    Ok(Effect::Shadow { x: dx, y: dy, blur: 2.0 * sigma, color: css::hex(color), only: false, cut: false, morph: None, source: false, inner: true, hard: hard(body), displace: None })
 }
 
 /// What is under `over` as an effect: the same picture blurred (a glow),
@@ -2777,19 +2782,25 @@ fn under_of(under: &Fx, over: &Fx, linear: bool) -> Result<Effect, String> {
         Fx::Out(..) => return Err(CANT.into()),
         _ => (false, body),
     };
-    // Moved and blurred, in either order, and made thicker or thinner
-    // before it is blurred (moving goes either side of either).
+    // Moved and blurred, in either order, made thicker or thinner and
+    // then displaced before it is blurred (moving goes either side of
+    // either).
     let (mut dx, mut dy, mut sigma) = (0.0, 0.0, 0.0);
     let (mut moved, mut blurred) = (false, false);
     let mut morph = None;
+    let mut displace = None;
     loop {
         match body {
             Fx::Offset(x, y, b) if !moved => {
                 (dx, dy, moved) = (*x, *y, true);
                 body = b;
             }
-            Fx::Blur(s, b) if !blurred && morph.is_none() => {
+            Fx::Blur(s, b) if !blurred && morph.is_none() && displace.is_none() => {
                 (sigma, blurred) = (*s, true);
+                body = b;
+            }
+            Fx::Displace(b, map, at, scale, channels) if displace.is_none() && morph.is_none() => {
+                displace = Some(Box::new(displacement(map, *at, *scale, *channels, linear)));
                 body = b;
             }
             Fx::Morph(m, b) if morph.is_none() => {
@@ -2805,7 +2816,7 @@ fn under_of(under: &Fx, over: &Fx, linear: bool) -> Result<Effect, String> {
         color.unwrap()
     } else if body == over {
         // `over` itself, blurred: a glow, if it isn't moved.
-        if moved && (dx != 0.0 || dy != 0.0) {
+        if moved && (dx != 0.0 || dy != 0.0) || displace.is_some() {
             return Err(CANT.into());
         }
         return Ok(Effect::Glow { radius: 2.0 * sigma, color: None, strength: 1.0, morph, source: false });
@@ -2816,7 +2827,7 @@ fn under_of(under: &Fx, over: &Fx, linear: bool) -> Result<Effect, String> {
     } else {
         return Err(CANT.into());
     };
-    Ok(Effect::Shadow { x: dx, y: dy, blur: 2.0 * sigma, color: css::hex(color), only: false, cut, morph, source: false, inner: false, hard: hard(body) })
+    Ok(Effect::Shadow { x: dx, y: dy, blur: 2.0 * sigma, color: css::hex(color), only: false, cut, morph, source: false, inner: false, hard: hard(body), displace })
 }
 
 /// Where `transform-origin` puts the origin in `reference`: keywords,
@@ -3384,15 +3395,19 @@ mod tests {
         let noise = r#"{"t":"feTurbulence","a":{"baseFrequency":0.05,"result":"n"}}"#;
         // Channels as Blink reads them: A unless given, what isn't one is B.
         let e = of(&format!(r#"{noise},{{"t":"feDisplacementMap","a":{{"in":"SourceGraphic","in2":"n","scale":-12,"yChannelSelector":"Q"}}}}"#), "").unwrap();
-        let [Effect::Displace { x: -12.0, y: -12.0, channels: [3, 2], map, at: [10.0, 20.0, 100.0, 50.0] }] = &e[..] else { panic!("{e:?}") };
+        let [Effect::Displace(crate::display::Displacement { x: -12.0, y: -12.0, channels: [3, 2], map, at: [10.0, 20.0, 100.0, 50.0] })] = &e[..] else { panic!("{e:?}") };
         // Linear light's map isn't encoded: Skia reads it as numbers.
         let p = Picture::named(map).unwrap().unwrap();
         assert!(p.linear && p.raw, "{p:?}");
         let e = of(&format!(r#"{noise},{{"t":"feDisplacementMap","a":{{"in":"SourceGraphic","in2":"n","scale":5}}}}"#), r#","colorInterpolationFilters":"sRGB""#).unwrap();
-        let [Effect::Displace { map, .. }] = &e[..] else { panic!("{e:?}") };
+        let [Effect::Displace(crate::display::Displacement { map, .. })] = &e[..] else { panic!("{e:?}") };
         assert!(!Picture::named(map).unwrap().unwrap().linear);
         // No scale is no displacement.
         assert!(of(&format!(r#"{noise},{{"t":"feDisplacementMap","a":{{"in":"SourceGraphic","in2":"n"}}}}"#), "").unwrap().is_empty());
+        // A sticker's torn border: the alpha made thicker, displaced,
+        // flooded, under the picture.
+        let e = of(&format!(r##"{{"t":"feMorphology","a":{{"in":"SourceAlpha","operator":"dilate","radius":9,"result":"d"}}}},{noise},{{"t":"feDisplacementMap","a":{{"in":"d","in2":"n","scale":10,"result":"rough"}}}},{{"t":"feFlood","a":{{"floodColor":"#f7f4ec"}}}},{{"t":"feComposite","a":{{"in2":"rough","operator":"in","result":"border"}}}},{{"t":"feMerge","c":[{{"t":"feMergeNode","a":{{"in":"border"}}}},{{"t":"feMergeNode","a":{{"in":"SourceGraphic"}}}}]}}"##), r#","colorInterpolationFilters":"sRGB""#).unwrap();
+        assert!(matches!(&e[..], [Effect::Shadow { morph: Some(_), displace: Some(d), blur: 0.0, .. }] if d.x == 10.0), "{e:?}");
         // By the element's own picture, it stops.
         let e = of(r#"{"t":"feDisplacementMap","a":{"in":"SourceGraphic","in2":"SourceAlpha","scale":4}}"#, "").unwrap_err();
         assert!(e.contains("only by what noise and floods make"), "{e}");

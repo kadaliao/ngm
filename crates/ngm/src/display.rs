@@ -934,6 +934,10 @@ pub enum Effect {
         /// (Figma's `hardAlpha`): translucent content casts as if opaque.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         hard: bool,
+        /// What casts it displaced (after `morph`, before the blur): a
+        /// sticker's torn white border.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        displace: Option<Box<Displacement>>,
     },
     /// Each pixel's color through a matrix: rows for red, green and blue,
     /// each [r, g, b, offset], on display (sRGB-encoded) values, or linear
@@ -977,19 +981,30 @@ pub enum Effect {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         blue: Option<Transfer>,
     },
-    /// SVG's feDisplacementMap: each pixel taken from where the map moves
-    /// it, `x` across and `y` down (in the group's units) times the map's
-    /// channel (0 red to 3 alpha, `channels` for each way) less a half,
-    /// from the nearest pixel. The map is a filter's picture (`map`, a
-    /// `noise::Picture`'s name, its values unencoded) over `at` (x, y,
-    /// width, height in the group's units).
-    Displace {
-        x: f64,
-        y: f64,
-        channels: [u8; 2],
-        map: String,
-        at: [f64; 4],
-    },
+    /// SVG's feDisplacementMap.
+    Displace(Displacement),
+}
+
+/// SVG's feDisplacementMap: each pixel taken from where the map moves it,
+/// `x` across and `y` down (in the group's units) times the map's channel
+/// (0 red to 3 alpha, `channels` for each way) less a half, from the
+/// nearest pixel. The map is a filter's picture (`map`, a
+/// `noise::Picture`'s name, its values unencoded) over `at` (x, y, width,
+/// height in the group's units).
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+pub struct Displacement {
+    pub x: f64,
+    pub y: f64,
+    pub channels: [u8; 2],
+    pub map: String,
+    pub at: [f64; 4],
+}
+
+impl Displacement {
+    /// How far it can move the content.
+    pub fn reach(&self) -> f64 {
+        self.x.abs().max(self.y.abs()) / 2.0 + 1.0
+    }
 }
 
 /// Each channel (premultiplied) the most (`dilate`) or the least of it
@@ -1074,6 +1089,15 @@ pub fn tables(e: &Effect) -> Option<[[u8; 256]; 4]> {
     Some([of(red.as_ref().or(rgb.as_ref())), of(green.as_ref().or(rgb.as_ref())), of(blue.as_ref().or(rgb.as_ref())), of(alpha.as_ref())])
 }
 
+/// The displacement an effect makes or casts with.
+pub fn displacement(e: &Effect) -> Option<&Displacement> {
+    match e {
+        Effect::Displace(d) => Some(d),
+        Effect::Shadow { displace: Some(d), .. } => Some(d),
+        _ => None,
+    }
+}
+
 impl Effect {
     /// How far past the content this effect can paint.
     pub fn reach(&self) -> f64 {
@@ -1081,9 +1105,9 @@ impl Effect {
             Effect::Blur { radius } => radius * 1.5,
             Effect::Glow { radius, morph, .. } => radius * 1.5 + morph.map_or(0.0, |m| m.reach()),
             Effect::BlurBy { x, y } => x.max(*y) * 1.5,
-            Effect::Shadow { x, y, blur, morph, .. } => blur * 1.5 + x.abs().max(y.abs()) + morph.map_or(0.0, |m| m.reach()),
+            Effect::Shadow { x, y, blur, morph, displace, .. } => blur * 1.5 + x.abs().max(y.abs()) + morph.map_or(0.0, |m| m.reach()) + displace.as_ref().map_or(0.0, |d| d.reach()),
             Effect::Morph(m) => m.reach(),
-            Effect::Displace { x, y, .. } => x.abs().max(y.abs()) / 2.0 + 1.0,
+            Effect::Displace(d) => d.reach(),
             Effect::Color { .. } | Effect::Table { .. } => 0.0,
         }
     }

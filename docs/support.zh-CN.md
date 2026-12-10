@@ -85,7 +85,7 @@
 - 线性和径向渐变（支持焦点）、`<pattern>` 图案填充、裁剪路径、蒙版、`<use>`、`<symbol>` 和 `<image>`；`url(#id)` 和 `<use>` 指向的元素可以在页面上另一个 `<svg>` 里（包括隐藏的、专放定义的那种），和 Chromium 一样。
 - 路径、直线、折线和多边形上的标记（marker：箭头、顶点上的圆点）：随路径转向（`orient="auto"`、`auto-start-reverse`、固定角度），按描边宽度缩放或用用户单位，裁到自身框内或不裁，`context-fill` 和 `context-stroke`（`<use>` 画出的内容里也行），`paint-order: markers`。
 - 带 `<tspan>` 的文字（`<tspan>` 可以用 `x`、`y`、`dx`、`dy` 单独定位：分行、上标）、`text-anchor` 和 `dominant-baseline`，字体特性（`tabular-nums` 等）和可变字体设置同样生效。
-- 滤镜：模糊（两个方向可以各用各的模糊量）、发光和阴影（`feDropShadow`、用基本滤镜拼出的同样效果、Figma 导出的写法，一张图下面叠几层也行），内阴影（Figma 导出的写法），颜色矩阵（包括“粘滞”效果用的阈值矩阵），`feComponentTransfer`（色调分离、双色调、“粘滞”效果），`feMorphology`（加粗、变细；描边、带扩展的发光），CSS 的滤镜函数；`feTurbulence` 的噪声（胶片颗粒、纸张质感），可以直接用，也可以再过颜色矩阵、填色、合并和 `feBlend` 的各种模式；还能用 `feDiffuseLighting`、`feSpecularLighting`（平行光、点光源、聚光灯）给噪声打光，做出揉皱的纸、石头、浮雕；`feDisplacementMap` 可以用噪声或填色做置换贴图（水波、热浪、撕纸边、故障条纹）。
+- 滤镜：模糊（两个方向可以各用各的模糊量）、发光和阴影（`feDropShadow`、用基本滤镜拼出的同样效果、Figma 导出的写法，一张图下面叠几层也行），内阴影（Figma 导出的写法），颜色矩阵（包括“粘滞”效果用的阈值矩阵），`feComponentTransfer`（色调分离、双色调、“粘滞”效果），`feMorphology`（加粗、变细；描边、带扩展的发光），CSS 的滤镜函数；`feTurbulence` 的噪声（胶片颗粒、纸张质感），可以直接用，也可以再过颜色矩阵、填色、合并和 `feBlend` 的各种模式；还能用 `feDiffuseLighting`、`feSpecularLighting`（平行光、点光源、聚光灯）给噪声打光，做出揉皱的纸、石头、浮雕；`feDisplacementMap` 可以用噪声或填色做置换贴图（水波、热浪、撕纸边、故障条纹，以及垫在画面下面的贴纸撕边）。
 - 样式表规则和 Tailwind 类对 SVG 里的元素同样生效；CSS 变换以 `transform-origin` 为原点。
 
 ## 画布

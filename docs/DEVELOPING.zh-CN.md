@@ -257,7 +257,7 @@ python3 bench/compare.py Showcase --project bench/tailwind --frames 60
 
 接下来大概是 `min-`、`max-` 尺寸里的 `min-content` 等关键字，然后是下面其余各项。
 
-- SVG 滤镜：由另一个阴影投出的阴影或发光、内阴影以外的 `arithmetic`、`feTurbulence` 的噪声再做模糊、位移，或和元素自己的画面合在一起（置换贴图、按元素形状裁出的噪声）、给元素自己的画面打光（斜面浮雕）、用元素自己的画面做置换贴图（或在阴影和发光里做置换）、和元素自己的画面做 normal 以外的混合、不可分离的混合模式（hue、saturation、color、luminosity）、子区域、单独的 `feOffset`、让透明处变得可见的 `feFuncA`；`<svg>` 里的元素上和其他滤镜串在一起的 SVG 滤镜（`filter: url(#a) blur(2px)`）；两个方向模糊量不同的模糊（`stdDeviation="2 6"`）用作阴影的模糊，或用在旋转了非 90 度整数倍的盒子上；横竖缩放比例不同的盒子上的阴影或发光。都会让渲染停下并报错。
+- SVG 滤镜：由另一个阴影投出的阴影或发光、内阴影以外的 `arithmetic`、`feTurbulence` 的噪声再做模糊、位移，或和元素自己的画面合在一起（置换贴图、按元素形状裁出的噪声）、给元素自己的画面打光（斜面浮雕）、用元素自己的画面做置换贴图（或一个滤镜里用两张贴图、在发光里做置换）、和元素自己的画面做 normal 以外的混合、不可分离的混合模式（hue、saturation、color、luminosity）、子区域、单独的 `feOffset`、让透明处变得可见的 `feFuncA`；`<svg>` 里的元素上和其他滤镜串在一起的 SVG 滤镜（`filter: url(#a) blur(2px)`）；两个方向模糊量不同的模糊（`stdDeviation="2 6"`）用作阴影的模糊，或用在旋转了非 90 度整数倍的盒子上；横竖缩放比例不同的盒子上的阴影或发光。都会让渲染停下并报错。
 - 画布上：带虚线的 `strokeText`（Vello 不给字形描虚线）；字号或字重相对画布元素而定的字体（`em`、`%`、`larger`、`bolder`），或带 small-caps、stretch、从右到左的文字；画在画布上的 SVG 图片或 ImageBitmap（`drawImage`）、SVG 滤镜（`url()`）、`isPointInPath`，以及 `clip()` 内的 `source-in`、`source-out` 或 `destination-atop`：都会让渲染停下并报错。读回像素做不到。Chromium 的解码缓存会跨帧保留图片的上传结果（`canvas.js` `uploadFor`）；ngm 每帧都会忘掉，所以在 Chromium 里复用前面帧上传结果的那次绘制，在 ngm 里会按该帧第一次绘制它来画。
 - 作用于 `list-item` 的 `counter-reset`、`-increment` 或 `-set`（它们会给列表项重新编号）、其他计数样式的计数器、`content` 里的图片、`::first-line`、浮动的 `::first-letter`（首字下沉，要靠浮动）、`initial-letter`、英语以外的 `lang` 的引号：都会让渲染停下并报错。图片列表标记（`list-style-image`）、其他计数器样式（armenian、cjk……）、从右到左、伪元素上的列表标记，以及找不到第一行的列表项外侧的标记（以 flex 盒子或图片开头，或者只有空块的项）也一样。
 - `subgrid` 和 `masonry`（Taffy 都没有）；会让渲染停下并报错。
