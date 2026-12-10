@@ -16,12 +16,13 @@
 - [内联 SVG](#内联-svg)
 - [画布](#画布)
 - [视频和声音](#视频和声音)
+- [代码里的页面](#代码里的页面)
 - [哪些情况会停下渲染](#哪些情况会停下渲染)
 - [测试](#测试)
 
 ## 样式和层叠
 
-- 样式表来源：CSS 文件、CSS modules、`<style>` 元素、`<link rel="stylesheet">`（写在组件里，或由代码加到 `document.head`）、Tailwind 3 和 4、内联样式。用 `<link>` 或 `@import` 引入的样式表取不到时，渲染会停下并报错。
+- 样式表来源：CSS 文件、CSS modules、`<style>` 元素、`<link rel="stylesheet">`（写在组件里，或由代码加到 `document.head`）、代码写进样式表的规则（`insertRule`，styled-components 和 emotion 就是这么写的）、Tailwind 3 和 4、内联样式。用 `<link>` 或 `@import` 引入的样式表取不到时，渲染会停下并报错。
 - 选择器：`:is`、`:where`、`:not`、`:has`、`:nth-child`、属性选择器、组合符；优先级、`@layer`、`!important`、嵌套、`@media`（按视频尺寸判断）、`@supports`、`@import`、`@property`。
 - 颜色：颜色名、十六进制、`rgb()`、`hsl()`、`oklch()`、`color-mix()` 等；`calc()`、`min()`、`max()`、`clamp()`；自定义属性和 `var()`。
 - 长度单位：`px`、`em`、`rem`、`%`、视口单位（`vw`、`vh`、`vmin`、`vmax`，以及带 `s`、`l`、`d` 前缀的写法）、`pt`、`pc`、`in`、`cm`、`mm`、`Q`，还有跟字体走的 `ch` 和 `ex`，数值和 Chromium 量出来的一致。其余单位（`lh`、`cap`、`ic`、`cqw` 等）会让渲染停下。
@@ -110,13 +111,24 @@
 
 ngm 能写出的格式（见[输出](guide.zh-CN.md#输出)）：MP4 里的 H.264 或 HEVC，`.mov` 里的 ProRes 或 HEVC，GIF，PNG 帧和静帧；声音都是 AAC。加 `--transparent` 时：ProRes 4444、带 alpha 的 HEVC、GIF、PNG。VP8 或 VP9（WebM）、AV1 和单独的音频还不能写：路径或 `--codec` 要求这些时会报错。
 
+## 代码里的页面
+
+代码看到的页面和浏览器里一样，库常用的这些都有：
+
+- 通过 ref 拿到的元素，属性和内联样式是活的；节点树（`children`、`childNodes`、`parentNode`、兄弟节点）、`querySelector()` 和 `querySelectorAll()`、`matches()`、`closest()`、`getElementById()`；创建、移动元素、文本和片段。
+- 以字符串给出的 HTML（`dangerouslySetInnerHTML`、`innerHTML`），按 Chromium 的规则解析：KaTeX、shiki、代码高亮库、markdown 生成的就是这种。里面的脚本不会执行。
+- `getComputedStyle()`：`width`、`height`、内边距和边框按布局结果给；关键字、数字、颜色（`rgb()` 形式）、长度（换算成 px）和自定义属性按层叠结果给。
+- `window` 是一个和视频一样大的页面：`innerWidth`、`innerHeight`、`devicePixelRatio`（1）、`matchMedia()`（浅色模式，没有减少动效）、`navigator`。事件监听照收，但永远不会触发：页面不会缩放、滚动或被点击。
+- Portal（`createPortal`）渲染到给定的元素里。代码加到 `document.body` 里的元素排在合成后面，和页面上一样：放在画面里就画出来；为量文字放到画面外很远的元素看不见。
+- 给读屏软件准备的隐藏文字（绝对定位盒子上的 `clip: rect(0 0 0 0)` 或 `clip-path: inset(50%)`，KaTeX 的 MathML）不画。
+
 ## 哪些情况会停下渲染
 
 遇到下面这些，渲染会停下并报错，说明是什么、在哪里。大多数已在计划中，属于 Remotion 的部分（见“代码”）除外：ngm 保留 Remotion 的核心 API，不再往下跟。不会用错误的画法代替。
 
 **布局和 CSS**
 
-- 浮动、多栏布局、`subgrid`、`masonry`。
+- 浮动、多栏布局、表格（`display: table` 等）、`subgrid`、`masonry`；MathML。
 - 断词连字符（在软连字符处断行、`hyphens: auto`）；`min-` 和 `max-` 尺寸里的 `min-content` 等关键字。
 - `content` 里的图片，`::first-line`，浮动的 `::first-letter`（首字下沉），`initial-letter`；其他计数样式（armenian、cjk……）的列表标记和计数器，图片形式的列表标记；对 list-item 计数器用 `counter-reset` 等（给列表项重新编号）。
 - `preserve-3d` 里互相穿插的盒子；透视中跑到观察者身后的盒子。
@@ -141,12 +153,12 @@ ngm 能写出的格式（见[输出](guide.zh-CN.md#输出)）：MP4 里的 H.26
 
 **代码**
 
-- 在页面里量 `<svg>` 里面的元素（对 `<rect>` 调 `getBoundingClientRect()`）、编组或文字的 `getBBox`、`getComputedTextLength`、里面没有文字的行内元素；尺寸写成百分比或 `em` 的 SVG 图形的长度和包围盒；`element.animate()`；滚动。
+- 在页面里量 `<svg>` 里面的元素（对 `<rect>` 调 `getBoundingClientRect()`）、编组或文字的 `getBBox`、`getComputedTextLength`、里面没有文字的行内元素；尺寸写成百分比或 `em` 的 SVG 图形的长度和包围盒；`element.animate()`；滚动元素。
+- 用 `getComputedStyle()` 读 ngm 还算不出的值（变换、阴影、百分比），或读 `<svg>` 里元素的样式；`querySelector()` 里的 `:has()`。
 - 不打算做：除 `@remotion/transitions`、`@remotion/google-fonts` 和 `@remotion/fonts` 以外的 `@remotion/*`
   包；转场里 fade、slide、wipe、flip、clock-wipe、iris、none 以外的效果（可以写成自定义
   presentation），以及 `motionBlur`。
-- 代码加到 `document.body` 或 `document.head` 里的元素，样式表（`<style>`、`<link>`）除外：它们不属于合成。这样加进去的
-  `<script>` 不会执行。
+- 代码加到 `document.head` 里的元素，样式表（`<style>`、`<link>`）除外；加到页面里的 `<script>`（不会执行）。
 - 不打算做：`Easing.spring({ allowTail: true })`、`Interactive.withSchema()`（Remotion 已弃用，改用
   `Interactive.create()`）。
 

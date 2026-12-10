@@ -1786,6 +1786,15 @@ pub struct Measured {
     /// client rects); None for a box.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lines: Option<Vec<[f64; 4]>>,
+    /// Its computed style as getComputedStyle() gives it, when asked for
+    /// (`STYLED`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+thread_local! {
+    /// Whether a page measured carries each box's computed style.
+    pub static STYLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A page measured: its numbered elements' boxes, and those with none,
@@ -2016,6 +2025,7 @@ impl Lowering<'_, '_> {
                             parent: self.offset_parent(s, host),
                             fixed: false,
                             lines: Some(lines.iter().map(|r| page(m, *r)).collect()),
+                            style: STYLED.get().then(|| s.resolved(self.viewport)),
                         });
                     }
                 }
@@ -2045,6 +2055,7 @@ impl Lowering<'_, '_> {
                 parent: self.offset_parent(s, host),
                 fixed: matches!(s.get("position"), Some("fixed")),
                 lines: None,
+                style: STYLED.get().then(|| s.resolved(self.viewport)),
             });
         }
         for &c in &item.children {

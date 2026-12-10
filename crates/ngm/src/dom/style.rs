@@ -16,6 +16,34 @@ use super::css::{self, Length, Rgba, Shadow, Units};
 use crate::display::{Breaks, Indent, Leading, LineBreak, LineStyle, OverflowWrap, Thickness, WordBreak, WrapStyle};
 use super::sheet::Registered;
 
+/// Whether `clip: rect(top, right, bottom, left)` leaves nothing: its
+/// bottom at or above its top, or its right at or left of its left.
+fn clipped_away(clip: &str, u: &Units) -> bool {
+    let Some(inside) = clip.trim().strip_prefix("rect(").and_then(|r| r.strip_suffix(')')) else { return false };
+    let parts: Vec<&str> = if inside.contains(',') { css::split(inside, ',') } else { css::split(inside, ' ') };
+    let px: Vec<Option<f32>> = parts.iter().map(|p| css::length(p.trim()).filter(|l| !matches!(l, Length::Auto | Length::Percent(_))).and_then(|l| l.px(u, 0.0))).collect();
+    match px.as_slice() {
+        [Some(t), Some(r), Some(b), Some(l)] => b <= t || r <= l,
+        _ => false,
+    }
+}
+
+/// Whether `clip-path: inset()` in percentages leaves nothing: its top
+/// and bottom, or its left and right, adding up to 100% or more.
+fn inset_away(clip: &str) -> bool {
+    let Some(inside) = clip.trim().strip_prefix("inset(").and_then(|r| r.strip_suffix(')')) else { return false };
+    let lengths: Vec<&str> = css::split(inside.split(" round ").next().unwrap_or(""), ' ');
+    let pct: Vec<Option<f32>> = lengths.iter().map(|p| p.trim().strip_suffix('%').and_then(|n| n.parse().ok())).collect();
+    let [t, r, b, l] = match pct.as_slice() {
+        [Some(a)] => [*a; 4],
+        [Some(a), Some(b)] => [*a, *b, *a, *b],
+        [Some(a), Some(b), Some(c)] => [*a, *b, *c, *b],
+        [Some(a), Some(b), Some(c), Some(d)] => [*a, *b, *c, *d],
+        _ => return false,
+    };
+    t + b >= 100.0 || l + r >= 100.0
+}
+
 /// Properties React writes as bare numbers, without "px".
 const UNITLESS: &[&str] = &[
     "animationIterationCount", "aspectRatio", "borderImageOutset", "borderImageSlice", "borderImageWidth", "boxFlex",
@@ -1676,6 +1704,11 @@ impl Computed {
         // A box taken out of the flow is a block.
         let out_of_flow = matches!(get("position"), Some("absolute" | "fixed"));
         let display = match display {
+            // Clipped to nothing (`clip: rect(0, 0, 0, 0)`, `clip-path:
+            // inset(50%)`: how screen-reader-only text and KaTeX's MathML
+            // are hidden): nothing of it is drawn, and out of the flow it
+            // moves nothing else.
+            _ if out_of_flow && (get("clip").is_some_and(|c| clipped_away(c, &units)) || get("clipPath").is_some_and(inset_away)) => Display::None,
             Display::Inline | Display::InlineBlock if out_of_flow => Display::Block,
             d => d,
         };
@@ -2047,6 +2080,78 @@ impl Computed {
             })
             .collect();
         (!pairs.is_empty()).then(|| pairs.join(", "))
+    }
+
+    /// What getComputedStyle() reads of it, as Chromium writes values
+    /// back: lengths in px, colors as rgb(), keywords and numbers as they
+    /// are; its custom properties as given. What would need more to
+    /// resolve (a percentage, a transform, a shadow) is left out, and
+    /// asking for it stops the render.
+    pub fn resolved(&self, viewport: (f32, f32)) -> Map<String, Value> {
+        let u = self.units(viewport);
+        let number = |v: f32| {
+            let v = (v * 1000.0).round() / 1000.0;
+            if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") }
+        };
+        let rgb = |c: Rgba| {
+            let [r, g, b, a] = c.map(|x| x.clamp(0.0, 1.0));
+            let byte = |x: f32| (x * 255.0).round() as u8;
+            if a >= 1.0 { format!("rgb({}, {}, {})", byte(r), byte(g), byte(b)) } else { format!("rgba({}, {}, {}, {})", byte(r), byte(g), byte(b), number(a)) }
+        };
+        let mut out = Map::new();
+        for (k, v) in &self.decls {
+            let v = v.trim();
+            let value = if k.ends_with("olor") || k == "fill" || k == "stroke" {
+                if v == "currentcolor" || v == "currentColor" { Some(rgb(self.color)) } else { css::color(v).map(rgb) }
+            } else if !v.bytes().any(|b| b.is_ascii_digit()) {
+                (!v.contains('(')).then(|| v.to_string())
+            } else if v.parse::<f64>().is_ok() {
+                Some(v.to_string())
+            } else if !v.contains(' ') && !v.ends_with('%') {
+                css::length(v).and_then(|l| l.px(&u, 0.0)).map(|px| format!("{}px", number(px)))
+            } else {
+                None
+            };
+            if let Some(value) = value {
+                out.insert(k.clone(), Value::String(value));
+            }
+        }
+        for (k, v) in self.vars.iter() {
+            out.insert(k.clone(), Value::String(v.trim().to_string()));
+        }
+        let display = match self.display {
+            Display::None => "none",
+            Display::Contents => "contents",
+            Display::Block => "block",
+            Display::Inline => "inline",
+            Display::InlineBlock => "inline-block",
+            Display::Flex if self.atomic => "inline-flex",
+            Display::Flex => "flex",
+            Display::Grid if self.atomic => "inline-grid",
+            Display::Grid => "grid",
+        };
+        let leading = match self.leading {
+            Leading::Normal => "normal".to_string(),
+            Leading::Times(t) => format!("{}px", number(t * self.font_size)),
+            Leading::Px(px) => format!("{}px", number(px)),
+        };
+        for (k, v) in [
+            ("display", display.to_string()),
+            ("color", rgb(self.color)),
+            ("fontSize", format!("{}px", number(self.font_size))),
+            ("fontFamily", self.font_family.to_string()),
+            ("fontWeight", number(self.font_weight)),
+            ("fontStyle", (if self.italic { "italic" } else { "normal" }).to_string()),
+            ("lineHeight", leading),
+            ("letterSpacing", if self.letter_spacing == 0.0 { "normal".to_string() } else { format!("{}px", number(self.letter_spacing)) }),
+            ("textAlign", self.text_align.to_string()),
+            ("textTransform", self.text_transform.to_string()),
+            ("visibility", (if self.visible { "visible" } else { "hidden" }).to_string()),
+            ("opacity", number(self.opacity)),
+        ] {
+            out.insert(k.to_string(), Value::String(v));
+        }
+        out
     }
 
     pub fn units(&self, viewport: (f32, f32)) -> Units {

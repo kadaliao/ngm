@@ -1,12 +1,12 @@
 // A React renderer whose host instances are elements (element.js: type,
-// live props and inline style, children) and { text } for text. Once a
+// live props and inline style, children) and text nodes. Once a
 // frame is committed the tree is turned into JSON for the renderer (see
 // `serialize`).
 
 import { createContext } from "react";
 import Reconciler from "react-reconciler";
 import { CanvasElement, ImageElement } from "./canvas.js";
-import { Element, body, changed, deliverResizes, head, laidOut, roots } from "./element.js";
+import { Element, Root, SheetElement, TextNode, body, changed, deliverResizes, head, laidOut, roots } from "./element.js";
 import { CLOCK } from "./video.js";
 import { DefaultEventPriority, LegacyRoot } from "react-reconciler/constants";
 
@@ -32,28 +32,46 @@ const config = {
   NotPendingTransition: null,
   HostTransitionContext: createContext(null),
 
-  createInstance: (type, props) => (type === "canvas" ? new CanvasElement(props) : type === "img" ? new ImageElement(props) : new Element(type, props)),
-  createTextInstance: (text) => ({ text }),
-  appendInitialChild: (parent, child) => parent.children.push(child),
+  createInstance: (type, props) =>
+    type === "canvas" ? new CanvasElement(props) : type === "img" ? new ImageElement(props) : type === "style" || type === "link" ? new SheetElement(type, props) : new Element(type, props),
+  createTextInstance: (text) => new TextNode(text),
+  appendInitialChild: (parent, child) => {
+    parent.__nodes.push(child);
+    child.__parent = parent;
+  },
   appendChild: (parent, child) => {
-    remove(parent.children, child);
-    parent.children.push(child);
+    remove(parent.__nodes, child);
+    parent.__nodes.push(child);
+    child.__parent = parent;
   },
   appendChildToContainer: (container, child) => {
-    remove(container.children, child);
-    container.children.push(child);
+    remove(container.__nodes, child);
+    container.__nodes.push(child);
+    child.__parent = container;
   },
-  insertBefore: (parent, child, before) => insert(parent.children, child, before),
-  insertInContainerBefore: (container, child, before) => insert(container.children, child, before),
-  removeChild: (parent, child) => remove(parent.children, child),
-  removeChildFromContainer: (container, child) => remove(container.children, child),
+  insertBefore: (parent, child, before) => {
+    insert(parent.__nodes, child, before);
+    child.__parent = parent;
+  },
+  insertInContainerBefore: (container, child, before) => {
+    insert(container.__nodes, child, before);
+    child.__parent = container;
+  },
+  removeChild: (parent, child) => {
+    remove(parent.__nodes, child);
+    child.__parent = null;
+  },
+  removeChildFromContainer: (container, child) => {
+    remove(container.__nodes, child);
+    child.__parent = null;
+  },
   commitUpdate: (instance, type, oldProps, newProps) => instance.__update(oldProps, newProps),
   commitTextUpdate: (instance, oldText, newText) => {
     instance.text = newText;
   },
   resetTextContent() {},
   clearContainer: (container) => {
-    container.children = [];
+    container.__nodes = [];
   },
   hideInstance: (instance) => {
     instance.hidden = true;
@@ -124,7 +142,7 @@ const raise = () => {
 
 /** A place to render into, kept across frames like a browser tab. */
 export function createRoot() {
-  const container = { children: [] };
+  const container = new Root();
   roots.push(container);
   const root = reconciler.createContainer(container, LegacyRoot, null, false, null, "", uncaught, caught, recoverable, null);
   // Updates made since (a state set in an effect, or when data arrived),
@@ -172,7 +190,7 @@ function serializeNode(node, out, numbered) {
   // a clock inside hasn't stamped.
   if (node.type === CLOCK) {
     const start = out.length;
-    for (const child of node.children) serializeNode(child, out, numbered);
+    for (const child of node.__nodes) serializeNode(child, out, numbered);
     for (let i = start; i < out.length; i++) if (typeof out[i] === "object" && out[i].k === undefined) out[i].k = node.props.time;
     return;
   }
@@ -201,7 +219,11 @@ function serializeNode(node, out, numbered) {
   // A canvas's bitmap: its size and what is drawn on it.
   if (node instanceof CanvasElement) element.v = node.__serialized;
   const children = [];
-  for (const child of node.children) serializeNode(child, children, numbered);
+  // A <style> whose sheet code has written to is its rules.
+  const css = node.__sheetText?.();
+  if (typeof css === "string") {
+    if (css) children.push(css);
+  } else for (const child of node.__nodes) serializeNode(child, children, numbered);
   if (children.length) element.c = children;
   if (numbered) numbered.ends[element.i] = numbered.nodes.length;
   out.push(element);
@@ -216,18 +238,19 @@ const REPLACED = new Set(["canvas", "video", "audio", "img", "iframe", "object",
  */
 let measured = null;
 laidOut.measure = () => {
-  if (measured?.changes === laidOut.changes) return measured;
-  const page = { changes: laidOut.changes, boxes: new Map(), numbered: new Set(), unboxed: new Set(), inSvg: new Set() };
+  if (measured?.changes === laidOut.changes && measured.styled === laidOut.styled) return measured;
+  const page = { changes: laidOut.changes, styled: laidOut.styled, boxes: new Map(), numbered: new Set(), unboxed: new Set(), inSvg: new Set() };
   for (const container of roots) {
     if (!container.viewport) continue;
     const out = [];
     for (const place of [head, body]) {
-      for (const child of place.children) if (child.type === "style" || child.type === "link") serializeNode(child, out);
+      for (const child of place.__nodes) if (SHEETS.has(child.type)) serializeNode(child, out);
     }
     const numbered = { nodes: [], ends: [] };
-    for (const child of container.children) serializeNode(child, out, numbered);
+    for (const child of container.__nodes) serializeNode(child, out, numbered);
+    for (const child of body.__nodes) if (!SHEETS.has(child.type)) serializeNode(child, out, numbered);
     const { nodes, ends } = numbered;
-    const laid = JSON.parse(globalThis.__ngm_layout(JSON.stringify(out), container.viewport[0], container.viewport[1]));
+    const laid = JSON.parse(globalThis.__ngm_layout(JSON.stringify(out), container.viewport[0], container.viewport[1], laidOut.styled));
     for (const node of nodes) page.numbered.add(node);
     const inside = (i, set) => {
       for (let k = i + 1; k < ends[i]; k++) set.add(nodes[k]);
@@ -256,8 +279,12 @@ laidOut.measure = () => {
 export function serialize(container) {
   const out = [];
   for (const place of [head, body]) {
-    for (const child of place.children) if (child.type === "style" || child.type === "link") serializeNode(child, out);
+    for (const child of place.__nodes) if (SHEETS.has(child.type)) serializeNode(child, out);
   }
-  for (const child of container.children) serializeNode(child, out);
+  for (const child of container.__nodes) serializeNode(child, out);
+  // What code added to the body comes after the composition.
+  for (const child of body.__nodes) if (!SHEETS.has(child.type)) serializeNode(child, out);
   return JSON.stringify(out);
 }
+
+const SHEETS = new Set(["style", "link"]);

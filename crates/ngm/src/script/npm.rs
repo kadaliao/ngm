@@ -129,24 +129,29 @@ fn exports_target(exports: &Value, subpath: &str, kind: Kind) -> Option<Option<S
 
 /// What a map of subpaths (`exports`, `imports`) gives for one: its own
 /// key's target, else that of the pattern or folder with the longest
-/// prefix.
+/// prefix, and of those the longest key (Node's `PATTERN_KEY_COMPARE`:
+/// `"./*.css"` before `"./*"`, as @fontsource's `700.css` needs).
 fn map_target(map: &serde_json::Map<String, Value>, subpath: &str, kind: Kind) -> Option<String> {
     if let Some(target) = map.get(subpath) {
         return pick(target, kind, None);
     }
     // Patterns: "./*": "./dist/*.js", and folders: "./lib/": "./lib/".
-    let mut best: Option<(usize, &Value, String)> = None;
+    let mut best: Option<((usize, usize), &Value, String)> = None;
     for (key, target) in map {
         if let Some(star) = key.find('*') {
             let (prefix, suffix) = (&key[..star], &key[star + 1..]);
             if subpath.starts_with(prefix) && subpath.ends_with(suffix) && subpath.len() >= prefix.len() + suffix.len() {
                 let matched = subpath[prefix.len()..subpath.len() - suffix.len()].to_string();
-                if best.as_ref().is_none_or(|(len, _, _)| prefix.len() > *len) {
-                    best = Some((prefix.len(), target, matched));
+                let rank = (star + 1, key.len());
+                if best.as_ref().is_none_or(|(r, _, _)| rank > *r) {
+                    best = Some((rank, target, matched));
                 }
             }
-        } else if key.ends_with('/') && subpath.starts_with(key.as_str()) && best.as_ref().is_none_or(|(len, _, _)| key.len() > *len) {
-            best = Some((key.len(), target, format!("\u{0}{}", &subpath[key.len()..])));
+        } else if key.ends_with('/') && subpath.starts_with(key.as_str()) {
+            let rank = (key.len(), key.len());
+            if best.as_ref().is_none_or(|(r, _, _)| rank > *r) {
+                best = Some((rank, target, format!("\u{0}{}", &subpath[key.len()..])));
+            }
         }
     }
     best.and_then(|(_, target, matched)| pick(target, kind, Some(&matched)))
@@ -581,6 +586,10 @@ mod tests {
         assert_eq!(exports_target(&e, "./icons/check", Kind::Import), Some(Some("./dist/icons/check.js".into())));
         assert_eq!(exports_target(&e, "./nope", Kind::Import), Some(None));
         assert_eq!(exports_target(&json!("./main.js"), ".", Kind::Import), Some(Some("./main.js".into())));
+        // Of patterns with the same prefix, the longer key: @fontsource's.
+        let e = json!({ ".": "./index.css", "./*": { "sass": "./*.css", "default": "./*.css" }, "./*.css": { "sass": "./*.css", "default": "./*.css" } });
+        assert_eq!(exports_target(&e, "./700.css", Kind::Import), Some(Some("./700.css".into())));
+        assert_eq!(exports_target(&e, "./700", Kind::Import), Some(Some("./700.css".into())));
     }
 
     #[test]

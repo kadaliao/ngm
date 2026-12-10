@@ -48,6 +48,8 @@ crates/ngm/src/
     mod.rs           把序列化后的 React 树降为盒子；<video>、媒体提示
     sheet.rs select.rs  样式表、选择器、层叠
     animate.rs       按视频时钟跑的 CSS 动画：时间、缓动、数值插值
+    html.rs          以字符串给出的 HTML（dangerouslySetInnerHTML）解析成
+                     元素（html5ever），在读页面之前
     generated.rs     作为元素的 ::before 和 ::after、content、引号
     list.rs          列表标记：计数器样式、项目符号的几何
     style.rs         计算样式；UA 默认值；font-family 映射；
@@ -76,8 +78,10 @@ crates/ngm/src/
                      aac.rs（AudioToolbox）
   preview.rs .html   `ngm preview`：只用 std 的 HTTP 服务器和页面
 runtime/src/         嵌入的 JS：host.js（React reconciler 的 host）、
-                     element.js（ref 拿到的东西：活的属性和样式、排版后的
-                     位置；ResizeObserver）、
+                     element.js（代码看到的页面：属性和样式是活的元素、
+                     节点树、选择器、排版后的位置、getComputedStyle、
+                     head 和 body 里的东西、样式表的规则、window；
+                     ResizeObserver）、
                      index.js（合成、帧）、video.js（Remotion API）、
                      fonts.js、draw.js、canvas.js（<canvas> 和它的 2D
                      上下文，保存为渲染器的节点）

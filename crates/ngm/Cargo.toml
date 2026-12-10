@@ -43,6 +43,8 @@ wuff = "0.2.10"
 base64 = "0.23"
 roxmltree = "0.21"
 icu_properties = "2.4"
+html5ever = "0.40"
+markup5ever_rcdom = "0.40"
 
 [build-dependencies]
 cc = "1"

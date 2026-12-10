@@ -22,6 +22,7 @@ pixel. The current difference for each is in
 - [Inline SVG](#inline-svg)
 - [Canvas](#canvas)
 - [Video and sound](#video-and-sound)
+- [The page from code](#the-page-from-code)
 - [What stops a render](#what-stops-a-render)
 - [Tests](#tests)
 
@@ -29,8 +30,9 @@ pixel. The current difference for each is in
 
 - Sheets from CSS files, CSS modules, `<style>` elements, `<link
   rel="stylesheet">` (in a component, or added to `document.head` by code),
-  Tailwind 3 and 4, and inline styles. A sheet that is linked or imported
-  and can't be had stops the render.
+  rules code writes into a sheet (`insertRule`, as styled-components and
+  emotion do), Tailwind 3 and 4, and inline styles. A sheet that is linked
+  or imported and can't be had stops the render.
 - Selectors: `:is`, `:where`, `:not`, `:has`, `:nth-child`, attributes,
   combinators; specificity, `@layer`, `!important`, nesting, `@media`
   (against the video's size), `@supports`, `@import`, `@property`.
@@ -238,6 +240,32 @@ AAC. With `--transparent`: ProRes 4444, HEVC with alpha, GIFs, PNGs. Not
 VP8 or VP9 (WebM), AV1 or audio alone: asked for by the path or
 `--codec`, they are an error.
 
+## The page from code
+
+Code sees the page as a browser's, for what libraries reach for:
+
+- Elements through refs, their attributes and inline style live; the tree
+  (`children`, `childNodes`, `parentNode`, siblings), `querySelector()`
+  and `querySelectorAll()`, `matches()`, `closest()`,
+  `getElementById()`; elements, text and fragments made and moved.
+- HTML given as a string (`dangerouslySetInnerHTML`, `innerHTML`),
+  parsed as Chromium parses it: what KaTeX, shiki, highlighters and
+  markdown make. Scripts in it aren't run.
+- `getComputedStyle()`: `width`, `height`, padding and borders as laid
+  out, and keywords, numbers, colors (as `rgb()`), lengths (in px) and
+  custom properties as the cascade has them.
+- The window as a page the video's size: `innerWidth`, `innerHeight`,
+  `devicePixelRatio` (1), `matchMedia()` (light mode, no reduced
+  motion), `navigator`. Listeners are taken and never called: nothing
+  is resized, scrolled or clicked.
+- Portals (`createPortal`) render into the element given. What code adds
+  to `document.body` is laid out after the composition, as in the page:
+  drawn where it is placed on the frame; an element put far off it to
+  measure text with isn't seen.
+- Text hidden for screen readers (`clip: rect(0 0 0 0)` or `clip-path:
+  inset(50%)` on an absolutely positioned box, KaTeX's MathML) isn't
+  drawn.
+
 ## What stops a render
 
 These stop the render with an error that names what and where. Most are
@@ -246,7 +274,8 @@ core API and doesn't follow it further. None is drawn wrong instead.
 
 **Layout and CSS**
 
-- Floats, multi-column layout, `subgrid`, `masonry`.
+- Floats, multi-column layout, tables (`display: table` and the rest),
+  `subgrid`, `masonry`; MathML.
 - Hyphenation (a line broken at a soft hyphen, `hyphens: auto`);
   `min-content` and other keywords in `min-` and `max-` sizes.
 - Pictures in `content`, `::first-line`, a floated `::first-letter` (a
@@ -299,14 +328,16 @@ core API and doesn't follow it further. None is drawn wrong instead.
   (`getBoundingClientRect()` of a `<rect>`), `getBBox` of a group or
   text, `getComputedTextLength`, an inline element with no text in it;
   an SVG shape's length or box where its sizes are percentages or `em`;
-  `element.animate()`; scrolling.
+  `element.animate()`; scrolling an element.
+- `getComputedStyle()` of what ngm doesn't resolve yet (a transform, a
+  shadow, a percentage), of an element inside an `<svg>`; `:has()` in
+  `querySelector()`.
 - Not planned: `@remotion/*` packages other than
   `@remotion/transitions`, `@remotion/google-fonts` and `@remotion/fonts`;
   of the transitions, a presentation other than fade, slide, wipe, flip,
   clock-wipe, iris and none (write it as a custom one), and `motionBlur`.
-- Elements that code adds to `document.body` or `document.head`, other
-  than style sheets (`<style>`, `<link>`): they aren't part of the
-  composition. A `<script>` added that way isn't run.
+- Elements that code adds to `document.head` other than style sheets
+  (`<style>`, `<link>`); a `<script>` added to the page (it isn't run).
 - Not planned: `Easing.spring({ allowTail: true })`,
   `Interactive.withSchema()` (deprecated in Remotion; use
   `Interactive.create()`).

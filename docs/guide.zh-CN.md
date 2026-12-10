@@ -345,6 +345,8 @@ return <div ref={ref} style={{ width: "60%" }}><Chart width={width} /></div>;
 
 页面没变的时候，多次读取只排一次版；能用视频的宽高算出尺寸的地方，还是直接算。
 
+页面的其他部分代码也能用，和库预期的一样：节点树（`children`、`parentNode`、`querySelector()`、`closest()`）、`getComputedStyle()`、和视频一样大并带 `matchMedia()` 的 `window`、portal，以及 CSS-in-JS 写进样式表的规则，所以 styled-components 和 emotion 能用。以字符串给出的 HTML（`dangerouslySetInnerHTML`）按浏览器的规则解析。详见[支持情况](support.zh-CN.md#代码里的页面)。
+
 SVG 图形（`<path>`、`<circle>`、`<rect>`、`<line>`、`<polyline>`、`<polygon>`、`<ellipse>`）按它自己的几何来量：`getTotalLength()`、`getPointAtLength()` 和 `getBBox()` 都能用，所以可以把 `strokeDasharray` 设成线的长度，让线一点点画出来。以下情况会让渲染停下并报错：在页面里量 `<svg>` 里面的元素（对 `<rect>` 调 `getBoundingClientRect()`；改成量 `<svg>` 本身）、编组或文字的 `getBBox`、里面没有文字的行内元素、尺寸写成百分比或 `em` 的图形、`element.animate()` 和滚动。
 
 ## 遇到不支持的内容时

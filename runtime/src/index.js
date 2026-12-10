@@ -202,10 +202,15 @@ globalThis.__ngm_pending = () => pendingRenders().join(", ");
 
 // ---------------------------------------------------------------- builtins
 
-// What react-dom gives code that only needs its helpers: portals render
-// in place (there is one page), updates are already synchronous.
+// What react-dom gives code that only needs its helpers: a portal's
+// children go into the element given (React's own portals), updates are
+// already synchronous.
+const PORTAL = Symbol.for("react.portal");
 export const reactDom = {
-  createPortal: (children) => children,
+  createPortal: (children, container, key = null) => {
+    if (!container || !Array.isArray(container.__nodes)) throw new TypeError("createPortal(): the container must be an element (document.body, or one from a ref or document.createElement())");
+    return { $$typeof: PORTAL, key: key === null ? null : String(key), children, containerInfo: container, implementation: null };
+  },
   flushSync: (f) => f?.(),
   unstable_batchedUpdates: (f, a) => f(a),
   findDOMNode: () => null,

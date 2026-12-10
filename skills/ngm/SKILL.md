@@ -139,7 +139,7 @@ nothing in a video.
 |---|---|
 | `@remotion/*` packages other than `transitions`, `google-fonts` and `fonts` (`paths`, `shapes`, `noise`, `media-utils`, `motion-blur`, `three`, `lottie`…) | the SVG or the arithmetic in the project's own code (next section) |
 | `getBBox` of a group or text, `getBoundingClientRect()` of an element inside an `<svg>` | `getBoundingClientRect()` of the `<svg>`, or of an HTML element holding the text; a shape's own `getBBox()`; sizes from constants and `useVideoConfig()` |
-| Floats, multi-column layout, `subgrid` | flex or grid |
+| Floats, multi-column layout, tables (`<table>`, `display: table`), `subgrid` | flex or grid (a table as a grid of cells) |
 | Form controls; a `<button>` with no background or border of its own | a `<div>` styled as the control, or the button with its own background or border |
 | `font-family: -apple-system` alone | `system-ui` (headless Chromium doesn't know `-apple-system` either) |
 | `counter-reset` of `list-item`, counter styles beyond decimal, roman, alpha and greek, `::first-line`, a floated `::first-letter` (drop cap), `initial-letter`, `hyphens: auto` | a counter of your own, the number as text; a big `::first-letter` in the line, or the letter as a flex item beside the paragraph |
@@ -149,7 +149,8 @@ nothing in a video.
 | WebGL, three.js, Lottie | not in ngm: tell the user; such a video needs a renderer with a browser, such as Remotion |
 | A `<TransitionSeries>` presentation other than fade, slide, wipe, flip, clock-wipe, iris and none; `motionBlur` on a transition | a presentation of your own (`{ component, props }`) |
 | An odd width or height | even numbers (H.264) |
-| Elements added to `document.body` | elements in the composition |
+| Elements added to `document.head` | elements in the composition, or `document.body` |
+| `getComputedStyle()` of a transform, a shadow or a percentage | the value from the code that set it |
 
 A font that can't be loaded is an error, never another font. Fonts from the
 network (Google Fonts, `@remotion/google-fonts`) need the network on the
@@ -179,7 +180,9 @@ first render and are cached after that.
 
 So you don't steer around what is fine: React 19; Tailwind 3 and 4, CSS
 files and modules, inline styles; npm packages of components and helpers
-(lucide-react, clsx…); `<Img>`, `<Video>`, `<OffthreadVideo>`, `<Audio>`,
+(lucide-react, clsx…); styled-components and emotion; HTML strings
+(`dangerouslySetInnerHTML`); the DOM from refs (`querySelector`,
+`getComputedStyle`, `matchMedia`); portals; `<Img>`, `<Video>`, `<OffthreadVideo>`, `<Audio>`,
 `staticFile()`; `calculateMetadata`, `delayRender()`, `fetch`; flexbox,
 grid, positioning; 2D and 3D transforms, filters, blend modes, `clip-path`,
 masks, gradients, shadows; inline SVG with gradients, masks, clip paths,

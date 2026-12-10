@@ -897,6 +897,9 @@ impl Instance {
             globals.set("__ngm_svg_path", path).map_err(|e| e.to_string())?;
             let shape = Function::new(ctx.clone(), svg_shape).map_err(|e| e.to_string())?;
             globals.set("__ngm_shape", shape).map_err(|e| e.to_string())?;
+            let media = Function::new(ctx.clone(), |query: String, width: f64, height: f64| crate::dom::sheet::media(&query, crate::dom::sheet::Env { viewport: (width as f32, height as f32) }))
+                .map_err(|e| e.to_string())?;
+            globals.set("__ngm_media", media).map_err(|e| e.to_string())?;
             let measurer: Rc<RefCell<Option<Measurer>>> = Default::default();
             let measure = measure_text(&ctx, measurer.clone(), handed.clone(), bytes.clone(), script.public.clone()).map_err(|e| e.to_string())?;
             globals.set("__ngm_measure_text", measure).map_err(|e| e.to_string())?;
@@ -1130,8 +1133,9 @@ fn measure_layout<'js>(
     bytes: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
     script: Script,
 ) -> rquickjs::Result<Function<'js>> {
-    Function::new(ctx.clone(), move |ctx: Ctx<'_>, page: String, width: f64, height: f64| -> rquickjs::Result<String> {
+    Function::new(ctx.clone(), move |ctx: Ctx<'_>, page: String, width: f64, height: f64, styled: rquickjs::function::Opt<bool>| -> rquickjs::Result<String> {
         let run = || -> Result<String, String> {
+            crate::dom::STYLED.set(styled.0.unwrap_or(false));
             let files: Vec<String> = ctx.eval("globalThis.__ngm_css_files || []").map_err(|e| js_error(&ctx, e))?;
             let files: Vec<PathBuf> = files.into_iter().map(PathBuf::from).collect();
             let viewport = (width as f32, height as f32);
@@ -1545,6 +1549,60 @@ mod tests {
     }
 
     #[test]
+    fn the_page_is_a_dom() {
+        // What libraries reach for: CSS-in-JS writing rules into a
+        // <style>'s sheet, finding elements, walking the tree, portals,
+        // the window and computed styles.
+        let dir = temp("dom");
+        let path = write(
+            &dir,
+            "D.tsx",
+            r##"import { Composition, registerRoot } from "remotion";
+            import { createPortal } from "react-dom";
+            import { useLayoutEffect, useRef, useState } from "react";
+            const tag = document.createElement("style");
+            tag.setAttribute("data-emotion", "css");
+            tag.appendChild(document.createTextNode(""));
+            document.head.appendChild(tag);
+            tag.sheet.insertRule(".a{color:red}", tag.sheet.cssRules.length);
+            tag.sheet.insertRule(".b{color:blue}", 0);
+            const C = () => {
+              const ref = useRef(null);
+              const [got, set] = useState("");
+              useLayoutEffect(() => {
+                const el = ref.current;
+                const li = el.querySelector("ul > li:nth-child(2)");
+                const s = getComputedStyle(el);
+                set([
+                  el.children.length, el.childNodes.length, li.textContent, li.nextSibling.textContent, li.previousElementSibling.tagName,
+                  li.closest("section") === el, li.matches(".x, li:not(.y)"), el.querySelectorAll("li").length, document.querySelectorAll("style[data-emotion]").length,
+                  innerWidth, matchMedia("(min-width: 300px)").matches, matchMedia("(prefers-color-scheme: dark)").matches,
+                  s.width, s.boxSizing, s.color, s.getPropertyValue("--k"), s.fontSize, document.styleSheets[0].cssRules[0].cssText,
+                ].join(" "));
+              }, []);
+              return (
+                <section ref={ref} style={{ width: 100, padding: 5, color: "#00ff00", fontSize: "2em", ["--k" as string]: " 4 " }}>
+                  <ul><li>one</li><li>two</li><li>three</li></ul>
+                  text <i>{got}</i>
+                  {createPortal(<b>away</b>, document.body)}
+                </section>
+              );
+            };
+            registerRoot(() => <Composition id="D" component={C} width={320} height={180} fps={30} durationInFrames={1} />);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(None, None).unwrap();
+        let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
+        let text = serde_json::to_string(&dom).unwrap();
+        // The sheet's rules, in the order inserted; the portal's content
+        // after the composition, in the body.
+        assert!(text.starts_with(r#"[{"t":"style","a":{"data-emotion":"css"},"c":[".b{color:blue}\n.a{color:red}"]},"#), "{text}");
+        assert!(text.ends_with(r#"{"t":"b","c":["away"]}]"#), "{text}");
+        assert_eq!(texts(&dom, "i"), ["2 3 two three LI true true 3 1 320 true false 100px border-box rgb(0, 255, 0) 4 32px .b{color:blue}"]);
+    }
+
+    #[test]
     fn sheets_put_in_the_head_go_with_every_frame() {
         // As projects load web fonts: a <link> added to the head, the
         // render held until it has loaded.
@@ -1581,7 +1639,7 @@ mod tests {
         }
         // What would be drawn, or run, there isn't taken.
         for (code, want) in [
-            (r#"document.body.appendChild(document.createElement("div"));"#, "added to document.body"),
+            (r#"document.head.appendChild(document.createElement("div"));"#, "added to document.head"),
             (r#"const s = document.createElement("script"); s.src = "https://example.com/x.js"; document.head.appendChild(s);"#, "import it instead"),
         ] {
             let path = write(&dir, "E.tsx", &format!(r##"import {{ Composition, registerRoot }} from "remotion"; {code} registerRoot(() => <Composition id="E" component={{() => null}} width={{320}} height={{180}} fps={{30}} durationInFrames={{1}} />);"##));

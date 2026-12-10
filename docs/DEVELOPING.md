@@ -87,6 +87,8 @@ crates/ngm/src/
     sheet.rs select.rs  style sheets, selectors, the cascade
     animate.rs       CSS animations on the video's clock: timing,
                      easing, values blended
+    html.rs          HTML strings (dangerouslySetInnerHTML) parsed into
+                     elements (html5ever), before anything reads the page
     generated.rs     ::before and ::after as elements, content, quotes
     list.rs          list markers: counter styles, bullet geometry
     style.rs         computed style; UA defaults; font-family mapping;
@@ -114,8 +116,10 @@ crates/ngm/src/
                      audio.rs (mix), aac.rs (AudioToolbox)
   preview.rs .html   `ngm preview`: std-only HTTP server and the page
 runtime/src/         the embedded JS: host.js (React reconciler host),
-                     element.js (what a ref gets: live attributes and style,
-                     where it is laid out; the document's head;
+                     element.js (the page as code sees it: elements with
+                     live attributes and style, the tree, selectors,
+                     where things are laid out, getComputedStyle, the
+                     head's and body's, style sheets' rules, the window;
                      ResizeObserver),
                      index.js (compositions, frames), video.js (Remotion API),
                      fonts.js, draw.js, canvas.js (<canvas> and its 2D
@@ -429,6 +433,47 @@ machine are noise: look at `uptime` first.
   Tailwind's `animate-spin` on a loader was among the first things an
   agent's video ran into. 24 cases against Chromium, each paused at a
   delay that follows the frame: within 0.6/255 each (Animations).
+- **The page is a DOM, with a window** (`runtime/src/element.js`).
+  Libraries ask `typeof window !== "undefined"` before they do anything
+  a browser would, and until December 2026 ngm had no `window`: they
+  quietly took their server paths. A project's web font loaded behind
+  that test was never loaded (its titles in Times, in December 2026's
+  corpus run), styled-components kept its rules in memory and drew
+  nothing, emotion's cache was null. Now the window is a page the
+  video's size, light mode, never resized, scrolled or clicked
+  (listeners are kept and never called; `matchMedia` asks the cascade's
+  `sheet::media`), and elements are nodes in a tree: React's host
+  instances keep their children in `__nodes` and their parent in
+  `__parent`; `children` is the elements, `childNodes` all; text is a
+  `TextNode`. Selectors from code (`querySelector`, `matches`,
+  `closest`) are matched in JS: what they're used for (a class, an
+  attribute, `:nth-child`, combinators) is cheap there, and `:has()`
+  stops. A `<style>`'s `sheet` keeps the rules code inserts
+  (`insertRule`, what CSS-in-JS does in production) and the page's
+  sheets get them in place of its text (`__sheetText`). Portals go into
+  the element given; what code adds to the body is serialized after the
+  composition, laid out and drawn as the page has it (recharts measures
+  its labels in a span 20,000px up). `getComputedStyle()` reads the
+  box as laid out, and the rest from the page measured with each box's
+  style (`STYLED`, `Computed::resolved`: keywords, numbers, colors as
+  `rgb()`, lengths made px, custom properties), asked for once code
+  reads a property other than a size; `box-sizing` is `border-box`
+  unless set, as ngm lays boxes out (and Remotion's page has them), so
+  `width` is the border box's. A value it can't give (a transform, a
+  percentage) stops.
+- **HTML given as a string is parsed as Chromium parses it**
+  (`dom/html.rs`): html5ever's tree builder, in the context of the
+  element it is given to (`<tr>` in a `<tbody>`, SVG in an `<svg>`),
+  into the elements React would make (`class` as `className`, `style`
+  as declarations, SVG's attributes camel-cased), before anything reads
+  the page; each string's elements are kept, as a formula or a block of
+  highlighted code is the same every frame. Until December 2026 it was
+  passed over without a word, and KaTeX's and shiki's output was blank.
+- **A box clipped to nothing isn't there** (`style.rs`, `clipped_away`,
+  `inset_away`): an absolutely positioned box whose `clip` is a rect of
+  no area, or whose `clip-path: inset()` in percentages leaves none
+  (how screen-reader-only text and KaTeX's MathML are hidden), is
+  `display: none`; out of the flow it moves nothing else either.
 - **React 19's reconciler has no synchronous legacy roots.** A state set in
   a promise callback goes to the scheduler, which runs on `setTimeout`.
   `host.js` `flush()` runs the timers that are due before a waiting frame
@@ -1906,6 +1951,8 @@ Likely next, in that order: `min-content` and the other keywords in
   counter styles (armenian, cjk…), right to left, on a pseudo-element,
   or outside an item whose first line can't be found (one that starts
   with a flex box or a picture, or has only empty blocks).
+- Tables (`display: table` and the rest, `<table>`): they stop the
+  render. KaTeX lays its formulas out with them.
 - `subgrid` and `masonry` (Taffy has neither); they stop the render.
 - A gradient of more than 168 color stops (a ramp row holds the stops);
   it stops the render.

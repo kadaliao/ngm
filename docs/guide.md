@@ -479,6 +479,14 @@ return <div ref={ref} style={{ width: "60%" }}><Chart width={width} /></div>;
 Each read lays the page out once while nothing has changed since; set
 sizes from the video's width and height where you can.
 
+The rest of the page is there for code too, as libraries expect it: the
+tree (`children`, `parentNode`, `querySelector()`, `closest()`),
+`getComputedStyle()`, a `window` the video's size with `matchMedia()`,
+portals, and rules that CSS-in-JS writes into a sheet, so
+styled-components and emotion work. HTML given as a string
+(`dangerouslySetInnerHTML`) is parsed as a browser parses it. The
+details are in [What's supported](support.md#the-page-from-code).
+
 An SVG shape (`<path>`, `<circle>`, `<rect>`, `<line>`, `<polyline>`,
 `<polygon>`, `<ellipse>`) is measured from its own geometry:
 `getTotalLength()`, `getPointAtLength()` and `getBBox()` work, so a line

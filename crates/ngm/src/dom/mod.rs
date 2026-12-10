@@ -12,9 +12,11 @@
 mod animate;
 pub mod css;
 mod generated;
+mod html;
 mod list;
 mod marker;
 mod paint;
+pub use paint::STYLED;
 pub mod select;
 pub mod sheet;
 pub(crate) mod style;
@@ -123,7 +125,7 @@ fn unsupported_element(el: &Element, style: &Computed, own: &[(String, String)])
         "dialog" => "ngm can't draw an open <dialog> yet",
         "center" => "ngm can't do <center> yet; use text-align: center",
         "marquee" => "ngm can't draw <marquee>",
-        "math" => "ngm can't lay out MathML yet",
+        "math" => "ngm can't lay out MathML yet (KaTeX hides its own when its stylesheet is imported: import \"katex/dist/katex.min.css\")",
         "font" if ["face", "color", "size"].iter().any(|a| el.attr(a).is_some()) => "ngm can't read <font>'s attributes; use CSS",
         "audio" | "video" if el.attr("controls").is_some() => "ngm can't draw a player's controls",
         // Unstyled, a button is drawn by the system (rounded, shaded);
@@ -2169,6 +2171,9 @@ enum Laid {
 }
 
 fn lay(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles, width: f32, height: f32, measuring: bool) -> Result<Laid, String> {
+    // HTML given as a string becomes elements first.
+    let expanded = html::expand(dom);
+    let dom = expanded.as_deref().unwrap_or(dom);
     // Lengths in `ch` and `ex` are of a font, which the text engine
     // knows and styles are made without: the fonts they were wanted in
     // (`style::wanted_fonts`) are measured, and the page lowered again.
