@@ -28,5 +28,8 @@ Working on it:
   in DEVELOPING.md. Speed numbers (README, benchmark docs, the chart in
   docs/images) change only after a fresh `bench/run.py` (and
   `bench/resources.py`), then `bench/chart.py` and `bench/docs.py`.
+- `skills/ngm/SKILL.md` is what AI agents read (English only). When what
+  stops a render changes (docs/support), or a command does, change its
+  table too; what it says to write instead has to render.
 - docs/benchmark.md and benchmark.zh-CN.md are written by `bench/docs.py`:
   change their words in its templates in bench/docs/, never in docs/.

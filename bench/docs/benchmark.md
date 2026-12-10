@@ -67,7 +67,7 @@ an error at anything else.
 
 ## The picture
 
-ngm is checked against Remotion's own Chromium frame by frame: 34 test
+ngm is checked against Remotion's own Chromium frame by frame: 39 test
 compositions, each drawing one area (text, borders, blend modes, 3D, canvas,
 video…) case by case, rendered by both and compared pixel by pixel, to
 catch anything out of place, missing or the wrong color. Matching Chromium

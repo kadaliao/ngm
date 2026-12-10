@@ -8,6 +8,7 @@
 - [安装](#安装)
 - [命令](#命令)
 - [从 Remotion 迁移](#从-remotion-迁移)
+- [和 AI agent 一起用](#和-ai-agent-一起用)
 - [可以导入什么](#可以导入什么)
 - [源文件 npm 包与样式](#源文件-npm-包与样式)
 - [字体](#字体)
@@ -130,6 +131,19 @@ Remotion 项目不用改就能用 ngm 渲染，只要用到的东西 ngm 都支�
   `system-ui` 或 `BlinkMacSystemFont`。
 - **宁可报错，也不出错误的视频。** 遇到 Remotion 能画、ngm 暂时画不了的东西，ngm
   会停下来说明是什么（见[下文](#遇到不支持的内容时)）。
+
+## 和 AI agent 一起用
+
+会写 Remotion 视频的 agent，可以用 ngm 来渲染和检查。[ngm 的 skill](../skills/ngm/SKILL.md)（英文）告诉它怎么做：
+
+```sh
+npx skills add kadaliao/ngm     # 装给 Claude Code、Codex、Cursor 等
+```
+
+里面有命令；有让 ngm 对 agent 真正有用的那个习惯（每写完一个场景，用 `ngm still` 渲一帧，0.2
+秒，看过图再往下写）；还有[会让渲染停下](support.zh-CN.md#哪些情况会停下渲染)的写法该换成什么。片子本身照
+Remotion 自己的指南写：它的官方 skills 教 agent 写的东西（`Interactive`、时间属性、在 CSS
+值之间 `interpolate()`、`@remotion/transitions`），ngm 都能渲。
 
 ## 可以导入什么
 

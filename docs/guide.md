@@ -8,6 +8,7 @@ SVG and canvas features in detail, see [What's supported](support.md).
 - [Install](#install)
 - [Commands](#commands)
 - [Coming from Remotion](#coming-from-remotion)
+- [With an AI agent](#with-an-ai-agent)
 - [What you can import](#what-you-can-import)
 - [Files, packages and styles](#files-packages-and-styles)
 - [Fonts](#fonts)
@@ -164,6 +165,23 @@ ngm supports. What to know:
 - **Errors instead of a wrong video.** Where Remotion would draw something
   ngm can't yet, ngm stops and says what (see
   [below](#when-something-isnt-supported)).
+
+## With an AI agent
+
+An agent that writes Remotion videos can render and check them with ngm.
+[The ngm skill](../skills/ngm/SKILL.md) tells it how:
+
+```sh
+npx skills add kadaliao/ngm     # for Claude Code, Codex, Cursor and others
+```
+
+It has the commands, the habit that makes ngm worth it to an agent (render
+a frame of each scene with `ngm still`, 0.2 s, and look at the picture
+before going on), and what to write instead of the things that
+[stop a render](support.md#what-stops-a-render). The video itself is
+written as Remotion's own guidance teaches: what its official skills have
+an agent write (`Interactive`, timing props, `interpolate()` between CSS
+values, `@remotion/transitions`) renders in ngm.
 
 ## What you can import
 

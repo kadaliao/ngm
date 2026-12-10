@@ -46,7 +46,7 @@ Remotion 有而 ngm 没有的：完整的 Web 平台（全部 CSS、需要 DOM �
 
 ## 画面
 
-ngm 逐帧对照 Remotion 自带的 Chromium 检查：34 个测试合成，每个专门画一类内容（文字、边框、混合模式、3D、画布、视频……），逐种情况画出，两边各渲染一遍，再逐像素比较，用来查错位、缺东西、颜色不对。目标不是和 Chromium 逐像素一致：差一个色阶（满分 255）就能快不少的地方，ngm 选快。{PICTURE}每个合成当前的数字在 [DEVELOPING.md 里的表](DEVELOPING.md#checking-against-remotion)里（这张表只有英文版），哪个数字一变就会更新；哪个测试覆盖什么，见[支持范围](support.zh-CN.md#测试)。
+ngm 逐帧对照 Remotion 自带的 Chromium 检查：39 个测试合成，每个专门画一类内容（文字、边框、混合模式、3D、画布、视频……），逐种情况画出，两边各渲染一遍，再逐像素比较，用来查错位、缺东西、颜色不对。目标不是和 Chromium 逐像素一致：差一个色阶（满分 255）就能快不少的地方，ngm 选快。{PICTURE}每个合成当前的数字在 [DEVELOPING.md 里的表](DEVELOPING.md#checking-against-remotion)里（这张表只有英文版），哪个数字一变就会更新；哪个测试覆盖什么，见[支持范围](support.zh-CN.md#测试)。
 
 {FIDELITY_SCENES}
 

@@ -116,6 +116,9 @@ vendor/vello*        Vello 0.12: curves flattened finer, working buffers
 bench/               comparison projects (each a Remotion project) and tools
 docs/                this file; the user guides, each in English (x.md) and
                      Chinese (x.zh-CN.md); images/ for the README
+skills/ngm/          the skill AI agents install (npx skills add): the
+                     commands, looking at frames, what to write instead of
+                     what stops a render
 ```
 
 ### A frame, end to end
@@ -276,7 +279,15 @@ machine are noise: look at `uptime` first.
   strings and `Easing.spring()`, and a third used
   `@remotion/transitions`: ngm rendered 0 of them until it had those.
   The API to keep up with is the one Remotion's guidance teaches, so
-  read its skills when deciding what to do next.
+  read its skills when deciding what to do next. With those, noise,
+  patterns and SVG filters on boxes, all 48 render, three frames of
+  each within 2.3/255 of Remotion's. Rendering wasn't the end of it:
+  one came out with a hidden digit drawn over its counters, seen only
+  in the picture beside Remotion's, so look at the pairs. The briefs
+  allowed no media files: `<Video>` and `<Audio>` weren't tried by
+  them. Of 30 existing public projects, 12 render (two frames each);
+  most of the others import a `@remotion/*` package ngm doesn't have
+  (`paths` above all), which freshly written videos rarely do.
 - **A `<Sequence>`'s box is a flex row**, measured: Remotion's is an
   `<AbsoluteFill>` without its direction, so two boxes straight in a
   `<Sequence>` stand side by side, one with no width is as wide as its

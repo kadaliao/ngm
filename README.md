@@ -1,8 +1,8 @@
 <h1 align="center">ngm</h1>
 
 <p align="center">
-  <b>Render your Remotion project on the GPU. No browser.</b><br>
-  Your project as it is, looking as it does in Remotion, about twice as fast as Remotion at its fastest, from one 25 MB file.
+  <b>Render Remotion videos on the GPU. No browser.</b><br>
+  A video written with Remotion's API, by you or by an AI, renders as it is: looking as it does in Remotion, about twice as fast as Remotion at its fastest, a frame in 0.2 s, from one 25 MB file.
 </p>
 
 <p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
@@ -22,16 +22,26 @@ ngm render MyComp            # instead of: npx remotion render MyComp
 
 - **Fast.** Whole videos render about twice as fast as Remotion tuned to its
   fastest settings, and 3 to 6× as fast as its defaults; scenes written with
-  ngm's own drawing API, 2.6 to 2.8×. A frame to PNG takes 0.2 s, where
-  Remotion needs 2.2 s to start its browser.
+  ngm's own drawing API, 2.6 to 2.8×.
+- **A frame in 0.2 s.** Remotion needs 2.2 s to start its browser. Look at
+  any frame right after an edit: quick enough for an AI agent to check
+  every scene it writes, or for you to scrub a preview that redraws as you
+  save.
+- **What an AI writes, renders.** 48 videos written from scratch by an AI,
+  each from a brief of a few lines, half of them with Remotion's official
+  agent skills: all 48 render as written, and look as they do in Remotion.
+  ngm comes with [a skill](#with-an-ai-agent) that tells an agent how to
+  render and check its work.
 - **Looks as it does in Remotion.** Layout, text, fonts, colors, video and
-  motion come out as the project's authors meant, checked against
-  Remotion's own render on 34 test compositions for anything out of place,
+  motion come out as the video's author meant, checked against
+  Remotion's own render on 39 test compositions for anything out of place,
   missing or the wrong color. Not pixel for pixel: where a level of 255
   costs speed, ngm takes the speed.
-- **Your project as it is.** React 19, Tailwind 3 and 4, CSS files and
-  modules, npm packages, web fonts and Google Fonts, video and audio, SVG,
-  `<canvas>`. `import { … } from "remotion"` keeps working.
+- **No porting.** The same entry file, compositions, props and `public/`
+  folder. React 19, Tailwind 3 and 4, CSS files and modules, npm packages,
+  web fonts and Google Fonts, video and audio, SVG, `<canvas>`.
+  `import { … } from "remotion"` keeps working; of Remotion's other
+  packages ngm has three ([Not yet](#not-yet)).
 - **Light on the machine.** Drawing, effects and color conversion run on the
   GPU, and frames go to the hardware encoder without copies. With that
   encoder, 20 s of 1080p costs 3 to 10 s of CPU time where tuned Remotion
@@ -80,7 +90,7 @@ Left to right: Tailwind 4 with lucide-react · shadows under a full-frame blur �
 | **Text** | web fonts, Google Fonts, `@remotion/google-fonts`, font fallback and line breaking as Chromium does them, `text-wrap: balance`, decorations, shadows, variable fonts, Chinese and Japanese (punctuation trimming, vertical text) |
 | **Effects** | 2D and 3D transforms, perspective and `preserve-3d`, filters, blend modes, `clip-path`, masks, gradients in any color space, shadows |
 | **Pictures and media** | PNG, JPEG, WebP, GIF, AVIF, SVG files; video (H.264, HEVC, ProRes, VP8, VP9, AV1) in Remotion's colors; sound mixed to AAC |
-| **Graphics** | inline SVG (gradients, clip paths, masks, filters, text), `<canvas>` 2D (paths, text, pictures, video frames, filters) |
+| **Graphics** | inline SVG (gradients, patterns, clip paths, masks, filters, noise, text), `<canvas>` 2D (paths, text, pictures, video frames, filters) |
 | **Code and data** | TypeScript, npm packages, `tsconfig` paths, `fetch`, timers, `Intl` in 78 locales |
 
 All of it in detail, with the test for each: [docs/support.md](docs/support.md).
@@ -140,6 +150,19 @@ shows errors with the lines of code they came from.
 The [guide](docs/guide.md) has the rest: assets, fonts, video, data, and
 ngm's own drawing API.
 
+## With an AI agent
+
+```sh
+npx skills add kadaliao/ngm
+```
+
+installs [the ngm skill](skills/ngm/SKILL.md) for Claude Code, Codex,
+Cursor and other agents. The agent writes the video as Remotion's own
+guidance teaches, and the skill tells it the rest: the commands, to render
+a frame of each scene and look at it (0.2 s) before going on, and what to
+write instead of the few things ngm stops on. An error names the property,
+the value and the element, so the agent can fix it on its own.
+
 ## Not yet
 
 - **macOS on Apple silicon only**, and **H.264 MP4** (with AAC sound) only.
@@ -149,12 +172,16 @@ ngm's own drawing API.
   back; WebGL and three.js, Lottie.
 - Of the `@remotion/*` packages, only `@remotion/transitions`,
   `@remotion/google-fonts` and `@remotion/fonts` (ngm's own versions, see
-  below). Importing any other is an error.
+  below). Importing any other is an error. That is what stops most
+  existing projects: of 30 public Remotion projects tried in December
+  2026 (two frames of each), 12 render as they are, and most of the rest
+  import `paths`, `three`, `media-utils`, `noise` or another package ngm
+  doesn't have.
 - WebM, MKV, Ogg, Opus and FLAC files need ffmpeg (`brew install ffmpeg`).
   MP4, MOV, M4A, MP3, WAV and AAC don't.
 
 ngm never runs Remotion's code. Remotion and its `@remotion/*` packages are
-under the Remotion License, which isn't open source; `"remotion"` and the two
+under the Remotion License, which isn't open source; `"remotion"` and the three
 packages above resolve to ngm's own implementations, written from Remotion's
 public documentation, even when the originals are installed.
 
@@ -189,6 +216,7 @@ your .tsx ─► QuickJS + React 19 ─► elements ─► CSS cascade, layout (
 | | |
 |---|---|
 | [Guide](docs/guide.md) | Installing, commands, finding the entry, preview, assets, fonts, video, data, the `ngm/draw` API |
+| [Skill for AI agents](skills/ngm/SKILL.md) | Rendering and checking a video with ngm, and what to write instead of what stops a render |
 | [What's supported](docs/support.md) | CSS, SVG, canvas and media in detail, with the test for each and what stops a render |
 | [Benchmark](docs/benchmark.md) | Speed, CPU, memory and quality against Remotion; how it was measured; how to run it |
 | [Developing](docs/DEVELOPING.md) | Code layout, building, checking against Remotion, and what was learned the hard way |

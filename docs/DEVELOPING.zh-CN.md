@@ -83,6 +83,8 @@ vendor/vello*        Vello 0.12：曲线展平更细、检查工作缓冲区、
 bench/               对照项目（每个都是 Remotion 项目）和工具
 docs/                本文件；面向用户的文档，各有英文（x.md）和中文
                      （x.zh-CN.md）两版；images/ 放 README 的图
+skills/ngm/          给 AI agent 装的 skill（npx skills add）：命令、怎么看帧、
+                     会让渲染停下的写法该换成什么
 ```
 
 ### 一帧从头到尾

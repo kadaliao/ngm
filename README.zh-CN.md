@@ -1,8 +1,8 @@
 <h1 align="center">ngm</h1>
 
 <p align="center">
-  <b>用 GPU 渲染你的 Remotion 项目，不开浏览器。</b><br>
-  项目不用改，看起来和在 Remotion 里一样，速度约是调到最快的 Remotion 的两倍，只需一个 25 MB 的可执行文件。
+  <b>用 GPU 渲染 Remotion 视频，不开浏览器。</b><br>
+  用 Remotion 的 API 写的视频，不管是你写的还是 AI 写的，原样就能渲：看起来和在 Remotion 里一样，速度约是调到最快的 Remotion 的两倍，出一帧只要 0.2 秒，只需一个 25 MB 的可执行文件。
 </p>
 
 <p align="center"><a href="README.md">English</a> · <b>简体中文</b></p>
@@ -19,9 +19,11 @@ ngm render MyComp            # 原来是：npx remotion render MyComp
 
 ## 为什么用 ngm
 
-- **快。** 整段视频的渲染速度约是调到最快的 Remotion 的两倍，是 Remotion 默认设置的 3 到 6 倍；用 ngm 自己的绘图 API 写的场景是 2.6 到 2.8 倍。一帧存成 PNG 只要 0.2 秒，而 Remotion 光启动浏览器就要 2.2 秒。
-- **看起来和在 Remotion 里一样。** 排版、文字、字体、颜色、视频、动画都是项目作者想要的样子；用 34 个测试合成和 Remotion 自己的渲染对照，专门查错位、缺东西、颜色不对。但不追求逐像素一致：差一个色阶（满分 255）就能快不少的地方，ngm 选快。
-- **项目原样能用。** React 19，Tailwind 3 和 4，CSS 文件和 CSS Modules，npm 包，Web 字体和 Google Fonts，视频和音频，SVG，`<canvas>`。`import { … } from "remotion"` 照常写。
+- **快。** 整段视频的渲染速度约是调到最快的 Remotion 的两倍，是 Remotion 默认设置的 3 到 6 倍；用 ngm 自己的绘图 API 写的场景是 2.6 到 2.8 倍。
+- **0.2 秒出一帧。** Remotion 光启动浏览器就要 2.2 秒。改完马上就能看任意一帧：AI agent 每写完一个场景都来得及看一眼，你自己拖预览时，存盘就重画。
+- **AI 写的片子能直接渲。** 让 AI 照几行字的需求从零写了 48 个视频，其中一半装了 Remotion 官方的 agent skills：48 个都原样渲了出来，看起来和在 Remotion 里一样。ngm 自带[一份 skill](#和-ai-agent-一起用)，告诉 agent 怎么渲染、怎么检查自己写的东西。
+- **看起来和在 Remotion 里一样。** 排版、文字、字体、颜色、视频、动画都是作者想要的样子；用 39 个测试合成和 Remotion 自己的渲染对照，专门查错位、缺东西、颜色不对。但不追求逐像素一致：差一个色阶（满分 255）就能快不少的地方，ngm 选快。
+- **不用移植。** 入口文件、合成、props、`public/` 目录都照旧。React 19，Tailwind 3 和 4，CSS 文件和 CSS Modules，npm 包，Web 字体和 Google Fonts，视频和音频，SVG，`<canvas>`。`import { … } from "remotion"` 照常写；Remotion 的其他包里 ngm 有三个（见[暂不支持](#暂不支持)）。
 - **省机器。** 绘制、特效和颜色转换都在 GPU 上做，帧不经拷贝直接交给硬件编码器。用硬件编码器渲染 20 秒 1080p 只花 3 到 10 秒 CPU 时间，同样设置下调优后的 Remotion 要 23 到 30 秒；内存只要它的三分之一到五分之一。渲染时可以照常干活，也可以同时渲染好几个视频。
 - **一个文件。** 一个 25 MB 的可执行文件，Remotion 则要 700 多 MB 的 `node_modules`，里面带着一个浏览器。
 - **不会悄悄画错。** 暂时画不了的东西，渲染会停下并报错，指出是哪个属性、哪个值、哪个元素。字体拿不到就报错，不会换成别的字体凑合。
@@ -59,7 +61,7 @@ ngm render MyComp            # 原来是：npx remotion render MyComp
 | **文字** | Web 字体、Google Fonts、`@remotion/google-fonts`，字体回退和断行都和 Chromium 一致，`text-wrap: balance`、文字装饰线、文字阴影、可变字体，中文和日文（标点挤压、竖排） |
 | **特效** | 2D 和 3D 变换、透视和 `preserve-3d`、滤镜、混合模式、`clip-path`、蒙版、任意色彩空间的渐变、阴影 |
 | **图片和媒体** | PNG、JPEG、WebP、GIF、AVIF、SVG 文件；视频（H.264、HEVC、ProRes、VP8、VP9、AV1），颜色和 Remotion 一致；声音混成 AAC |
-| **图形** | 内联 SVG（渐变、裁剪路径、蒙版、滤镜、文字），`<canvas>` 2D（路径、文字、图片、视频帧、滤镜） |
+| **图形** | 内联 SVG（渐变、图案、裁剪路径、蒙版、滤镜、噪声、文字），`<canvas>` 2D（路径、文字、图片、视频帧、滤镜） |
 | **代码和数据** | TypeScript、npm 包、`tsconfig` 路径别名、`fetch`、计时器、78 种语言区域的 `Intl` |
 
 逐项细节和对应的测试见[支持范围](docs/support.zh-CN.md)。
@@ -114,16 +116,24 @@ ngm 找入口文件的方式和 Remotion 一样（`package.json` 的 scripts、`
 
 其余内容见[使用指南](docs/guide.zh-CN.md)：素材、字体、视频、数据，以及 ngm 自己的绘图 API。
 
+## 和 AI agent 一起用
+
+```sh
+npx skills add kadaliao/ngm
+```
+
+这条命令把 [ngm 的 skill](skills/ngm/SKILL.md) 装给 Claude Code、Codex、Cursor 等 agent。片子照 Remotion 自己的指南写，其余的由这份 skill 告诉 agent：用哪些命令；每写完一个场景先渲一帧看一眼（0.2 秒）再往下写；遇到 ngm 会停下的少数写法该换成什么。报错会指出是哪个属性、哪个值、哪个元素，agent 自己就能改。
+
 ## 暂不支持
 
 - **只支持 Apple 芯片的 macOS**，只输出 **H.264 MP4**（带 AAC 音频）。
 - 下面这些还画不了，遇到时渲染会停下并报错：float、多栏布局、断词连字符、CSS 动画（`@keyframes`）、CSS 计数器、`subgrid`；`<canvas>` 上的阴影和图案填充、读回
   canvas 像素；WebGL 和 three.js、Lottie。
-- `@remotion/*` 包里只支持 `@remotion/transitions`、`@remotion/google-fonts` 和 `@remotion/fonts`（ngm 自己实现的版本，见下文），导入其他的会报错。
+- `@remotion/*` 包里只支持 `@remotion/transitions`、`@remotion/google-fonts` 和 `@remotion/fonts`（ngm 自己实现的版本，见下文），导入其他的会报错。现有项目大多卡在这里：2026 年 12 月试了 30 个公开的 Remotion 项目（每个渲两帧），12 个原样能渲，其余的多数导入了 `paths`、`three`、`media-utils`、`noise` 等 ngm 没有的包。
 - WebM、MKV、Ogg、Opus、FLAC 文件需要装 ffmpeg（`brew install ffmpeg`）。MP4、MOV、M4A、MP3、WAV、AAC 不需要。
 
 ngm 从不运行 Remotion 的代码。Remotion 和它的 `@remotion/*` 包用的是 Remotion
-License，不是开源许可证。`"remotion"` 和上面两个包解析到的都是 ngm 自己照 Remotion
+License，不是开源许可证。`"remotion"` 和上面三个包解析到的都是 ngm 自己照 Remotion
 公开文档写的实现，即使项目里装了原版也一样。
 
 ## 原理
@@ -148,6 +158,7 @@ License，不是开源许可证。`"remotion"` 和上面两个包解析到的都
 | | |
 |---|---|
 | [使用指南](docs/guide.zh-CN.md) | 安装、命令、入口文件、预览、素材、字体、视频、数据、`ngm/draw` API |
+| [给 AI agent 的 skill](skills/ngm/SKILL.md)（英文） | 用 ngm 渲染和检查视频，以及会让渲染停下的写法该换成什么 |
 | [支持范围](docs/support.zh-CN.md) | CSS、SVG、canvas 和媒体的逐项细节，每项对应的测试，以及哪些情况会中止渲染 |
 | [性能对比](docs/benchmark.zh-CN.md) | 和 Remotion 比速度、CPU、内存、画质；怎么测的；怎么自己跑 |
 | [开发说明](docs/DEVELOPING.zh-CN.md) | 代码结构、构建、和 Remotion 对照检查 |
