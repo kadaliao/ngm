@@ -1845,7 +1845,7 @@ pub struct Page {
 /// units: its fragments there joined (`spans` says which spans are in
 /// it), as tall as the content area of its own text (`own`), padding and
 /// borders above and below, margins taken off the first and last.
-fn inline_lines(fragments: &[crate::text::Fragment], spans: impl Fn(usize) -> bool, own: impl Fn(usize) -> bool, s: &Computed, u: &Units) -> Vec<KRect> {
+pub fn inline_lines(fragments: &[crate::text::Fragment], spans: impl Fn(usize) -> bool, own: impl Fn(usize) -> bool, s: &Computed, u: &Units) -> Vec<KRect> {
     let px = |k: &str| s.get(k).and_then(css::length).and_then(|l| l.px(u, 0.0)).unwrap_or(0.0) as f64;
     let bw = |side: &str| if matches!(s.get(&format!("border{side}Style")), None | Some("none" | "hidden")) { 0.0 } else { px(&format!("border{side}Width")) };
     let mut lines: Vec<(usize, KRect, Option<(f64, f64)>, Option<(f64, f64)>)> = Vec::new();
@@ -2181,8 +2181,10 @@ impl Lowering<'_, '_> {
             // Positioned inline elements are painted with the positioned
             // boxes: the text is drawn with them hidden, and each again
             // with only its own shown, handed up.
+            // One with a z-index is a stacking context: what is positioned
+            // in it is painted with it, below its text or above by z-index.
             let mut layers: Vec<(usize, i32)> = Vec::new();
-            for l in node.spans.iter().filter_map(|s| s.layer) {
+            for l in node.spans.iter().filter_map(|s| s.layer).chain(item.children.iter().filter_map(|&c| self.items[c].context)) {
                 if !layers.contains(&l) {
                     layers.push(l);
                 }
@@ -2207,7 +2209,14 @@ impl Lowering<'_, '_> {
                     for span in copy.spans.iter_mut().filter(|s| s.layer != Some(l)) {
                         hide_span(span);
                     }
-                    self.text_nodes(item, &copy, b, &mut inner, true);
+                    let mut text = Vec::new();
+                    self.text_nodes(item, &copy, b, &mut text, true);
+                    let (mut flow, mut held) = (Vec::new(), Vec::new());
+                    for &c in item.children.iter().filter(|&&c| self.items[c].context == Some(l)) {
+                        self.item(c, &mut flow, &mut held, false)?;
+                    }
+                    flow.extend(text);
+                    inner.extend(stack(flow, held, None));
                     if !inner.is_empty() {
                         let after = if l.0 == 0 { (0, 0) } else { (self.seq[l.0 - 1], 2) };
                         up.push(Layered { order: layer_order(l.1, after), node: Node::Group(group(inner)), clipped: true, cb: None });
@@ -2215,7 +2224,7 @@ impl Lowering<'_, '_> {
                 }
             }
             // The boxes in its lines, placed from the text's parent.
-            for &c in &item.children {
+            for &c in item.children.iter().filter(|&&c| self.items[c].context.is_none()) {
                 self.item(c, out, up, false)?;
             }
             return Ok(());
@@ -2284,10 +2293,27 @@ impl Lowering<'_, '_> {
                 };
                 let (assets, svgs) = (self.assets, self.svgs);
                 let mut picture = |src: &str| source(assets, svgs, src);
+                // Each layer blended with those under it and the color
+                // (`background-blend-mode`), in a group of their own: not
+                // with what is behind the box.
+                let modes = css::split(s.get("backgroundBlendMode").unwrap_or("normal"), ',');
+                let blending = modes.iter().any(|m| *m != "normal");
                 for (i, img) in images.iter().enumerate().rev() {
                     if let Some(image) = image_of(img, s.color, "background-image")? {
+                        let at = back.len();
                         background_image(&image, origin, paint_box, &paint_r, &u, &mut back, &mut picture, self.text, &pick(&sizes, i, "auto"), &pick(&positions, i, "0% 0%"), &pick(&repeats, i, "repeat"))?;
+                        let mode = pick(&modes, i, "normal");
+                        if mode != "normal" && back.len() > at {
+                            let mut g = group(back.split_off(at));
+                            g.blend = Some(mode);
+                            back.push(Node::Group(g));
+                        }
                     }
+                }
+                if blending && !back.is_empty() {
+                    let mut g = group(back);
+                    g.isolate = true;
+                    back = vec![Node::Group(g)];
                 }
                 if s.pixelated {
                     pixelate(&mut back);
@@ -2762,13 +2788,28 @@ impl Lowering<'_, '_> {
                     let origin = if clip_text { KRect::new(area.x0 - bx.x0, area.y0 - bx.y0, area.x1 - bx.x0, area.y1 - bx.y0) } else { local };
                     let (assets, svgs) = (self.assets, self.svgs);
                     let mut picture = |src: &str| source(assets, svgs, src);
-                    for img in css::split(list, ',').iter().rev() {
+                    let images = css::split(list, ',');
+                    let sizes = css::split(s.get("backgroundSize").unwrap_or("auto"), ',');
+                    let positions = css::split(s.get("backgroundPosition").unwrap_or("0% 0%"), ',');
+                    let repeats = css::split(s.get("backgroundRepeat").unwrap_or("repeat"), ',');
+                    let modes = css::split(s.get("backgroundBlendMode").unwrap_or("normal"), ',');
+                    let pick = |v: &[&str], i: usize, d: &'static str| -> String { if v.is_empty() { d.to_string() } else { v[i % v.len()].to_string() } };
+                    for (i, img) in images.iter().enumerate().rev() {
                         if let Some(image) = image_of(img, s.color, "background-image")? {
-                            let size = s.get("backgroundSize").unwrap_or("auto").to_string();
-                            let position = s.get("backgroundPosition").unwrap_or("0% 0%").to_string();
-                            let repeat = s.get("backgroundRepeat").unwrap_or("repeat").to_string();
-                            background_image(&image, origin, local, &r, &u, &mut parts, &mut picture, self.text, &size, &position, &repeat)?;
+                            let at = parts.len();
+                            background_image(&image, origin, local, &r, &u, &mut parts, &mut picture, self.text, &pick(&sizes, i, "auto"), &pick(&positions, i, "0% 0%"), &pick(&repeats, i, "repeat"))?;
+                            let mode = pick(&modes, i, "normal");
+                            if mode != "normal" && parts.len() > at {
+                                let mut g = group(parts.split_off(at));
+                                g.blend = Some(mode);
+                                parts.push(Node::Group(g));
+                            }
                         }
+                    }
+                    if modes.iter().any(|m| *m != "normal") && !parts.is_empty() {
+                        let mut g = group(std::mem::take(&mut parts));
+                        g.isolate = true;
+                        parts.push(Node::Group(g));
                     }
                 }
                 if s.pixelated {

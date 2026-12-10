@@ -426,12 +426,38 @@ struct Item<'d> {
     parent: Option<usize>,
     /// The element's number in a page being measured (`Element::i`).
     of: Option<u32>,
+    /// For a box out of the flow in a line of text (a child of the
+    /// text's item): the span its static position is before, and whether
+    /// it was block-level (`Text::caret`).
+    caret: Option<(usize, bool)>,
+    /// For one placed in a relatively positioned inline element: which
+    /// (`Builder::inline_cbs`).
+    inline_cb: Option<usize>,
+    /// And if that element is a stacking context (a z-index), its layer
+    /// (`Span::layer`): painted in it, by z-index about its text.
+    context: Option<(usize, i32)>,
 }
 
 impl<'d> Item<'d> {
     fn new(kind: Kind<'d>, style: Rc<Computed>, node: NodeId) -> Item<'d> {
-        Item { kind, style, node, children: Vec::new(), cb: None, probe: None, line_in: None, end: 0, reordered: false, parent: None, of: None }
+        Item { kind, style, node, children: Vec::new(), cb: None, probe: None, line_in: None, end: 0, reordered: false, parent: None, of: None, caret: None, inline_cb: None, context: None }
     }
+}
+
+/// A relatively positioned inline element as the containing block of
+/// absolutely positioned boxes in it (`Builder::inline_cbs`): Blink's
+/// `ComputeInlineContainerGeometry`, the padding box from its first
+/// line's start to its last line's end. Its boxes are laid out in a node
+/// of that size (`wrapper`, placed in `block`, sized once the lines are
+/// laid out), and placed from where it is.
+struct InlineCb {
+    /// The item the element's lines are in.
+    block: usize,
+    inline: Rc<InlineEl>,
+    wrapper: Option<NodeId>,
+    /// The text the element is in, and where it is in its
+    /// `TextNode::inlines`.
+    at: Option<(usize, usize)>,
 }
 
 /// Whether a box's size depends on its containing block's (a
@@ -470,11 +496,14 @@ struct Piece {
     marker: bool,
     /// A `<br>`: a line on its own even where white space is nothing.
     br: bool,
+    /// A box out of the flow (its item): no text, only where it would
+    /// have been.
+    away: Option<usize>,
 }
 
 impl Piece {
     fn new(text: String, style: Rc<Computed>, decos: &Rc<Vec<usize>>) -> Piece {
-        Piece { text, style, decos: decos.clone(), before: 0.0, after: 0.0, atomic: None, valign: display::VAlign::Baseline, alpha: 1.0, inline: None, marker: false, br: false }
+        Piece { text, style, decos: decos.clone(), before: 0.0, after: 0.0, atomic: None, valign: display::VAlign::Baseline, alpha: 1.0, inline: None, marker: false, br: false, away: None }
     }
 }
 
@@ -493,9 +522,10 @@ struct InlineEl {
     layer: Option<(usize, i32)>,
 }
 
-/// In `Builder::cbs`: absolutely positioned boxes would be placed in a
-/// relatively positioned inline element, which ngm doesn't do yet.
-const INLINE_CB: usize = usize::MAX;
+/// In `Builder::cbs`, from this up: absolutely positioned boxes are
+/// placed in a relatively positioned inline element, `Builder::inline_cbs`
+/// of the number less this.
+const INLINE_CB: usize = usize::MAX / 2;
 
 /// The numbered inline elements of a run of text (`Element::i`): where
 /// each is in `TextNode::inlines`, its number and its style.
@@ -619,6 +649,14 @@ struct Builder<'d, 'a> {
     limits: Vec<usize>,
     /// The table cell being made, by its element: one a table holds.
     cell_of_table: Option<*const Element>,
+    /// Relatively positioned inline elements that absolutely positioned
+    /// boxes are placed in.
+    inline_cbs: Vec<InlineCb>,
+    /// Set while a box out of the flow in a line is made (`away`).
+    making_away: bool,
+    /// Boxes out of the flow whose line had no text after all: the
+    /// block takes them as children, a stand-in in its flow.
+    loose: Vec<usize>,
 }
 
 /// How a search for a first letter goes on.
@@ -1350,6 +1388,20 @@ impl<'d> Builder<'d, '_> {
                 describe(el)
             ));
         }
+        // Out of the flow: a box of its own, placed from where it would
+        // have been in the line (its static position, `Text::caret`).
+        // In vertical text it is laid out as a box after the text.
+        if matches!(style.get("position"), Some("absolute" | "fixed")) {
+            if around.writing.vertical() {
+                return Ok(false);
+            }
+            let a = self.away(el, style.clone(), block)?;
+            let mut p = Piece::new(String::new(), around.clone(), decos);
+            p.away = Some(a);
+            p.inline = within.cloned();
+            pieces.push(p);
+            return Ok(true);
+        }
         if style.atomic || (style.display == Show::Inline && REPLACED.contains(&el.t.as_str())) {
             // A box of its own, standing in the line like a character.
             let a = self.element(el, style.clone(), Some(block))?;
@@ -1362,10 +1414,6 @@ impl<'d> Builder<'d, '_> {
             return Ok(true);
         }
         if style.display != Show::Inline {
-            return Ok(false);
-        }
-        // Out of the flow: a box of its own.
-        if matches!(style.get("position"), Some("absolute" | "fixed")) {
             return Ok(false);
         }
         // A transform doesn't apply to an inline element (CSS Transforms:
@@ -1402,7 +1450,7 @@ impl<'d> Builder<'d, '_> {
             }
         };
         let start = pieces.len();
-        let mark = (self.items.len(), self.atomics.len(), self.numbered.len());
+        let mark = (self.items.len(), self.atomics.len(), self.numbered.len(), self.inline_cbs.len());
         if el.t == "br" {
             let mut p = Piece::new("\n".into(), Rc::new(Computed { white_space: WhiteSpace::Pre, ..(**style).clone() }), decos);
             p.inline = within.cloned();
@@ -1440,7 +1488,8 @@ impl<'d> Builder<'d, '_> {
         let mut kids = Vec::new();
         self.kids(el, style, &mut kids)?;
         if relative {
-            self.cbs.push((Some(INLINE_CB), false));
+            self.inline_cbs.push(InlineCb { block, inline: me.clone(), wrapper: None, at: None });
+            self.cbs.push((Some(INLINE_CB + self.inline_cbs.len() - 1), false));
         }
         for k in kids {
             let ok = match k {
@@ -1479,6 +1528,7 @@ impl<'d> Builder<'d, '_> {
                 }
                 self.items.truncate(mark.0);
                 self.atomics.truncate(mark.1);
+                self.inline_cbs.truncate(mark.3);
                 self.markers.retain(|m| m.0 < mark.0);
                 for (list, was) in self.numbered.drain(mark.2..).rev() {
                     match was {
@@ -1502,10 +1552,18 @@ impl<'d> Builder<'d, '_> {
                 let border = if matches!(style.get(&format!("border{side}Style")), None | Some("none" | "hidden")) { 0.0 } else { px(format!("border{side}Width")) };
                 px(format!("margin{side}")) + border + px(format!("padding{side}"))
             };
-            if pieces.len() == start {
+            // On text: a box out of the flow has none, so the room goes on
+            // a piece of no text before (or after) it, inside the edges.
+            let room = || {
                 let mut p = Piece::new(String::new(), style.clone(), &decos);
                 p.inline = Some(me.clone());
-                pieces.push(p);
+                p
+            };
+            if pieces.len() == start || pieces[start].away.is_some() {
+                pieces.insert(start, room());
+            }
+            if pieces.last().is_some_and(|p| p.away.is_some()) {
+                pieces.push(room());
             }
             pieces[start].before += edge("Left");
             pieces.last_mut().unwrap().after += edge("Right");
@@ -1528,8 +1586,11 @@ impl<'d> Builder<'d, '_> {
             };
             p.atomic.is_none() && (p.br || flow && preserved)
         });
-        let (spans, span_decos, atomics, inlines, span_styles, inlines_of) = spans(&pieces, &self.raised)?;
+        let (spans, span_decos, atomics, inlines, span_styles, inlines_of, aways, seen) = spans(&pieces, &self.raised)?;
         if !kept && spans.iter().all(|s| s.text.trim().is_empty() && s.before == 0.0 && s.after == 0.0 && s.atomic.is_none()) {
+            // Boxes out of the flow go to the block, a stand-in each in
+            // its flow.
+            self.loose.extend(aways.iter().map(|a| a.0));
             return Ok(None);
         }
         // Each boxed inline element, outermost first, with its spans.
@@ -1554,11 +1615,33 @@ impl<'d> Builder<'d, '_> {
             self.atomics.push((i, span, a));
             self.items[i].children.push(a);
         }
+        // And placed from it, those out of the flow.
+        for (a, span) in aways {
+            let block_level = self.items[a].style.get("display").is_some_and(|d| !d.starts_with("inline"));
+            self.items[a].caret = Some((span, block_level));
+            self.items[i].children.push(a);
+        }
+        for cb in &mut self.inline_cbs {
+            if cb.at.is_none()
+                && let Some(&k) = seen.get(&Rc::as_ptr(&cb.inline))
+            {
+                cb.at = Some((i, k));
+            }
+        }
         Ok(Some(i))
+    }
+
+    /// Lays out `el`, out of the flow in a line of text in item `block`.
+    fn away(&mut self, el: &'d Element, style: Rc<Computed>, block: usize) -> Result<usize, String> {
+        self.making_away = true;
+        let a = self.element(el, style, Some(block));
+        self.making_away = false;
+        a
     }
 
     /// Lays out `el`, a child of item `parent` (None: the page).
     fn element(&mut self, el: &'d Element, style: Rc<Computed>, parent: Option<usize>) -> Result<usize, String> {
+        let away = std::mem::take(&mut self.making_away);
         // A table's parts are laid out by the table they are in
         // (`table`); one elsewhere would be in a table CSS makes round it.
         if !matches!(style.part, table::Part::None | table::Part::Table) && self.cell_of_table.take() != Some(el as *const Element) {
@@ -1572,9 +1655,20 @@ impl<'d> Builder<'d, '_> {
             _ => None,
         }
         .filter(|cb| *cb != parent);
-        if cb == Some(Some(INLINE_CB)) {
-            return Err(format!("ngm can't place {} in a relatively positioned inline element yet; position the block it is in (`position: relative`), or make the element `display: inline-block`", describe(el)));
-        }
+        // Out of the flow in a line: the text's item lays out nothing, so
+        // the block the line is in lays it out when it is the containing
+        // block.
+        let cb = if away { cb.or(Some(parent)) } else { cb };
+        // In a relatively positioned inline element: laid out in a node
+        // as big as that (`InlineCb`), placed from the block it is in.
+        let inline_cb = match cb {
+            Some(Some(v)) if v >= INLINE_CB => Some(v - INLINE_CB),
+            _ => None,
+        };
+        let cb = match inline_cb {
+            Some(k) => Some(Some(self.inline_cbs[k].block)),
+            None => cb,
+        };
         self.svg_backgrounds(el, &style)?;
         let mut layout = paint::layout_style(&style, &units, &self.calcs);
         let tag = el.t.as_str();
@@ -1728,6 +1822,7 @@ impl<'d> Builder<'d, '_> {
                             if let Some(t) = self.run(std::mem::take(&mut pieces), &style, first, flow)? {
                                 children.push(t);
                             }
+                            children.append(&mut self.loose);
                         }
                         children.append(&mut out_of_flow);
                         // A marker still waiting goes to the block its
@@ -1756,6 +1851,7 @@ impl<'d> Builder<'d, '_> {
                 if let Some(t) = self.run(pieces, &style, first, flow)? {
                     children.push(t);
                 }
+                children.append(&mut self.loose);
             }
             if own_marker && self.markers.iter().any(|m| m.1 == i) {
                 return Err(format!("ngm can't place the list marker of {} yet: it has no line of text", describe(el)));
@@ -1790,7 +1886,25 @@ impl<'d> Builder<'d, '_> {
         }
         if let Some(cb) = cb {
             // Laid out in its containing block, painted where it is.
-            self.moved.entry(cb).or_default().push(node);
+            match inline_cb {
+                Some(k) => {
+                    let wrapper = match self.inline_cbs[k].wrapper {
+                        Some(w) => w,
+                        None => {
+                            let w = self.taffy.new_leaf(Style { display: taffy::Display::Block, ..Default::default() }).map_err(|e| e.to_string())?;
+                            self.inline_cbs[k].wrapper = Some(w);
+                            w
+                        }
+                    };
+                    self.taffy.add_child(wrapper, node).map_err(|e| e.to_string())?;
+                    self.items[i].inline_cb = Some(k);
+                    let inline = &self.inline_cbs[k].inline;
+                    if inline.style.z_index.is_some() {
+                        self.items[i].context = inline.layer;
+                    }
+                }
+                None => self.moved.entry(cb).or_default().push(node),
+            }
             self.items[i].cb = Some(cb);
             let auto = |a: &str, b: &str| [a, b].iter().all(|k| matches!(style.get(k), None | Some("auto")));
             let (sx, sy) = (auto("left", "right"), auto("top", "bottom"));
@@ -1896,7 +2010,11 @@ fn collect_style_elements(dom: &[DomNode], f: &mut dyn FnMut(&str)) {
 
 /// Spans, the boxed inline elements each is in, and the boxes standing in
 /// the line (span, item).
-type Spans = (Vec<display::Span>, Vec<Rc<Vec<usize>>>, Vec<(usize, usize)>, Vec<display::Inline>, Vec<Option<Rc<Computed>>>, InlinesOf);
+/// Spans, the boxed inline elements each is in, the boxes standing in
+/// the line, the inline elements, the spans' styles, the numbered inline
+/// elements; the boxes out of the flow, each with the span it is before;
+/// and where each inline element is in the inline elements.
+type Spans = (Vec<display::Span>, Vec<Rc<Vec<usize>>>, Vec<(usize, usize)>, Vec<display::Inline>, Vec<Option<Rc<Computed>>>, InlinesOf, Vec<(usize, usize)>, HashMap<*const InlineEl, usize>);
 
 /// Where inline element `e` is in `table`, added (after the element it
 /// is in) if it isn't yet; numbered ones noted in `of`.
@@ -1926,10 +2044,16 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
     let mut inlines = Vec::new();
     let mut seen = HashMap::new();
     let mut of = Vec::new();
+    let mut aways = Vec::new();
     // Whether the text so far ends in collapsible space (or is empty).
     let mut after_space = true;
     for p in pieces {
         let s = &p.style;
+        // Out of the flow: nothing in the line, and no end to its spaces.
+        if let Some(a) = p.away {
+            aways.push((a, out.len()));
+            continue;
+        }
         if let Some(a) = p.atomic {
             // Sized once it is laid out (`lower`).
             out.push(display::Span {
@@ -1957,6 +2081,9 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
         }
         let collapse_spaces = matches!(s.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap | WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap);
         let keep_newlines = matches!(s.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap);
+        // Spaces collapse across an inline box's edges, its padding and
+        // margins too (measured: `a <span style="padding: 0 10px"></span> b`
+        // has one space).
         let mut text = String::with_capacity(p.text.len());
         for c in p.text.chars() {
             if c == '\n' && keep_newlines {
@@ -1986,10 +2113,6 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
         };
         if text.is_empty() && p.before == 0.0 && p.after == 0.0 {
             continue;
-        }
-        if p.before > 0.0 {
-            // Room before an inline box ends a run of spaces like text does.
-            after_space = false;
         }
         // A soft hyphen is no place to break with `hyphens: none`.
         let text = if s.hyphens { text } else { text.replace('\u{AD}', "") };
@@ -2063,6 +2186,9 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
         }
     }
     let keep: Vec<bool> = out.iter().map(|s| !s.text.is_empty() || s.before > 0.0 || s.after > 0.0).collect();
+    for a in &mut aways {
+        a.1 = keep[..a.1].iter().filter(|k| **k).count();
+    }
     let mut k = keep.iter();
     out.retain(|_| *k.next().unwrap());
     let mut k = keep.iter();
@@ -2072,7 +2198,7 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
     let mut k = keep.iter();
     styles.retain(|_| *k.next().unwrap());
     let atomics = boxes.iter().enumerate().filter_map(|(span, a)| a.map(|a| (span, a))).collect();
-    Ok((out, decos, atomics, inlines, styles, of))
+    Ok((out, decos, atomics, inlines, styles, of, aways, seen))
 }
 
 fn capitalize(s: &str) -> String {
@@ -2347,6 +2473,9 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
         tables: Vec::new(),
         limits: Vec::new(),
         cell_of_table: None,
+        inline_cbs: Vec::new(),
+        making_away: false,
+        loose: Vec::new(),
     };
     b.taffy.disable_rounding();
     MEMO.with(|m| m.borrow_mut().next_frame());
@@ -2476,6 +2605,7 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
     if again {
         lay_page(&mut b, text)?;
     }
+    let (statics, wrapped) = out_of_flow_in_lines(&mut b, text)?;
     if std::env::var_os("NGM_DEBUG_LAYOUT").is_some() {
         fn dump(b: &Builder, i: usize, depth: usize) {
             let item = &b.items[i];
@@ -2526,7 +2656,7 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
     }
     // Each table cell's content where its `vertical-align` puts it.
     let (shift, _) = table::aligned(&b, text)?;
-    let places = places(&b, &top, &boxes, &shift)?;
+    let places = places(&b, &top, &boxes, &shift, &statics, &wrapped)?;
     let tables = table::painted(&b)?;
     let seq = sequence(&b.items);
     let defs = defs(dom, &b.items);
@@ -2657,14 +2787,114 @@ fn sequence(items: &[Item]) -> Vec<usize> {
     seq
 }
 
+/// Boxes out of the flow in lines of text, once the page is laid out:
+/// where each would have been (its static position, from the text's
+/// parent: Blink's `PlaceOutOfFlowObjects`), and, for those placed in a
+/// relatively positioned inline element, where that is in the block its
+/// lines are in, their node laid out at its size.
+#[allow(clippy::type_complexity)]
+fn out_of_flow_in_lines(b: &mut Builder, text: &mut Text) -> Result<(HashMap<usize, (f32, f32)>, HashMap<usize, (f32, f32)>), String> {
+    let mut statics = HashMap::new();
+    let area_of = |b: &Builder, t: usize| -> Result<vello::kurbo::Rect, String> {
+        let lt = b.taffy.layout(b.items[t].node).map_err(|e| e.to_string())?;
+        Ok(vello::kurbo::Rect::new(lt.location.x as f64, lt.location.y as f64, (lt.location.x + lt.size.width) as f64, (lt.location.y + lt.size.height) as f64))
+    };
+    for t in 0..b.items.len() {
+        let Kind::Text(node, ..) = &b.items[t].kind else { continue };
+        let carets: Vec<(usize, usize, bool)> = b.items[t].children.iter().filter_map(|&a| b.items[a].caret.map(|(k, block)| (a, k, block))).collect();
+        if carets.is_empty() {
+            continue;
+        }
+        let area = area_of(b, t)?;
+        let placed = paint::placed(&b.items[t].style, node, area);
+        for (a, k, block) in carets {
+            // A block-level one is on the next line, if anything comes
+            // before it on its own, at the line's start.
+            let at = match text.caret(&placed, k) {
+                Some((_, top, bottom, before)) if block => (area.x0, if before { bottom } else { top }),
+                Some((x, top, _, _)) => (x, top),
+                None => (area.x0, area.y0),
+            };
+            statics.insert(a, (at.0 as f32, at.1 as f32));
+        }
+    }
+    let mut wrapped = HashMap::new();
+    for k in 0..b.inline_cbs.len() {
+        let Some(wrapper) = b.inline_cbs[k].wrapper else { continue };
+        let inline = b.inline_cbs[k].inline.clone();
+        let s = &inline.style;
+        let u = s.units(b.viewport);
+        // Its first line's padding box's start to its last's end.
+        let mut rect = None;
+        if let Some((t, e)) = b.inline_cbs[k].at
+            && let Kind::Text(node, ..) = &b.items[t].kind
+        {
+            let placed = paint::placed(&b.items[t].style, node, area_of(b, t)?);
+            let fragments = text.fragments(&placed);
+            let within = |span: usize| {
+                let mut at = placed.spans[span].inline;
+                while let Some(x) = at {
+                    if x == e {
+                        return true;
+                    }
+                    at = placed.inlines[x].parent;
+                }
+                false
+            };
+            let own = |span: usize| within(span) && placed.spans[span].size.unwrap_or(placed.size) == s.font_size;
+            let lines = paint::inline_lines(&fragments, within, own, s, &u);
+            if let (Some(first), Some(last)) = (lines.first(), lines.last()) {
+                let px = |k: &str| s.get(k).and_then(css::length).and_then(|l| l.px(&u, 0.0)).unwrap_or(0.0) as f64;
+                let bw = |side: &str| if matches!(s.get(&format!("border{side}Style")), None | Some("none" | "hidden")) { 0.0 } else { px(&format!("border{side}Width")) };
+                let (x0, y0) = (first.x0 + bw("Left"), first.y0 + bw("Top"));
+                let (x1, y1) = (last.x1 - bw("Right"), last.y1 - bw("Bottom"));
+                rect = Some(vello::kurbo::Rect::new(x0, y0, x1.max(x0), y1.max(y0)));
+            }
+        }
+        // With no text: no room, where what is out of the flow in it
+        // would have been.
+        let mine: Vec<usize> = (0..b.items.len()).filter(|&i| b.items[i].inline_cb == Some(k)).collect();
+        let rect = rect.unwrap_or_else(|| {
+            let (x, y) = mine.iter().find_map(|i| statics.get(i)).copied().unwrap_or((0.0, 0.0));
+            vello::kurbo::Rect::new(x as f64, y as f64, x as f64, y as f64)
+        });
+        // Moved as the element is, what it holds too.
+        let (dx, dy) = inline.moved;
+        let (x, y) = (rect.x0 as f32 + dx, rect.y0 as f32 + dy);
+        for &i in &mine {
+            wrapped.insert(i, (x, y));
+            if let Some(p) = statics.get_mut(&i) {
+                *p = (p.0 + dx, p.1 + dy);
+            }
+        }
+        let size = Size { width: rect.width() as f32, height: rect.height() as f32 };
+        b.taffy.set_style(wrapper, Style { display: taffy::Display::Block, size: Size { width: length(size.width), height: length(size.height) }, ..Default::default() }).map_err(|e| e.to_string())?;
+        let items = &b.items;
+        let viewport = b.viewport;
+        b.taffy
+            .compute_layout_with_measure(wrapper, Size { width: AvailableSpace::Definite(size.width), height: AvailableSpace::Definite(size.height) }, |inputs, _id, ctx, style| leaf(text, items, viewport, inputs, ctx, style))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok((statics, wrapped))
+}
+
 /// Where each box laid out in a containing block further up than its
 /// parent is, from its parent, and each box in a line of text (`boxes`),
-/// from the text's parent; others are where Taffy put them.
-fn places(b: &Builder, top: &[usize], boxes: &HashMap<usize, (f32, f32)>, shift: &HashMap<usize, f32>) -> Result<Vec<Option<(f32, f32)>>, String> {
+/// from the text's parent; others are where Taffy put them. Boxes out of
+/// the flow in lines take their static position from `statics`, and
+/// those in an inline element's node are placed from its corner
+/// (`wrapped`).
+fn places(b: &Builder, top: &[usize], boxes: &HashMap<usize, (f32, f32)>, shift: &HashMap<usize, f32>, statics: &HashMap<usize, (f32, f32)>, wrapped: &HashMap<usize, (f32, f32)>) -> Result<Vec<Option<(f32, f32)>>, String> {
+    struct Maps<'m> {
+        boxes: &'m HashMap<usize, (f32, f32)>,
+        shift: &'m HashMap<usize, f32>,
+        statics: &'m HashMap<usize, (f32, f32)>,
+        wrapped: &'m HashMap<usize, (f32, f32)>,
+    }
     /// `dy`: how far what is in the flow of the parent moves down (a table
     /// cell's content, by its `vertical-align`).
-    #[allow(clippy::too_many_arguments)]
-    fn walk(b: &Builder, i: usize, parent: (f32, f32), dy: f32, at: &mut [(f32, f32)], out: &mut [Option<(f32, f32)>], boxes: &HashMap<usize, (f32, f32)>, shift: &HashMap<usize, f32>) -> Result<(), String> {
+    fn walk(b: &Builder, i: usize, parent: (f32, f32), dy: f32, at: &mut [(f32, f32)], out: &mut [Option<(f32, f32)>], maps: &Maps) -> Result<(), String> {
+        let (boxes, shift) = (maps.boxes, maps.shift);
         let item = &b.items[i];
         let l = b.taffy.layout(item.node).map_err(|e| e.to_string())?.location;
         if let Some(&p) = boxes.get(&i) {
@@ -2676,7 +2906,10 @@ fn places(b: &Builder, top: &[usize], boxes: &HashMap<usize, (f32, f32)>, shift:
             at[i] = match item.cb {
                 None => (parent.0 + l.x, parent.1 + l.y + dy),
                 Some(None) => (l.x, l.y),
-                Some(Some(cb)) => (at[cb].0 + l.x, at[cb].1 + l.y),
+                Some(Some(cb)) => {
+                    let w = maps.wrapped.get(&i).copied().unwrap_or((0.0, 0.0));
+                    (at[cb].0 + w.0 + l.x, at[cb].1 + w.1 + l.y)
+                }
             };
             if dy != 0.0 && item.cb.is_none() {
                 out[i] = Some((l.x, l.y + dy));
@@ -2685,12 +2918,22 @@ fn places(b: &Builder, top: &[usize], boxes: &HashMap<usize, (f32, f32)>, shift:
         if item.cb.is_some() {
             let mut p = (at[i].0 - parent.0, at[i].1 - parent.1);
             if let Some((probe, sx, sy)) = item.probe {
-                let stand_in = b.taffy.layout(probe).map_err(|e| e.to_string())?.location;
+                // In a line, its margin box where the line had it.
+                let stand_in = match maps.statics.get(&i) {
+                    Some(&(x, y)) => {
+                        let m = b.taffy.layout(item.node).map_err(|e| e.to_string())?.margin;
+                        (x + m.left, y + m.top)
+                    }
+                    None => {
+                        let l = b.taffy.layout(probe).map_err(|e| e.to_string())?.location;
+                        (l.x, l.y)
+                    }
+                };
                 if sx {
-                    p.0 = stand_in.x;
+                    p.0 = stand_in.0;
                 }
                 if sy {
-                    p.1 = stand_in.y + dy;
+                    p.1 = stand_in.1 + dy;
                 }
             }
             at[i] = (parent.0 + p.0, parent.1 + p.1);
@@ -2699,14 +2942,15 @@ fn places(b: &Builder, top: &[usize], boxes: &HashMap<usize, (f32, f32)>, shift:
         // Text is drawn where its parent is; so are the boxes in it.
         let (inside, dy) = if matches!(item.kind, Kind::Text(..)) { (parent, dy) } else { (at[i], shift.get(&i).copied().unwrap_or(0.0)) };
         for &c in &item.children {
-            walk(b, c, inside, dy, at, out, boxes, shift)?;
+            walk(b, c, inside, dy, at, out, maps)?;
         }
         Ok(())
     }
     let mut at = vec![(0.0, 0.0); b.items.len()];
     let mut out = vec![None; b.items.len()];
+    let maps = Maps { boxes, shift, statics, wrapped };
     for &i in top {
-        walk(b, i, (0.0, 0.0), 0.0, &mut at, &mut out, boxes, shift)?;
+        walk(b, i, (0.0, 0.0), 0.0, &mut at, &mut out, &maps)?;
     }
     Ok(out)
 }
@@ -3435,6 +3679,29 @@ mod tests {
     }
 
     #[test]
+    fn background_layers_blend_among_themselves() {
+        // The top layer blends with the one under it and the color, in a
+        // group of their own: not with what is behind the box.
+        let nodes = lowered(
+            r##"[{"t":"div","s":{"width":20,"height":10,"backgroundColor":"#f80",
+                 "backgroundImage":"linear-gradient(red, blue), linear-gradient(white, black)",
+                 "backgroundBlendMode":"screen, normal"}}]"##,
+        );
+        fn find(nodes: &[Node]) -> Option<&display::Group> {
+            nodes.iter().find_map(|n| match n {
+                Node::Group(g) if g.isolate => Some(g),
+                Node::Group(g) => find(&g.children),
+                _ => None,
+            })
+        }
+        let layers = find(&nodes).expect("an isolated group of the layers");
+        // The color and the bottom gradient as they are, the top one blended.
+        assert_eq!(layers.children.len(), 3);
+        assert!(!matches!(&layers.children[1], Node::Group(g) if g.blend.is_some()));
+        assert_eq!(group(&layers.children[2]).blend.as_deref(), Some("screen"));
+    }
+
+    #[test]
     fn blending_and_isolation() {
         let nodes = lowered(
             r##"[{"t":"div","s":{"isolation":"isolate","background":"#fff"},
@@ -3988,6 +4255,38 @@ mod tests {
         let mut seen = Vec::new();
         order(&lowered(&json), &mut seen);
         assert_eq!(seen, ["#ff0000ff", "B", "#0000ffff"]);
+    }
+
+    #[test]
+    fn boxes_out_of_the_flow_in_lines() {
+        // A box positioned absolutely in a line is where it would have
+        // been: after the text before it, at the line's top, and the span
+        // around it stays in the line (it was made a block). A block-level
+        // one goes to the next line, at its start.
+        let mark = |color: &str, extra: &str| format!(r##"{{"t":"span","s":{{"position":"absolute","width":10,"height":10,"background":"{color}"{extra}}}}}"##);
+        let json = format!(
+            r##"[{{"t":"div","s":{{"position":"relative","fontSize":20,"lineHeight":"30px","width":400}},"c":["Hi ",{{"t":"span","c":["you",{},"!"]}},{}," x"]}}]"##,
+            mark("#f00", ""),
+            mark("#00f", r#","display":"block""#)
+        );
+        let nodes = lowered(&json);
+        let (r, t) = (rects(&nodes), texts(&nodes));
+        let red = r.iter().find(|x| x.0 == "#ff0000ff").unwrap();
+        let blue = r.iter().find(|x| x.0 == "#0000ffff").unwrap();
+        // One line of text, with "you" in it after "Hi ".
+        assert!(t.iter().all(|x| (x.2 - t[0].2).abs() < 0.01), "{t:?}");
+        assert!(red.1 > 40.0 && red.1 < 70.0 && red.2 == 0.0, "{red:?} {t:?}");
+        assert_eq!((blue.1, blue.2), (0.0, 30.0));
+        // In a relatively positioned span: placed in its box (its first
+        // line's padding box start to its last's end), moved with it.
+        let json = r##"[{"t":"div","s":{"fontSize":20,"lineHeight":"30px","width":400},"c":["Hi ",{"t":"span","s":{"position":"relative","left":5,"paddingLeft":4},"c":["word",{"t":"span","s":{"position":"absolute","left":0,"right":0,"bottom":-2,"height":2,"background":"#0f0"}}]}]}]"##;
+        let nodes = lowered(json);
+        let green = rects(&nodes).into_iter().find(|x| x.0 == "#00ff00ff").unwrap();
+        let hi = texts(&lowered(r##"[{"t":"div","s":{"fontSize":20,"lineHeight":"30px"},"c":["Hi x"]}]"##));
+        assert!(green.1 > 20.0 && green.1 < 40.0, "{green:?} {hi:?}");
+        // Below the span's content area (its font's ascent and descent,
+        // centered in the line), not the line's.
+        assert!(green.2 > 25.0 && green.2 < 30.0, "{green:?}");
     }
 
     #[test]

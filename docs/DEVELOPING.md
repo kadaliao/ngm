@@ -270,6 +270,8 @@ way are fine; update the table.
 | Limits | bench/remotion | 0 | 0.10 | 0.10 |
 | Numbering | bench/remotion | 0 | 0.37 | 0.37 |
 | Lottie | bench/remotion | 45 | 0.23 | 0.17 |
+| Badges | bench/remotion | 0 | 0.08 | 0.08 |
+| Layers | bench/remotion | 0 | 0.62 | 0.55 |
 
 By default the largest are Motifs, Dense and Cards: a filter over the
 whole frame folded into the colors, gradients from samples, the whole
@@ -614,6 +616,14 @@ machine are noise: look at `uptime` first.
   puts it on the background: `multiply` over nothing keeps its color.
   `Painter::draw` wraps the frame in a layer when something at the top
   level blends (`display::blends`).
+- **`background-blend-mode` blends a box's background with itself**
+  (`Lowering::item`, the background): each layer with the layers and
+  the color under it, the whole in an isolated group, so nothing behind
+  the box shows through the blend (a `screen` gradient over a dark page
+  stays as it is). The modes are listed as the layers are, repeated
+  when fewer. The same for an inline element's background on each of
+  its lines, which until then gave every layer the whole list of sizes,
+  positions and repeats. Layers: within 0.45/255 a mode.
 - **Every Vello layer isolates, clip layers too**, but CSS's `overflow`
   clip doesn't: something blending inside it blends with what is under
   the clipping box. `emit` holds such clips back (`Painter::held`): what
@@ -1963,6 +1973,28 @@ machine are noise: look at `uptime` first.
   margins count in the line whether it draws a box or not; they were
   dropped unless it had a background, border or padding, so KaTeX's
   spaces (`margin-right: 0.2778em` on an operator's span) were gone.
+- **A box positioned absolutely in a line is placed from the line**, as
+  Blink places one (`Piece::away`, `Text::caret`,
+  `out_of_flow_in_lines`; Blink's `PlaceOutOfFlowObjects` and
+  `ComputeInlineContainerGeometry`), measured. With no inset on an
+  axis it is where it would have been: an inline-level one where the
+  text after it starts, at the top of its line; a block-level one at
+  the start of the next line, or of its own when nothing comes before
+  it there. In a relatively positioned inline element it is placed in
+  that element's box: from its first line's padding box start to its
+  last line's end (no room if that end is before the start), each line
+  as tall as the element's own font, with its padding, and moved by the
+  element's offset as what is in it is (a node of that size, laid out
+  once the lines are). With a z-index the element is a stacking
+  context: a highlight in it with `z-index: -1` is drawn behind its
+  text (`Item::context`), not behind the boxes under the line. Until
+  December 2026 such a box made the inline element around it a block,
+  on a line of its own, and one in a relatively positioned span (a bar
+  under a word, a badge on it) stopped the render. Spaces collapse
+  across an inline box's edges whatever its padding or margins (`a
+  <span style="padding: 0 10px"></span> b` has one space): ngm kept a
+  run of spaces going past a padded span's start, and broke one after
+  its first piece. 18 cases, each within 0.17/255 of Chromium (Badges).
 - **A box standing in a line has the line height of the element it is
   in**, not the block's: its span in parley stands for that element's
   box, so `line-height: 1.2` on a span around an inline-block with
@@ -2038,8 +2070,7 @@ machine are noise: look at `uptime` first.
 
 ## Not done yet
 
-Likely next, in that order: absolutely positioned boxes in inline
-elements, then the rest below.
+Likely next, in that order: floats, then the rest below.
 
 - SVG filters: a shadow or glow cast by another, `arithmetic` other
   than an inner shadow's, `feTurbulence`'s noise
@@ -2090,9 +2121,10 @@ elements, then the rest below.
   cells, `empty-cells: hide`; they stop the render. A cell spanning rows
   that is taller than they are has the room shared among them as Taffy's
   grid shares it, not measured against Chromium.
-- An absolutely positioned element inside an inline element makes that
-  element a block; one inside a relatively positioned inline element
-  stops the render. A block inside an inline element isn't split around.
+- A block inside an inline element isn't split around: the inline
+  element is laid out as a block. A box positioned absolutely in
+  vertical text is laid out after the text, not where it would have
+  been in its line.
 - `subgrid` and `masonry` (Taffy has neither); they stop the render.
 - A gradient of more than 168 color stops (a ramp row holds the stops);
   it stops the render.

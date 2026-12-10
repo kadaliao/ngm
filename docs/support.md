@@ -79,6 +79,10 @@ pixel. The current difference for each is in
   which are laid out with tables.
 - Relatively positioned inline elements (`<span style={{ position:
   "relative", top: -4 }}>`), moved where they are in the line.
+- Boxes positioned absolutely inside a line of text (a badge, a bar under
+  a word, a highlight behind it): where they would have been in the
+  line, or placed against the relatively positioned inline element they
+  are in; with a z-index, that element is a stacking context.
 - A composition's children are flex items in a column as big as the video,
   as in Remotion.
 - Where elements are, read from code as Chromium gives it:
@@ -144,7 +148,8 @@ pixel. The current difference for each is in
   by `url(#id)`, with what ngm draws of SVG filters (below), a blur of
   its own amount each way too (`stdDeviation="0 8"`, a motion blur),
   alone or in a list with the functions (`url(#a) blur(2px)`).
-- `mix-blend-mode` (every mode) and `isolation`.
+- `mix-blend-mode` (every mode) and `isolation`; `background-blend-mode`,
+  each background layer blended with the ones under it and the color.
 - `clip-path` with `inset()`, `rect()`, `xywh()`, `circle()`, `ellipse()`,
   `polygon()`, `path()` and boxes.
 - Masks: `mask-image` with gradients or pictures, `mask-size`,
@@ -305,8 +310,7 @@ core API and doesn't follow it further. None is drawn wrong instead.
   borders other than solid (dashed, double…), percentage heights on rows
   and cells, `empty-cells: hide`; a table part (`display: table-row`…)
   outside a table.
-- On an inline element: `box-shadow`, a relative offset in percentages,
-  an absolutely positioned element inside a relatively positioned one.
+- On an inline element: `box-shadow`, a relative offset in percentages.
 - Hyphenation (a line broken at a soft hyphen, `hyphens: auto`);
   `min-content` and other keywords in `min-height` and `max-height`.
 - Pictures in `content`, `::first-line`, a floated `::first-letter` (a
@@ -389,8 +393,8 @@ core API and doesn't follow it further. None is drawn wrong instead.
 | Line breaking, line heights | [`Breaks.tsx`](../bench/remotion/src/Breaks.tsx), [`Leading.tsx`](../bench/remotion/src/Leading.tsx) |
 | Text decorations | [`Decorations.tsx`](../bench/remotion/src/Decorations.tsx) |
 | Vertical text, CJK punctuation | [`Vertical.tsx`](../bench/remotion/src/Vertical.tsx), [`Punctuation.tsx`](../bench/remotion/src/Punctuation.tsx) |
-| Blend modes, masks, gradients | [`Compositing.tsx`](../bench/remotion/src/Compositing.tsx) |
-| Containing blocks, z-index | [`Positioning.tsx`](../bench/remotion/src/Positioning.tsx) |
+| Blend modes, masks, gradients | [`Compositing.tsx`](../bench/remotion/src/Compositing.tsx), [`Layers.tsx`](../bench/remotion/src/Layers.tsx) |
+| Containing blocks, z-index; boxes positioned in lines of text | [`Positioning.tsx`](../bench/remotion/src/Positioning.tsx), [`Badges.tsx`](../bench/remotion/src/Badges.tsx) |
 | `clip-path` | [`Clipping.tsx`](../bench/remotion/src/Clipping.tsx) |
 | Transforms, perspective, `preserve-3d` | [`Transforms.tsx`](../bench/remotion/src/Transforms.tsx), [`Perspective.tsx`](../bench/remotion/src/Perspective.tsx) |
 | Borders and outlines | [`Borders.tsx`](../bench/remotion/src/Borders.tsx) |

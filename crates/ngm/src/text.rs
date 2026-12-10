@@ -1194,6 +1194,61 @@ impl Text {
         out
     }
 
+    /// Where a box out of the flow before span `k` (after the last, for
+    /// `k` past it) would have been in the lines, as Blink places one
+    /// (`PlaceOutOfFlowObjects`): across, where span `k` starts on its
+    /// line, or where the line's content ends; down, the top of the line,
+    /// and its bottom; and whether anything comes before it on the line.
+    /// In the text's parent's units; None for text with no lines.
+    pub fn caret(&mut self, node: &TextNode, k: usize) -> Option<(f64, f64, f64, bool)> {
+        let runs = runs(node);
+        // Where each run starts in the text parley is given (`text_of`).
+        let mut starts = Vec::with_capacity(runs.len() + 1);
+        let mut at = 0;
+        for r in &runs {
+            starts.push(at);
+            at += if r.before > 0.0 { BOX.len_utf8() } else { 0 } + if r.atomic.is_some() { BOX.len_utf8() } else { r.text.len() } + if r.after > 0.0 { BOX.len_utf8() } else { 0 };
+        }
+        starts.push(at);
+        let index = starts[k.min(runs.len())];
+        let box_at = |id: u64| {
+            let (i, which) = ((id / 4) as usize, id % 4);
+            match which {
+                0 => starts[i],
+                1 => starts[i] + if runs[i].before > 0.0 { BOX.len_utf8() } else { 0 },
+                _ => starts[i + 1] - BOX.len_utf8(),
+            }
+        };
+        let (x, y, _, _) = self.origin(node);
+        let layout = self.layout(node);
+        let lines: Vec<_> = layout.lines().collect();
+        let line = lines.iter().find(|l| l.text_range().end > index).or(lines.last())?;
+        let m = line.metrics();
+        let (mut found, mut end) = (None, f64::MIN);
+        for item in line.items() {
+            match item {
+                PositionedLayoutItem::GlyphRun(run) => {
+                    let mut cx = run.offset() as f64;
+                    for c in run.run().visual_clusters() {
+                        if found.is_none() && c.text_range().start >= index {
+                            found = Some(cx);
+                        }
+                        cx += c.advance() as f64;
+                    }
+                    end = end.max((run.offset() + run.advance()) as f64);
+                }
+                PositionedLayoutItem::InlineBox(b) => {
+                    if found.is_none() && box_at(b.id) >= index {
+                        found = Some(b.x as f64);
+                    }
+                    end = end.max((b.x + b.width) as f64);
+                }
+            }
+        }
+        let across = found.unwrap_or(if end == f64::MIN { m.offset as f64 } else { end - m.hanging_advance as f64 });
+        Some((x + across, y + m.block_min_coord as f64, y + m.block_max_coord as f64, index > line.text_range().start))
+    }
+
     /// Where the boxes standing in the text are (`Span::atomic`), by
     /// span, in the text's parent's units: their margin boxes.
     pub fn boxes(&mut self, node: &TextNode) -> Vec<(usize, Rect)> {

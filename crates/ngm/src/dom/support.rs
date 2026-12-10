@@ -91,7 +91,6 @@ const INERT: &[&str] = &[
 /// Not done yet: the values that look the same as leaving it out, and
 /// what to do instead.
 const NOT_DONE: &[(&str, &[&str], &str)] = &[
-    ("backgroundBlendMode", &["normal"], ""),
     ("baselineSource", &["auto"], ""),
     ("borderImage", &["none"], ""),
     ("borderImageSource", &["none"], ""),
