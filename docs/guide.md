@@ -184,7 +184,7 @@ npx skills add kadaliao/ngm     # for Claude Code, Codex, Cursor and others
 ```
 
 It has the commands, the habit that makes ngm worth it to an agent (render
-a frame of each scene with `ngm still`, 0.2 s, and look at the picture
+a frame of each scene with `ngm still`, 0.1 s, and look at the picture
 before going on), and what to write instead of the things that
 [stop a render](support.md#what-stops-a-render). The video itself is React
 and CSS with the frame API agents already know; what Remotion's official

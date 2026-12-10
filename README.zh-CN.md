@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>用 React 和 CSS 写视频，在 GPU 上渲染，不开浏览器。</b><br>
-  像写网页一样写视频（React 组件、CSS、SVG、canvas），每一帧是帧号的函数。ngm 的渲染速度约是调到最快的 Remotion 的两倍，出一帧只要 0.2 秒，只需一个 25 MB 的可执行文件。用 Remotion 的 API 写的视频也能渲。
+  像写网页一样写视频（React 组件、CSS、SVG、canvas），每一帧是帧号的函数。ngm 的渲染速度是调到最快的 Remotion 的两到四倍，出一帧只要 0.1 秒，只需一个 25 MB 的可执行文件。用 Remotion 的 API 写的视频也能渲。
 </p>
 
 <p align="center"><a href="README.md">English</a> · <b>简体中文</b></p>
@@ -36,13 +36,13 @@ ngm preview title.tsx        # 在浏览器里拖着看；存盘就重画
 
 ## 为什么用 ngm
 
-- **快。** 整段视频的渲染速度约是调到最快的 Remotion 的两倍，是 Remotion 默认设置的 3 到 6 倍；用 ngm 自己的绘图 API 写的场景是 2.6 到 2.8 倍。
-- **0.2 秒出一帧。** Remotion 光启动浏览器就要 2.2 秒。改完马上就能看任意一帧：AI agent 每写完一个场景都来得及看一眼，你自己拖预览时，存盘就重画。
+- **快。** 整段视频的渲染速度是调到最快的 Remotion 的 2.3 到 3.9 倍，是 Remotion 默认设置的 7 到 8.5 倍；用 ngm 自己的绘图 API 写的场景是 3.6 到 3.9 倍。
+- **0.1 秒出一帧。** Remotion 光启动浏览器就要 2.2 秒。改完马上就能看任意一帧：AI agent 每写完一个场景都来得及看一眼，你自己拖预览时，存盘就重画。
 - **像写网页一样写。** React 19，CSS 文件和 CSS Modules，Tailwind 3 和 4，npm 包，Web 字体和 Google Fonts，SVG，`<canvas>`，视频和音频：都是网页上熟悉的写法。时间就是帧号：`useCurrentFrame()`、`interpolate()`、`spring()`、`<Sequence>`。
 - **画得和浏览器一样。** 排版、文字、字体、颜色、视频、动画都和 Chromium 画的一样；用 41 个测试合成和 Chromium 的渲染（经 Remotion 渲出）对照，专门查错位、缺东西、颜色不对。但不追求逐像素一致：差一个色阶（满分 255）就能快不少的地方，ngm 选快。
 - **AI 写的片子能直接渲。** agent 本来就会这种写法：让 AI 照几行字的需求从零写了 48 个视频，48 个都原样渲了出来，看起来也对。ngm 自带[一份 skill](#和-ai-agent-一起用)，告诉 agent 怎么渲染、怎么检查自己写的东西。
 - **Remotion 的 API 也能用。** ngm 的帧接口就是 Remotion 的核心 API，`import { … } from "remotion"` 也能拿到，所以给 Remotion 写的视频只要不超出这些，原样就能渲。ngm 不再往下跟 Remotion：它的其他包里 ngm 只有三个（见[暂不支持](#暂不支持)）。
-- **省机器。** 绘制、特效和颜色转换都在 GPU 上做，帧不经拷贝直接交给硬件编码器。用硬件编码器渲染 20 秒 1080p 只花 3 到 10 秒 CPU 时间，同样设置下调优后的 Remotion 要 23 到 30 秒；内存只要它的三分之一到五分之一。渲染时可以照常干活，也可以同时渲染好几个视频。
+- **省机器。** 绘制、特效和颜色转换都在 GPU 上做，帧不经拷贝直接交给硬件编码器。用硬件编码器渲染 20 秒 1080p 只花 2 到 7 秒 CPU 时间，同样设置下调优后的 Remotion 要 23 到 30 秒；内存只要它的三分之一到七分之一。渲染时可以照常干活，也可以同时渲染好几个视频。
 - **一个文件。** 一个 25 MB 的可执行文件，Remotion 则要 700 多 MB 的 `node_modules`，里面带着一个浏览器。
 - **不会悄悄画错。** 暂时画不了的东西，渲染会停下并报错，指出是哪个属性、哪个值、哪个元素。字体拿不到就报错，不会换成别的字体凑合。
 - **开源。** MIT 或 Apache-2.0，谁都能用。
@@ -50,16 +50,16 @@ ngm preview title.tsx        # 在浏览器里拖着看；存盘就重画
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-dark.zh-CN.svg">
-    <img src="docs/images/speed.zh-CN.svg" alt="用 x264 渲染 20 秒 1080p 视频的耗时。轻场景：ngm 渲染 Remotion 项目 4.3 秒，ngm 绘图 API 3.2 秒，调优后的 Remotion 8.1 秒，默认设置的 Remotion 14.8 秒。重场景：分别是 5.7、4.1、11.3 和 34.9 秒。" width="760">
+    <img src="docs/images/speed.zh-CN.svg" alt="用 x264 渲染 20 秒 1080p 视频的耗时。轻场景：ngm 渲染 Remotion 项目 2.1 秒，ngm 绘图 API 2.1 秒，调优后的 Remotion 8.1 秒，默认设置的 Remotion 14.8 秒。重场景：分别是 4.1、3.1、11.3 和 34.9 秒。" width="760">
   </picture>
 </p>
 
 | 重场景，20 秒 1080p | ngm | Remotion（调优） |
 |---|---:|---:|
-| 渲染耗时，x264 | **5.7 秒** | 11.3 秒 |
-| CPU 时间，硬件编码 | **10.1 秒** | 30.1 秒 |
-| 内存峰值，硬件编码 | **0.7 GB** | 3.3 GB |
-| 单独一帧 | **0.2 秒** | 2.2 秒 |
+| 渲染耗时，x264 | **4.1 秒** | 11.3 秒 |
+| CPU 时间，硬件编码 | **6.6 秒** | 30.1 秒 |
+| 内存峰值，硬件编码 | **0.4 GB** | 3.3 GB |
+| 单独一帧 | **0.1 秒** | 2.2 秒 |
 | 安装内容 | **一个 25 MB 的文件** | 700 多 MB |
 
 两边渲染的是同一个项目，没做任何改动。测试机是基础款 Apple M2，测法和全部数字见[性能对比](docs/benchmark.zh-CN.md)。
@@ -140,7 +140,7 @@ ngm 找入口文件的方式和 Remotion 一样（`package.json` 的 scripts、`
 npx skills add kadaliao/ngm
 ```
 
-这条命令把 [ngm 的 skill](skills/ngm/SKILL.md) 装给 Claude Code、Codex、Cursor 等 agent。片子用 React 和 CSS 写，帧接口是 agent 本来就会的那套，其余的由这份 skill 告诉 agent：用哪些命令；每写完一个场景先渲一帧看一眼（0.2 秒）再往下写；遇到 ngm 会停下的少数写法该换成什么。报错会指出是哪个属性、哪个值、哪个元素，agent 自己就能改。
+这条命令把 [ngm 的 skill](skills/ngm/SKILL.md) 装给 Claude Code、Codex、Cursor 等 agent。片子用 React 和 CSS 写，帧接口是 agent 本来就会的那套，其余的由这份 skill 告诉 agent：用哪些命令；每写完一个场景先渲一帧看一眼（0.1 秒）再往下写；遇到 ngm 会停下的少数写法该换成什么。报错会指出是哪个属性、哪个值、哪个元素，agent 自己就能改。
 
 ## 暂不支持
 

@@ -1,14 +1,14 @@
 ---
 name: ngm
-description: Write, render and check videos with ngm, a GPU renderer that needs no browser. A video is React components styled with CSS, SVG and canvas, each frame a function of its number (the frame API is Remotion's core API). Use it when the user asks for ngm, when a video is to be made in React and CSS and `ngm` is installed, or when a Remotion project is to be rendered, previewed or looked at with ngm. Gives the commands, how to look at a frame 0.2 s after an edit, and what to write instead of the few things ngm stops on.
+description: Write, render and check videos with ngm, a GPU renderer that needs no browser. A video is React components styled with CSS, SVG and canvas, each frame a function of its number (the frame API is Remotion's core API). Use it when the user asks for ngm, when a video is to be made in React and CSS and `ngm` is installed, or when a Remotion project is to be rendered, previewed or looked at with ngm. Gives the commands, how to look at a frame 0.1 s after an edit, and what to write instead of the few things ngm stops on.
 ---
 
 # Making videos with ngm
 
 ngm renders videos written as web pages are: React components, styled with
 CSS, drawn with SVG and `<canvas>`, each frame a function of its number. It
-draws on the GPU with no browser, about twice as fast as Remotion, and
-makes one frame in about 0.2 s. It runs on macOS with Apple silicon and
+draws on the GPU with no browser, two to four times as fast as Remotion,
+and makes one frame in about 0.1 s. It runs on macOS with Apple silicon and
 writes H.264 MP4 with AAC sound.
 
 The frame API is Remotion's core API, imported from `ngm` (`remotion` is
@@ -83,7 +83,7 @@ https://github.com/kadaliao/ngm#quick-start. Don't fall back to
 
 ## Look at frames as you go
 
-A frame takes about 0.2 s, so look at your work instead of guessing:
+A frame takes about 0.1 s, so look at your work instead of guessing:
 
 ```sh
 ngm still MyComp --frame 45 -o out/check.png

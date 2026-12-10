@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>Videos in React and CSS, rendered on the GPU. No browser.</b><br>
-  Write a video as you write a web page (React components, CSS, SVG, canvas), each frame a function of its number. ngm renders it about twice as fast as Remotion at its fastest, a frame in 0.2 s, from one 25 MB file. Videos written with Remotion's API render too.
+  Write a video as you write a web page (React components, CSS, SVG, canvas), each frame a function of its number. ngm renders it two to four times as fast as Remotion at its fastest, a frame in 0.1 s, from one 25 MB file. Videos written with Remotion's API render too.
 </p>
 
 <p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
@@ -37,10 +37,10 @@ ngm preview title.tsx        # scrub it in the browser; it redraws when you save
 
 ## Why ngm
 
-- **Fast.** Whole videos render about twice as fast as Remotion tuned to its
-  fastest settings, and 3 to 6× as fast as its defaults; scenes written with
-  ngm's own drawing API, 2.6 to 2.8×.
-- **A frame in 0.2 s.** Remotion needs 2.2 s to start its browser. Look at
+- **Fast.** Whole videos render 2.3 to 3.9× as fast as Remotion tuned to
+  its fastest settings, and 7 to 8.5× as fast as its defaults; scenes
+  written with ngm's own drawing API, 3.6 to 3.9×.
+- **A frame in 0.1 s.** Remotion needs 2.2 s to start its browser. Look at
   any frame right after an edit: quick enough for an AI agent to check
   every scene it writes, or for you to scrub a preview that redraws as you
   save.
@@ -65,9 +65,9 @@ ngm preview title.tsx        # scrub it in the browser; it redraws when you save
   ([Not yet](#not-yet)).
 - **Light on the machine.** Drawing, effects and color conversion run on the
   GPU, and frames go to the hardware encoder without copies. With that
-  encoder, 20 s of 1080p costs 3 to 10 s of CPU time where tuned Remotion
-  takes 23 to 30 s, and a third to a fifth of the memory: keep working while
-  it renders, or render several videos at once.
+  encoder, 20 s of 1080p costs 2 to 7 s of CPU time where tuned Remotion
+  takes 23 to 30 s, and a third to a seventh of the memory: keep working
+  while it renders, or render several videos at once.
 - **One file.** A 25 MB executable, against over 700 MB of `node_modules`
   with a browser in it.
 - **Never quietly wrong.** What ngm can't draw yet stops the render with an
@@ -78,16 +78,16 @@ ngm preview title.tsx        # scrub it in the browser; it redraws when you save
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-dark.svg">
-    <img src="docs/images/speed.svg" alt="Time to render 20 seconds of 1080p video with x264. Light scene: ngm rendering the Remotion project 4.3 s, ngm's drawing API 3.2 s, Remotion tuned 8.1 s, Remotion defaults 14.8 s. Heavy scene: 5.7 s, 4.1 s, 11.3 s and 34.9 s." width="760">
+    <img src="docs/images/speed.svg" alt="Time to render 20 seconds of 1080p video with x264. Light scene: ngm rendering the Remotion project 2.1 s, ngm's drawing API 2.1 s, Remotion tuned 8.1 s, Remotion defaults 14.8 s. Heavy scene: 4.1 s, 3.1 s, 11.3 s and 34.9 s." width="760">
   </picture>
 </p>
 
 | Heavy scene, 20 s of 1080p | ngm | Remotion, tuned |
 |---|---:|---:|
-| Render time, x264 | **5.7 s** | 11.3 s |
-| CPU time, hardware encoder | **10.1 s** | 30.1 s |
-| Peak memory, hardware encoder | **0.7 GB** | 3.3 GB |
-| One frame | **0.2 s** | 2.2 s |
+| Render time, x264 | **4.1 s** | 11.3 s |
+| CPU time, hardware encoder | **6.6 s** | 30.1 s |
+| Peak memory, hardware encoder | **0.4 GB** | 3.3 GB |
+| One frame | **0.1 s** | 2.2 s |
 | What it installs | **one 25 MB file** | over 700 MB |
 
 Both render the same project here, unchanged. Apple M2, base model; how
@@ -179,7 +179,7 @@ npx skills add kadaliao/ngm
 installs [the ngm skill](skills/ngm/SKILL.md) for Claude Code, Codex,
 Cursor and other agents. The agent writes the video in React and CSS with
 the frame API it already knows, and the skill tells it the rest: the
-commands, to render a frame of each scene and look at it (0.2 s) before
+commands, to render a frame of each scene and look at it (0.1 s) before
 going on, and what to write instead of the few things ngm stops on. An error names the property,
 the value and the element, so the agent can fix it on its own.
 

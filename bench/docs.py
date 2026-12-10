@@ -139,15 +139,18 @@ On cards, the Remotion project: CPU time {c['px'][1]:.1f} s and {c['pv'][1]:.1f}
   keeps about two of the eight cores busy, so you can keep working while it
   renders, or render several videos at once.
 - **Memory** is peak `phys_footprint`, which on Apple silicon includes GPU
-  memory. Most of ngm's is fixed: each drawing thread's Vello renderer
-  reserves about 165 MB of buffers whatever the scene.
+  memory. Most of ngm's is the GPU's (520 of 625 MB, midway through a
+  cards render): each of its three drawing threads has its frame, the
+  textures its effect layers are drawn and blurred in, and Vello's
+  working buffers, which start at about 22 MB and grow only for a frame
+  that needs more.
 """
     else:
         text = f"""
 cards 场景上渲染 Remotion 项目：ngm 的 CPU 时间是 {c['px'][1]:.1f} 秒和 {c['pv'][1]:.1f} 秒（x264、VideoToolbox），调优后的 Remotion 是 {c['tx'][1]:.1f} 秒和 {c['tv'][1]:.1f} 秒；内存峰值 {c['px'][0]/1000:.1f} GB 和 {c['pv'][0]/1000:.1f} GB，Remotion 是 {c['tx'][0]/1000:.1f} GB 和 {c['tv'][0]/1000:.1f} GB。
 
 - **CPU。** 绘制、特效和颜色转换都在 GPU 上做，帧不经拷贝直接交给编码器；用硬件编码器时，留给 CPU 的主要是 React 和页面排版。在重场景上大约只占八个核心里的两个，渲染的同时可以照常干别的，也可以同时渲染好几个视频。
-- **内存**是 `phys_footprint` 的峰值，在 Apple 芯片上包含 GPU 内存。ngm 的内存大部分是固定开销：每个画帧线程的 Vello 渲染器不论场景都预留约 165 MB 缓冲区。
+- **内存**是 `phys_footprint` 的峰值，在 Apple 芯片上包含 GPU 内存。ngm 的内存大部分是 GPU 的（渲染 cards 到一半时，625 MB 里有 520 MB）。三个画帧线程各有一份：帧本身、绘制和模糊特效图层用的纹理，以及 Vello 的工作缓冲区。缓冲区起步约 22 MB，只有某一帧需要更多时才会变大。
 """
     return head + body + text
 

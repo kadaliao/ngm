@@ -1,14 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="780" height="428" viewBox="0 0 780 428" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="Time to render 20 s of 1080p video. Light scene: three cards with shadows: ngm, your Remotion project 4.3 s, ngm, its drawing API 3.2 s, Remotion, tuned 8.1 s, Remotion, defaults 14.8 s; Heavy scene: 24 cards, a full-frame blur, 150 particles: ngm, your Remotion project 5.7 s, ngm, its drawing API 4.1 s, Remotion, tuned 11.3 s, Remotion, defaults 34.9 s">
-<title>Time to render 20 s of 1080p video. Light scene: three cards with shadows: ngm, your Remotion project 4.3 s, ngm, its drawing API 3.2 s, Remotion, tuned 8.1 s, Remotion, defaults 14.8 s; Heavy scene: 24 cards, a full-frame blur, 150 particles: ngm, your Remotion project 5.7 s, ngm, its drawing API 4.1 s, Remotion, tuned 11.3 s, Remotion, defaults 34.9 s</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="428" viewBox="0 0 780 428" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="Time to render 20 s of 1080p video. Light scene: three cards with shadows: ngm, your Remotion project 2.1 s, ngm, its drawing API 2.1 s, Remotion, tuned 8.1 s, Remotion, defaults 14.8 s; Heavy scene: 24 cards, a full-frame blur, 150 particles: ngm, your Remotion project 4.1 s, ngm, its drawing API 3.1 s, Remotion, tuned 11.3 s, Remotion, defaults 34.9 s">
+<title>Time to render 20 s of 1080p video. Light scene: three cards with shadows: ngm, your Remotion project 2.1 s, ngm, its drawing API 2.1 s, Remotion, tuned 8.1 s, Remotion, defaults 14.8 s; Heavy scene: 24 cards, a full-frame blur, 150 particles: ngm, your Remotion project 4.1 s, ngm, its drawing API 3.1 s, Remotion, tuned 11.3 s, Remotion, defaults 34.9 s</title>
 <text x="0" y="28" font-size="18" font-weight="600" fill="#e6edf3">Time to render 20 s of 1080p video</text>
 <text x="0" y="50" font-size="13" fill="#9198a1">seconds, lower is better</text>
 <text x="0" y="92" font-size="14" font-weight="600" fill="#e6edf3">Light scene: three cards with shadows</text>
 <text x="208" y="120" font-size="14" text-anchor="end" fill="#e6edf3" font-weight="700">ngm, your Remotion project</text>
-<path d="M220,104 H273.5 Q277.5,104 277.5,108 V122 Q277.5,126 273.5,126 H220 Z" fill="#338ced"/>
-<text x="285.5" y="120" font-size="14" fill="#e6edf3" font-weight="700">4.3 s</text>
+<path d="M220,104 H244.1 Q248.1,104 248.1,108 V122 Q248.1,126 244.1,126 H220 Z" fill="#338ced"/>
+<text x="256.1" y="120" font-size="14" fill="#e6edf3" font-weight="700">2.1 s</text>
 <text x="208" y="152" font-size="14" text-anchor="end" fill="#e6edf3">ngm, its drawing API</text>
-<path d="M220,136 H258.6 Q262.6,136 262.6,140 V154 Q262.6,158 258.6,158 H220 Z" fill="#1f5590"/>
-<text x="270.6" y="152" font-size="14" fill="#e6edf3">3.2 s</text>
+<path d="M220,136 H244.1 Q248.1,136 248.1,140 V154 Q248.1,158 244.1,158 H220 Z" fill="#1f5590"/>
+<text x="256.1" y="152" font-size="14" fill="#e6edf3">2.1 s</text>
 <text x="208" y="184" font-size="14" text-anchor="end" fill="#e6edf3">Remotion, tuned</text>
 <path d="M220,168 H325.6 Q329.6,168 329.6,172 V186 Q329.6,190 325.6,190 H220 Z" fill="#6b6b6b"/>
 <text x="337.6" y="184" font-size="14" fill="#e6edf3">8.1 s</text>
@@ -18,11 +18,11 @@
 <line x1="220" y1="100" x2="220" y2="226" stroke="#3d444d" stroke-width="1"/>
 <text x="0" y="258" font-size="14" font-weight="600" fill="#e6edf3">Heavy scene: 24 cards, a full-frame blur, 150 particles</text>
 <text x="208" y="286" font-size="14" text-anchor="end" fill="#e6edf3" font-weight="700">ngm, your Remotion project</text>
-<path d="M220,270 H293.1 Q297.1,270 297.1,274 V288 Q297.1,292 293.1,292 H220 Z" fill="#338ced"/>
-<text x="305.1" y="286" font-size="14" fill="#e6edf3" font-weight="700">5.7 s</text>
+<path d="M220,270 H271.5 Q275.5,270 275.5,274 V288 Q275.5,292 271.5,292 H220 Z" fill="#338ced"/>
+<text x="283.5" y="286" font-size="14" fill="#e6edf3" font-weight="700">4.1 s</text>
 <text x="208" y="318" font-size="14" text-anchor="end" fill="#e6edf3">ngm, its drawing API</text>
-<path d="M220,302 H271.3 Q275.3,302 275.3,306 V320 Q275.3,324 271.3,324 H220 Z" fill="#1f5590"/>
-<text x="283.3" y="318" font-size="14" fill="#e6edf3">4.1 s</text>
+<path d="M220,302 H257.8 Q261.8,302 261.8,306 V320 Q261.8,324 257.8,324 H220 Z" fill="#1f5590"/>
+<text x="269.8" y="318" font-size="14" fill="#e6edf3">3.1 s</text>
 <text x="208" y="350" font-size="14" text-anchor="end" fill="#e6edf3">Remotion, tuned</text>
 <path d="M220,334 H368.4 Q372.4,334 372.4,338 V352 Q372.4,356 368.4,356 H220 Z" fill="#6b6b6b"/>
 <text x="380.4" y="350" font-size="14" fill="#e6edf3">11.3 s</text>

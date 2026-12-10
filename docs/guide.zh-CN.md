@@ -142,7 +142,7 @@ agent 可以给 ngm 写视频，再用它渲染和检查。[ngm 的 skill](../sk
 npx skills add kadaliao/ngm     # 装给 Claude Code、Codex、Cursor 等
 ```
 
-里面有命令；有让 ngm 对 agent 真正有用的那个习惯（每写完一个场景，用 `ngm still` 渲一帧，0.2
+里面有命令；有让 ngm 对 agent 真正有用的那个习惯（每写完一个场景，用 `ngm still` 渲一帧，0.1
 秒，看过图再往下写）；还有[会让渲染停下](support.zh-CN.md#哪些情况会停下渲染)的写法该换成什么。片子本身就是 React 和 CSS，
 帧接口是 agent 本来就会的那套；Remotion 官方 skills 教 agent 写的东西（`Interactive`、时间属性、在 CSS
 值之间 `interpolate()`、`@remotion/transitions`），ngm 也都能渲。
