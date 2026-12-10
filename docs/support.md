@@ -146,8 +146,8 @@ pixel. The current difference for each is in
 - Shapes, paths, groups, nested viewports, transforms; strokes with caps,
   joins, miters and dashes (`pathLength` too, for lines that draw
   themselves); `paint-order`.
-- Linear and radial gradients (with focal points), clip paths, masks,
-  `<use>`, `<symbol>` and `<image>`.
+- Linear and radial gradients (with focal points), `<pattern>` fills,
+  clip paths, masks, `<use>`, `<symbol>` and `<image>`.
 - Text with `<tspan>`s, `text-anchor` and `dominant-baseline`, with its
   font's features (`tabular-nums`…) and variation settings.
 - Filters: blurs, glows and shadows (`feDropShadow`, the same made of
@@ -212,7 +212,8 @@ planned; none is drawn wrong instead.
 **SVG**
 
 - `<textPath>`, a `<tspan>` placed on its own, `<foreignObject>`, markers,
-  patterns, SVG's own animations (`<animate>`).
+  a stroke or text filled with a `<pattern>`, SVG's own animations
+  (`<animate>`).
 - Filter primitives ngm doesn't draw (`feMorphology`,
   `feComponentTransfer`, lighting, displacement) or combines differently
   (more than one shadow under one picture, inner shadows, `feTurbulence`'s

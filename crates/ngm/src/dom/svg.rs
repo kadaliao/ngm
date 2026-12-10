@@ -524,6 +524,9 @@ impl Lower<'_, '_> {
             let id = id.trim().trim_matches(|c| c == '"' || c == '\'').trim_start_matches('#');
             let Some(g) = self.gradients.get(id) else {
                 if let Some(el) = self.ids.get(id) {
+                    if el.t == "pattern" {
+                        return Err("ngm can't stroke with a <pattern>, or fill text with one, yet (it fills shapes)".into());
+                    }
                     return Err(format!("ngm can't fill or stroke with a <{}> in an <svg> yet", el.t));
                 }
                 // Nothing of that name: the fallback, or nothing.
@@ -926,6 +929,17 @@ impl Lower<'_, '_> {
                 p.fill = None;
             }
             bounds = Some(path.bounding_box());
+            // A pattern fills the shape with copies of its tile, not a paint.
+            let mut tiled = None;
+            if let Some(pattern) = p.fill.as_deref().and_then(|f| self.pattern_named(f)) {
+                if p.visible {
+                    tiled = self.pattern(pattern, &path, &p, viewport)?;
+                }
+                p.fill = None;
+            }
+            if !p.stroke_first {
+                children.extend(tiled.take());
+            }
             let (mut style, space) = self.style(&p, path.bounding_box())?;
             // `pathLength`: dashes are in units of which the path is that many long.
             let k = dash_scale(el, &path);
@@ -949,6 +963,7 @@ impl Lower<'_, '_> {
                     children.extend(fill_in(&path, style, space));
                 }
             }
+            children.extend(tiled);
         } else if el.t == "text" {
             bounds = self.text(el, &p, viewport, &mut children)?;
         } else if el.t == "image" {
@@ -1175,6 +1190,140 @@ impl Lower<'_, '_> {
         Ok(Some(m))
     }
 
+    /// The `<pattern>` a fill names, if it names one.
+    fn pattern_named(&self, fill: &str) -> Option<&Element> {
+        let id = fill.trim().strip_prefix("url(")?.split_once(')')?.0;
+        let id = id.trim().trim_matches(|c| c == '"' || c == '\'').strip_prefix('#')?;
+        self.ids.get(id).copied().filter(|e| e.t == "pattern")
+    }
+
+    /// A `<pattern>` filling `path`: its tile's content, copied across the
+    /// shape's box and cut to the shape. The tile is at x, y in the
+    /// pattern's space (the shape's, through patternTransform), its content
+    /// drawn from the tile's corner and cut to it. None paints nothing.
+    fn pattern(&self, pattern: &Element, path: &BezPath, p: &Paints, viewport: (f64, f64)) -> Result<Option<Node>, String> {
+        if pattern.attr("href").or_else(|| pattern.attr("xlinkHref")).is_some() {
+            return Err("ngm can't do a <pattern> that takes after another (href) yet".into());
+        }
+        let own = path.bounding_box();
+        let bbox_units = |k: &str, default_bbox: bool| pattern.attr(k).map_or(default_bbox, |u| u.trim() == "objectBoundingBox");
+        let (vw, vh) = viewport;
+        let tile = if bbox_units("patternUnits", true) {
+            let frac = |k: &str| prop(pattern, k).map_or(0.0, |v| match v.trim().strip_suffix('%') {
+                Some(p) => p.trim().parse::<f64>().unwrap_or(0.0) / 100.0,
+                None => v.trim().parse().unwrap_or(0.0),
+            });
+            Rect::from_origin_size((own.x0 + frac("x") * own.width(), own.y0 + frac("y") * own.height()), (frac("width") * own.width(), frac("height") * own.height()))
+        } else {
+            Rect::from_origin_size((self.len(pattern, "x", vw)?, self.len(pattern, "y", vh)?), (self.len(pattern, "width", vw)?, self.len(pattern, "height", vh)?))
+        };
+        let (w, h) = (tile.width(), tile.height());
+        let turned = match pattern.attr("patternTransform") {
+            Some(t) => transform(&t)?,
+            None => Affine::IDENTITY,
+        };
+        if !(w > 0.0 && h > 0.0) || turned.determinant().abs() < 1e-12 {
+            return Ok(None);
+        }
+        // Its content is painted from the <svg>'s properties down, as a
+        // mask's is; lengths in it are of its viewBox, when it has one.
+        let boxed = view_box(pattern).filter(|v| v.2 > 0.0 && v.3 > 0.0);
+        let inherited = self.paints(pattern, &self.root, viewport)?;
+        let mut content = Vec::new();
+        for c in &pattern.c {
+            if let DomNode::Element(c) = c {
+                self.element(c, &inherited, boxed.map_or(viewport, |v| (v.2, v.3)), &mut content)?;
+            }
+        }
+        if content.is_empty() {
+            return Ok(None);
+        }
+        // The content's space in the tile's.
+        let place = if boxed.is_some() {
+            fit(pattern, w, h)
+        } else if bbox_units("patternContentUnits", false) {
+            Affine::scale_non_uniform(own.width(), own.height())
+        } else {
+            Affine::IDENTITY
+        };
+        // The tiles the shape's box reaches, in the pattern's space.
+        let area = turned.inverse().transform_rect_bbox(own);
+        let (i0, i1) = (((area.x0 - tile.x0) / w).floor() as i64, ((area.x1 - tile.x0) / w).ceil() as i64);
+        let (j0, j1) = (((area.y0 - tile.y0) / h).floor() as i64, ((area.y1 - tile.y0) / h).ceil() as i64);
+        let count = (i1 - i0).max(0) * (j1 - j0).max(0);
+        if count == 0 {
+            return Ok(None);
+        }
+        // Whether the content stays in its tile (then no tile needs cutting),
+        // as far as can be told: paths by their boxes and their strokes.
+        let k = place.as_coeffs();
+        let scale = k[0].hypot(k[1]).max(k[2].hypot(k[3]));
+        let within = content.iter().all(|n| match n {
+            Node::Path { d, style } => BezPath::from_svg(d).is_ok_and(|path| {
+                let reach = if style.stroke.is_some() { style.stroke_width * style.miter.unwrap_or(4.0).max(1.0) / 2.0 } else { 0.0 };
+                Rect::new(0.0, 0.0, w, h).inflate(1e-6, 1e-6).contains_rect(place.transform_rect_bbox(path.bounding_box().inflate(reach, reach)))
+            }),
+            _ => false,
+        });
+        // Shapes in plain colors, kept whole and only moved and scaled
+        // evenly: every copy of one is a single path, which costs a
+        // fraction of a group a copy.
+        let even = (k[0] - k[3]).abs() < 1e-9 && k[1].abs() < 1e-9 && k[2].abs() < 1e-9 && k[0] > 0.0;
+        let flat = |paint: &Option<Paint>| matches!(paint, None | Some(Paint::Color(_)));
+        let merged = within && even && content.iter().all(|n| matches!(n, Node::Path { style, .. } if flat(&style.fill) && flat(&style.stroke) && style.opacity >= 1.0 && style.blur == 0.0));
+        if count > if merged { 400_000 } else { 20_000 } {
+            return Err(format!("ngm can't fill a shape with {count} copies of a <pattern>'s tile yet (the tile is {w} by {h})"));
+        }
+        let at = |i: i64, j: i64| Affine::translate((tile.x0 + i as f64 * w, tile.y0 + j as f64 * h));
+        let tiles: Vec<Node> = if merged {
+            content
+                .iter()
+                .filter_map(|n| {
+                    let Node::Path { d, style } = n else { return None };
+                    // Writing a hundred thousand numbers out takes longer
+                    // than the rest of a frame: the last few are kept.
+                    let key = format!("{d}|{:?}|{:?}|{i0},{i1},{j0},{j1}", place.as_coeffs(), (tile.x0, tile.y0, w, h));
+                    let kept = TILED.with(|t| t.borrow().iter().find(|(k, _)| *k == key).map(|(_, all)| all.clone()));
+                    let all = match kept {
+                        Some(all) => all,
+                        None => {
+                            let one = BezPath::from_svg(d).ok()?;
+                            let mut all = BezPath::new();
+                            for j in j0..j1 {
+                                for i in i0..i1 {
+                                    let mut copy = one.clone();
+                                    copy.apply_affine(at(i, j) * place);
+                                    all.extend(copy);
+                                }
+                            }
+                            let all = all.to_svg();
+                            TILED.with(|t| {
+                                let mut t = t.borrow_mut();
+                                if t.len() >= 8 {
+                                    t.remove(0);
+                                }
+                                t.push((key, all.clone()));
+                            });
+                            all
+                        }
+                    };
+                    let mut style = style.clone();
+                    style.stroke_width *= scale;
+                    style.dash_offset *= scale;
+                    style.dash = style.dash.map(|d| d.iter().map(|x| x * scale).collect());
+                    Some(Node::Path { d: all, style })
+                })
+                .collect()
+        } else {
+            let cut = (!within).then_some(Clip { x: 0.0, y: 0.0, width: w, height: h, radii: [0.0; 4], exclude: false, path: None, even_odd: false });
+            let inner = Node::Group(Group { matrix: (place != Affine::IDENTITY).then_some(place.as_coeffs()), ..plain(content) });
+            (j0..j1).flat_map(|j| (i0..i1).map(move |i| (i, j))).map(|(i, j)| Node::Group(Group { matrix: Some(at(i, j).as_coeffs()), clip: cut.clone(), ..plain(vec![inner.clone()]) })).collect()
+        };
+        let cut = Clip { x: own.x0, y: own.y0, width: own.width(), height: own.height(), radii: [0.0; 4], exclude: false, path: Some(path.to_svg()), even_odd: p.even_odd };
+        let turned = Node::Group(Group { matrix: (turned != Affine::IDENTITY).then_some(turned.as_coeffs()), ..plain(tiles) });
+        Ok(Some(Node::Group(Group { clip: Some(cut), opacity: p.fill_opacity.clamp(0.0, 1.0), ..plain(vec![turned]) })))
+    }
+
     /// What `url(#id)` in `value` names, if it is an element of this SVG
     /// of tag `tag`; Err for a value that isn't a url() (a CSS shape or
     /// picture, which ngm can't do here yet).
@@ -1292,7 +1441,7 @@ impl Lower<'_, '_> {
         nodes
             .iter()
             .filter_map(|n| match n {
-                Node::Path { d, .. } => BezPath::from_svg(d).ok().map(|p| p.bounding_box()),
+                Node::Path { d, .. } => crate::display::path(d).ok().map(|p| p.bounds),
                 Node::Image { area: Some([x, y, width, height]), .. } | Node::Image { x, y, width, height, .. } => Some(Rect::new(*x, *y, x + width, y + height)),
                 Node::Text(t) => Some(self.text.borrow_mut().bounds(t)),
                 Node::Group(g) => self.bounds(&g.children).map(|b| g.transform().transform_rect_bbox(b)),
@@ -1912,8 +2061,11 @@ fn origin_of(v: &str, reference: Rect, u: &css::Units) -> Option<Point> {
     Some(Point::new(reference.x0 + x.unwrap_or(w / 2.0), reference.y0 + y.unwrap_or(h / 2.0)))
 }
 
-/// What the nodes cover, in their own coordinates.
-
+thread_local! {
+    /// A pattern's copies of a shape as one path, by what they are copies
+    /// of and where (`Lower::pattern`).
+    static TILED: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+}
 
 /// `path` with `style`, its fill in `space` when there is one: the path
 /// taken into that space and drawn back out of it.
@@ -2110,6 +2262,60 @@ mod tests {
     }
 
     #[test]
+    fn patterns_fill_shapes_with_copies_of_their_tile() {
+        fn paths(n: &Node, out: &mut Vec<(String, usize)>, groups: &mut usize) {
+            match n {
+                Node::Path { d, .. } => out.push((d.clone(), d.matches('M').count())),
+                Node::Group(g) => {
+                    *groups += 1;
+                    g.children.iter().for_each(|c| paths(c, out, groups));
+                }
+                _ => {}
+            }
+        }
+        let drawn = |pattern: &str, shape: &str| {
+            let nodes = draw(&format!(r##"{{"t":"svg","c":[{pattern},{shape}]}}"##)).unwrap();
+            let (mut out, mut groups) = (Vec::new(), 0);
+            nodes.iter().for_each(|n| paths(n, &mut out, &mut groups));
+            (nodes, out, groups)
+        };
+        // Dots that stay in their tile: every copy in one path, cut to the
+        // shape. A 40 by 20 box of 10 by 10 tiles holds 8.
+        let dots = r##"{"t":"pattern","a":{"id":"p","width":10,"height":10,"patternUnits":"userSpaceOnUse"},"c":[{"t":"circle","a":{"cx":5,"cy":5,"r":2,"fill":"red"}}]}"##;
+        let (nodes, out, _) = drawn(dots, r##"{"t":"rect","a":{"x":10,"y":20,"width":40,"height":20,"fill":"url(#p)"}}"##);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].1, 8);
+        fn shaped(n: &Node) -> usize {
+            match n {
+                Node::Group(g) => g.clip.as_ref().is_some_and(|c| c.path.is_some()) as usize + g.children.iter().map(shaped).sum::<usize>(),
+                _ => 0,
+            }
+        }
+        assert_eq!(nodes.iter().map(shaped).sum::<usize>(), 1);
+        // A box that starts between tiles takes in the ones it cuts.
+        let (_, out, _) = drawn(dots, r##"{"t":"rect","a":{"x":15,"y":20,"width":40,"height":20,"fill":"url(#p)","stroke":"blue"}}"##);
+        assert_eq!((out[0].1, out.len()), (10, 2));
+        // Content that reaches out of its tile: a group a tile, each cut.
+        let big = r##"{"t":"pattern","a":{"id":"p","width":10,"height":10,"patternUnits":"userSpaceOnUse"},"c":[{"t":"circle","a":{"cx":0,"cy":0,"r":6,"fill":"red"}}]}"##;
+        let (nodes, out, _) = drawn(big, r##"{"t":"rect","a":{"width":30,"height":20,"fill":"url(#p)"}}"##);
+        assert_eq!(out.len(), 6);
+        fn cuts(n: &Node) -> usize {
+            match n {
+                Node::Group(g) => g.clip.as_ref().is_some_and(|c| c.path.is_none()) as usize + g.children.iter().map(cuts).sum::<usize>(),
+                _ => 0,
+            }
+        }
+        assert_eq!(nodes.iter().map(cuts).sum::<usize>(), 6);
+        // Bounding-box units (the default): a quarter of the box each way.
+        let quarters = r##"{"t":"pattern","a":{"id":"p","width":0.25,"height":0.5,"patternContentUnits":"objectBoundingBox"},"c":[{"t":"rect","a":{"width":0.1,"height":0.1,"fill":"red"}}]}"##;
+        let (_, out, _) = drawn(quarters, r##"{"t":"rect","a":{"x":10,"y":10,"width":80,"height":40,"fill":"url(#p)"}}"##);
+        assert_eq!(out.len(), 8);
+        // A tile of no size paints nothing; a stroke can't be one yet.
+        let none = r##"{"t":"pattern","a":{"id":"p","width":0,"height":10,"patternUnits":"userSpaceOnUse"},"c":[{"t":"rect","a":{"width":5,"height":5}}]}"##;
+        assert!(drawn(none, r##"{"t":"rect","a":{"width":30,"height":20,"fill":"url(#p)"}}"##).1.is_empty());
+    }
+
+    #[test]
     fn noise_is_a_picture_in_the_filters_region() {
         // feTurbulence, and a matrix and a merge of it: a picture named by
         // what it is made of, in the region, whatever the rect draws.
@@ -2167,7 +2373,7 @@ mod tests {
             (r##"{"t":"svg","c":[{"t":"rect","a":{"width":5,"height":5,"clipPath":"circle(50%)"}}]}"##, "clip-path"),
             (r##"{"t":"svg","c":[{"t":"filter","a":{"id":"f"},"c":[{"t":"feMorphology"}]},{"t":"rect","a":{"width":5,"height":5,"filter":"url(#f)"}}]}"##, "filter #f: <feMorphology>"),
             (r##"{"t":"svg","c":[{"t":"filter","a":{"id":"f"},"c":[{"t":"feTurbulence"},{"t":"feGaussianBlur","a":{"stdDeviation":"2"}}]},{"t":"rect","a":{"width":5,"height":5,"filter":"url(#f)"}}]}"##, "blur or move feTurbulence's noise"),
-            (r##"{"t":"svg","c":[{"t":"pattern","a":{"id":"p"}},{"t":"rect","a":{"width":5,"height":5,"fill":"url(#p)"}}]}"##, "<pattern>"),
+            (r##"{"t":"svg","c":[{"t":"pattern","a":{"id":"p"}},{"t":"rect","a":{"width":5,"height":5,"stroke":"url(#p)"}}]}"##, "stroke with a <pattern>"),
             (r##"{"t":"svg","c":[{"t":"rect","a":{"width":5,"height":5},"c":[{"t":"animate"}]}]}"##, "clock"),
         ] {
             let e = draw(json).unwrap_err();

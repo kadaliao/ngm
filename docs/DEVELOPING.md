@@ -220,6 +220,7 @@ way are fine; update the table.
 | Motifs | bench/remotion | 0 | 1.10 | 1.03 |
 | Scenes | bench/remotion | 15 | 0.08 | 0.10 |
 | Grain | bench/remotion | 0 | 0.59 | 0.28 |
+| Tiles | bench/remotion | 0 | 0.64 | 0.63 |
 
 By default the largest are Dense and Cards: a filter over the whole
 frame folded into the colors, gradients from samples, the whole frame
@@ -836,7 +837,7 @@ machine are noise: look at `uptime` first.
   (`Lower::paint`). Drawn from the ends mapped, Pictures' logo was up to
   25/255 off toward its corners.
   What svg.rs doesn't draw (`<textPath>`, `<foreignObject>`, markers,
-  patterns, `<animate>`, clipping with text) stops the render;
+  `<animate>`, clipping with text) stops the render;
   what Chromium doesn't draw either (`<defs>`, `<title>`, unknown
   elements) is passed over.
 - **`pathLength` scales a shape's dashes** (`svg.rs` `dash_scale`, as
@@ -972,6 +973,26 @@ machine are noise: look at `uptime` first.
   worked out once a column; with that a grain of 1920×1080 with a new
   seed each frame renders at 30 fps (19 before), and the last four
   pictures are kept, so a still grain is made once.
+- **A `<pattern>` is its tile's content copied** (`svg.rs`
+  `Lower::pattern`): over the tiles the shape's box reaches, in the
+  pattern's space (the tile at x, y, the content drawn from its corner,
+  through `patternTransform`), in a group cut to the shape. Chromium
+  draws the tile into a bitmap and repeats that, so its copies are a
+  little soft where the tile isn't a whole number of pixels or is
+  turned; ngm's are the shapes themselves. Where the content stays in
+  its tile and is shapes in plain colors (a map's dots, a grid), every
+  copy of a shape goes into one path, written out once and kept
+  (`TILED`): 25,000 dots as a group each were out of the question, and
+  as one path written and read again each frame they took most of the
+  frame (7 fps, then 58). Content that reaches out of its tile is a
+  group a tile, each cut to it (to 20,000 tiles; more stops the
+  render). A stroke or text filled with a pattern, and a pattern taking
+  after another (`href`), stop the render.
+- **Long paths are read once** (`display::path`): a path's data is text
+  in the display list, and a frame read it three times (its group's
+  bounds, its clip's, to draw it). A coastline or a pattern's copies
+  are megabytes of numbers, the same in every frame, so data of a
+  kilobyte or more is kept as read, by its hash, on each thread.
 - **SVG text is one line of spans** (`svg.rs`, `Lower::text`): the
   `<text>`'s own text and its `<tspan>`s' (each with its font from the
   cascade, which `svg_styled` puts in `ngm:font`, and its fill and

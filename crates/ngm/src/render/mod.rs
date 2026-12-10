@@ -472,10 +472,7 @@ impl Painter {
             match node {
                 Node::Rect { x, y, width, height, style, .. } => add(transform.transform_rect_bbox(Rect::new(*x, *y, x + width, y + height).inflate(pad(style), pad(style)))),
                 Node::Circle { cx, cy, r, style } => add(transform.transform_rect_bbox(Circle::new((*cx, *cy), *r).bounding_box().inflate(pad(style), pad(style)))),
-                Node::Path { d, style } => {
-                    let path = BezPath::from_svg(d).map_err(|e| format!("path {d:?}: {e}"))?;
-                    add(transform.transform_rect_bbox(path.bounding_box().inflate(pad(style), pad(style))));
-                }
+                Node::Path { d, style } => add(transform.transform_rect_bbox(display::path(d)?.bounds.inflate(pad(style), pad(style)))),
                 Node::Text(t) => add(transform.transform_rect_bbox(self.text.ink(t))),
                 Node::Image { repeat: Some([x, y, width, height]), .. } | Node::Image { area: Some([x, y, width, height]), .. } | Node::Image { x, y, width, height, .. } => {
                     add(transform.transform_rect_bbox(Rect::new(*x, *y, x + width, y + height)))
@@ -777,9 +774,9 @@ impl Painter {
                 draw(scene, &|s, f, k| paint(s, transform, &c, r, f, k), style)
             }
             Node::Path { d, style } => {
-                let p = BezPath::from_svg(d).map_err(|e| format!("path {d:?}: {e}"))?;
+                let p = display::path(d)?;
                 let r = rule(style);
-                draw(scene, &|s, f, k| paint(s, transform, &p, r, f, k), style)
+                draw(scene, &|s, f, k| paint(s, transform, &p.path, r, f, k), style)
             }
             Node::Text(t) => {
                 let color = display::color(t.color.as_deref().unwrap_or("white"))?;
@@ -1429,7 +1426,7 @@ fn needed(c: &Clip, area: Rect, t: Affine, base: Affine) -> Needed {
 fn clip_shape(c: &Clip, reach: Option<Rect>) -> (BezPath, Fill) {
     if let Some(d) = &c.path {
         // Checked when the clip was made.
-        let path = BezPath::from_svg(d).unwrap_or_default();
+        let path = display::path(d).map_or_else(|_| BezPath::new(), |p| p.path.clone());
         return (path, if c.even_odd { Fill::EvenOdd } else { Fill::NonZero });
     }
     let [tl, tr, br, bl] = c.radii;

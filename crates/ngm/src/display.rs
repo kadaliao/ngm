@@ -5,8 +5,63 @@
 //! effects, which need its children rasterized on their own first.
 
 use serde::{Deserialize, Serialize};
-use vello::kurbo::{Affine, Point};
+use vello::kurbo::{Affine, BezPath, Point, Rect, Shape};
 use vello::peniko::Color;
+
+/// A path's data read, with its bounding box.
+pub struct Parsed {
+    pub path: BezPath,
+    pub bounds: Rect,
+}
+
+/// `d` (SVG path data) read. Long ones are kept, on each thread: a map's
+/// coastline or a pattern's copies are the same from frame to frame, and
+/// a frame reads a path three times over (its group's bounds, its
+/// clip's, to draw it); reading megabytes of numbers took most of a
+/// frame.
+pub fn path(d: &str) -> Result<std::rc::Rc<Parsed>, String> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+    let read = |d: &str| -> Result<Rc<Parsed>, String> {
+        let path = BezPath::from_svg(d).map_err(|e| format!("path {:?}: {e}", if d.len() > 200 { &d[..d.char_indices().map(|(i, _)| i).take_while(|i| *i <= 200).last().unwrap_or(0)] } else { d }))?;
+        let bounds = path.bounding_box();
+        Ok(Rc::new(Parsed { path, bounds }))
+    };
+    if d.len() < 1024 {
+        return read(d);
+    }
+    thread_local! {
+        /// By a hash of the data: the data, to be sure of it, and what it reads as.
+        static KEPT: RefCell<(HashMap<u64, (Box<str>, Rc<Parsed>)>, usize)> = RefCell::new((HashMap::new(), 0));
+    }
+    // FxHash's mixing, eight bytes at a time: megabytes in well under a millisecond.
+    let mut key = 0x9E37_79B9_7F4A_7C15u64 ^ d.len() as u64;
+    let mut eights = d.as_bytes().chunks_exact(8);
+    for c in &mut eights {
+        key = (key.rotate_left(5) ^ u64::from_le_bytes(c.try_into().unwrap())).wrapping_mul(0x517C_C1B7_2722_0A95);
+    }
+    for b in eights.remainder() {
+        key = (key.rotate_left(5) ^ *b as u64).wrapping_mul(0x517C_C1B7_2722_0A95);
+    }
+    KEPT.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if let Some((data, parsed)) = kept.0.get(&key) {
+            if **data == *d {
+                return Ok(parsed.clone());
+            }
+        }
+        let parsed = read(d)?;
+        // No more than 64 MB of data's worth: then start over.
+        if kept.1 + d.len() > 64 << 20 {
+            kept.0.clear();
+            kept.1 = 0;
+        }
+        kept.1 += d.len();
+        kept.0.insert(key, (d.into(), parsed.clone()));
+        Ok(parsed)
+    })
+}
 
 /// The composition's fixed properties.
 #[derive(Deserialize, Debug, Clone)]
@@ -715,6 +770,20 @@ pub struct Clip {
     pub path: Option<String>,
     #[serde(default)]
     pub even_odd: bool,
+}
+
+#[test]
+fn long_paths_are_read_once() {
+    let long: String = (0..400).map(|i| format!("M{i} 0L{i} 10")).collect();
+    assert!(long.len() >= 1024);
+    let (a, b) = (path(&long).unwrap(), path(&long).unwrap());
+    assert!(std::rc::Rc::ptr_eq(&a, &b));
+    assert_eq!(a.bounds, Rect::new(0.0, 0.0, 399.0, 10.0));
+    // Another of the same length is another path.
+    let other = long.replacen("M0 0", "M0 5", 1);
+    assert_eq!(path(&other).unwrap().bounds, Rect::new(0.0, 0.0, 399.0, 10.0));
+    assert!(!std::rc::Rc::ptr_eq(&a, &path(&other).unwrap()));
+    assert!(path("nonsense").is_err());
 }
 
 impl Group {
