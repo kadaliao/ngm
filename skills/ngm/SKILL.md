@@ -123,7 +123,7 @@ nothing in a video.
 | `font-family: -apple-system` alone | `system-ui` (headless Chromium doesn't know `-apple-system` either) |
 | CSS counters, `::first-letter`, `::first-line`, `hyphens: auto` | the number as text, a `<span>` around the letter |
 | SVG `<textPath>`, a `<tspan>` with its own `x` or `y`, `<foreignObject>`, markers, `<animate>` | a `<text>` for each line, HTML placed over the `<svg>`, arrowheads as `<path>`s, attributes from the frame |
-| SVG filters with `feMorphology`, `feComponentTransfer`, lighting or displacement; `filter: url(#a) blur(2px)` | blurs, `feDropShadow`, `feColorMatrix`, `feTurbulence`; one filter on the element and the other on a wrapper |
+| SVG filters with `feMorphology`, lighting or displacement; `filter: url(#a) blur(2px)` | blurs, `feDropShadow`, `feColorMatrix`, `feComponentTransfer`, `feTurbulence`; one filter on the element and the other on a wrapper |
 | Canvas `strokeText`, `getImageData`, `toDataURL` | text as paths or in HTML; values kept in the code instead of read back |
 | WebGL, three.js, Lottie | not in ngm: tell the user; such a video needs a renderer with a browser, such as Remotion |
 | A `<TransitionSeries>` presentation other than fade, slide, wipe, flip, clock-wipe, iris and none; `motionBlur` on a transition | a presentation of your own (`{ component, props }`) |

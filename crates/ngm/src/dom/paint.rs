@@ -946,7 +946,7 @@ fn background_image(
         // The document drawn as big as a copy, in its viewport, which
         // clips it: cut to each copy only if it reaches out of it.
         Some(Source::Svg(doc)) => {
-            let one = svg::lower(&doc.svg, KRect::new(0.0, 0.0, dw, dh), doc.root.color, &doc.root.decls, doc.units, text).map_err(|e| format!("{e} in an SVG picture"))?;
+            let one = svg::lower(&doc.svg, KRect::new(0.0, 0.0, dw, dh), doc.root.color, &doc.root.decls, doc.units, text, &svg::Defs::default()).map_err(|e| format!("{e} in an SVG picture"))?;
             let inside = covered(text, &one, Affine::IDENTITY).is_some_and(|b| b.x0 >= -1e-6 && b.y0 >= -1e-6 && b.x1 <= dw + 1e-6 && b.y1 <= dh + 1e-6);
             Some((one, inside))
         }
@@ -1334,30 +1334,6 @@ fn filters(c: &Computed, u: &Units) -> Result<Vec<Effect>, String> {
     Ok(filter_functions(v, c.color, u))
 }
 
-/// The `<filter>` that `filter: url(#id)` on a box names, the first of
-/// that id in the document, and whether its `<svg>` is shown: then it is
-/// the styled copy of it; else the element as written (`display: none`,
-/// or in something that is), which Chromium applies too. None names
-/// nothing, and the box is drawn as it is.
-fn filter_named<'a>(items: &'a [Item<'_>], written: &HashMap<String, &'a Element>, id: &str) -> Option<(&'a Element, bool)> {
-    /// What stands for `target` in `copy`, a copy of `from` child for child.
-    fn copy_of<'e>(from: &Element, copy: &'e Element, target: &Element) -> Option<&'e Element> {
-        if std::ptr::eq(from, target) {
-            return Some(copy);
-        }
-        from.c.iter().zip(&copy.c).find_map(|pair| match pair {
-            (super::DomNode::Element(a), super::DomNode::Element(b)) => copy_of(a, b, target),
-            _ => None,
-        })
-    }
-    let first = written.get(id).copied()?;
-    let styled = items.iter().find_map(|item| match &item.kind {
-        Kind::Svg(copy, from) => copy_of(from, copy, first),
-        _ => None,
-    });
-    Some(styled.map_or((first, false), |f| (f, true)))
-}
-
 /// The id a `filter` names, when it is one `url(#id)` and nothing else.
 fn filter_url(v: &str) -> Option<&str> {
     let v = v.trim();
@@ -1429,7 +1405,7 @@ pub fn canvas_filter(v: &str) -> Option<Result<Vec<Effect>, String>> {
     // bytes (feComponentTransfer's), from amounts in single precision;
     // grayscale, sepia, saturate and hue-rotate are matrices, grayscale's
     // Rec. 709's.
-    let rgb = |t: Transfer| Effect::Table { rgb: Some(t), alpha: None };
+    let rgb = |t: Transfer| Effect::Table { rgb: Some(t), alpha: None, red: None, green: None, blue: None };
     let mut out = Vec::new();
     for f in items {
         let (name, args) = css::function(f)?;
@@ -1459,7 +1435,7 @@ pub fn canvas_filter(v: &str) -> Option<Result<Vec<Effect>, String>> {
                 ]
             }
             "opacity" => {
-                out.push(Effect::Table { rgb: None, alpha: Some(Transfer::Table { values: vec![0.0, amount().min(1.0) as f32] }) });
+                out.push(Effect::Table { rgb: None, alpha: Some(Transfer::Table { values: vec![0.0, amount().min(1.0) as f32] }), red: None, green: None, blue: None });
                 continue;
             }
             "sepia" | "saturate" | "hue-rotate" => {
@@ -1780,8 +1756,9 @@ pub struct Lowering<'a, 'd> {
     pub lefts: Vec<f64>,
     /// SVG files used as background and mask pictures, styled, by path.
     pub svgs: &'a HashMap<String, Rc<SvgDoc>>,
-    /// The page's `<filter>` elements as written, by id.
-    pub filters: &'a HashMap<String, &'d Element>,
+    /// The elements with an id in the page's `<svg>`s (`<filter>`s among
+    /// them), the first of each.
+    pub defs: &'a svg::Defs<'a>,
 }
 
 /// A background or mask picture: a file of pixels and its size, or an
@@ -2031,7 +2008,7 @@ impl Lowering<'_, '_> {
             }
             Kind::Svg(el, _) => {
                 if s.visible {
-                    let nodes = svg::lower(el, content_p, s.color, &s.decls, u, self.text).map_err(|e| format!("{e} in {}", super::describe(el)))?;
+                    let nodes = svg::lower(el, content_p, s.color, &s.decls, u, self.text, self.defs).map_err(|e| format!("{e} in {}", super::describe(el)))?;
                     // An <svg> is a viewport, which clips to its content
                     // box (Chromium's sheet gives it `overflow: hidden`)
                     // unless its overflow is visible: a glow or a stroke
@@ -2051,7 +2028,7 @@ impl Lowering<'_, '_> {
                     // viewport, which clips; then cut to the box.
                     if let Some(at) = fitted(&s, &u, p.natural, content_p).map(|at| snapped(o, at)) {
                         let d = &p.doc;
-                        let nodes = svg::lower(&d.svg, at, d.root.color, &d.root.decls, d.units, self.text).map_err(|e| format!("{e} in an SVG picture"))?;
+                        let nodes = svg::lower(&d.svg, at, d.root.color, &d.root.decls, d.units, self.text, &svg::Defs::default()).map_err(|e| format!("{e} in an SVG picture"))?;
                         let mut g = group(nodes);
                         g.clip = Some(clip(at, &[(0.0, 0.0); 4], false));
                         content.push(clipped_to(Node::Group(g), at, content_p, &r_content));
@@ -2120,8 +2097,7 @@ impl Lowering<'_, '_> {
             // An SVG filter: what its primitives come to for this box,
             // whose border box is its bounding box.
             Some(id) => {
-                let (items, written) = (self.items, self.filters);
-                if let Some((f, shown)) = filter_named(items, written, id) {
+                if let Some((f, shown)) = self.defs.by_id.get(id).filter(|(f, _)| f.t == "filter").map(|(f, home)| (*f, matches!(home, svg::Home::Shown { .. }))) {
                     let cut = |children: Vec<Node>, region: Option<KRect>| match region {
                         Some(r) => {
                             let mut within = group(children);

@@ -44,8 +44,13 @@ pub fn compose(a: [f64; 12], b: [f64; 12]) -> [f64; 12] {
     out
 }
 
+/// Tables of a channel each (an SVG feComponentTransfer's) go through
+/// the effects pass: a layer's steps have one table for the three.
 fn foldable(g: &display::Group) -> bool {
-    !g.effects.is_empty() && !g.linear && !g.flat() && g.effects.iter().all(|e| matches!(e, Effect::Color { .. } | Effect::Table { .. }))
+    !g.effects.is_empty()
+        && !g.linear
+        && !g.flat()
+        && g.effects.iter().all(|e| matches!(e, Effect::Color { .. } | Effect::Table { red: None, green: None, blue: None, .. }))
 }
 
 /// Whether a matrix keeps every color in range, so that clamping after it
@@ -96,7 +101,7 @@ fn fold_node(n: &Node, exact: bool) -> Node {
                         steps.push(ColorStep::Matrix(m));
                     }
                 },
-                Effect::Table { rgb, alpha } => {
+                Effect::Table { rgb, alpha, .. } => {
                     let (rgb, alpha) = (rgb.map(|t| t.bytes()), alpha.map(|t| t.bytes()));
                     match steps.last_mut() {
                         Some(ColorStep::Table { rgb: r0, alpha: a0 }) => {

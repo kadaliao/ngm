@@ -240,6 +240,7 @@ way are fine; update the table.
 | Grain | bench/remotion | 0 | 0.59 | 0.28 |
 | Tiles | bench/remotion | 0 | 0.64 | 0.63 |
 | Filtered | bench/remotion | 0 | 0.37 | 0.36 |
+| Transfers | bench/remotion | 0 | 0.34 | 0.34 |
 
 By default the largest are Dense and Cards: a filter over the whole
 frame folded into the colors, gradients from samples, the whole frame
@@ -921,8 +922,8 @@ machine are noise: look at `uptime` first.
   inside its transform. A url() naming nothing, or something else, is as
   if not given (CSS Masking); one with nothing in it hides the element.
   `<use>` draws what it names inheriting from itself, moved by x and y
-  (a `<symbol>` as a viewport of the `<use>`'s size); only within its own
-  `<svg>`, so one naming something elsewhere stops the render. `<image>`
+  (a `<symbol>` as a viewport of the `<use>`'s size), wherever in the
+  page that is (below); one naming another file's stops the render. `<image>`
   is found and measured in the cascade (`ngm:src`, `ngm:size`), as an
   `<img>` is, and fitted by preserveAspectRatio.
 - **An SVG file as a picture is a document of its own** (`svg::parse`,
@@ -952,7 +953,7 @@ machine are noise: look at `uptime` first.
 - **An SVG filter is read as what its primitives make** (`svg.rs`, `Fx`),
   then matched to the effects the renderer has (`effects_of`,
   `under_of`): a blur, a color matrix (rows that don't read alpha, alpha
-  scaled), and under the picture a glow (it, blurred) or a shadow (its
+  scaled), a component transfer (below), and under the picture a glow (it, blurred) or a shadow (its
   alpha, or that made all or nothing as Figma's `hardAlpha`, moved,
   blurred, colored by a flood or a matrix, cut out under it by `out`).
   feBlend normal, feComposite over and feMerge are one merge; transparent
@@ -970,6 +971,48 @@ machine are noise: look at `uptime` first.
   differ from one from alpha. Color matrices that work in display
   values are put on the group's layer (`fold.rs`); in linear light they
   go through the effects pass.
+- **feComponentTransfer is four tables of bytes**, from Blink's source
+  and measured (`svg.rs` `transfer_function`, `display::Transfer`,
+  `tables`; kind 6 in `effects.wgsl`). Each channel's function is made
+  256 bytes as Blink makes them: `linear` in single precision, `table`
+  and `gamma` in double, `discrete` picks its value at i × n / 255 in
+  double and scales it in single; each clamped and truncated. The last
+  `feFuncX` of a channel counts; `identity`, or none, is none. Skia looks
+  a pixel up unpremultiplied, at 255 × v + 0.5 in a texture of the
+  tables by the nearest texel, and the GPU, on a texel's edge, takes the
+  one before: a value half a level from two bytes reads the lower one.
+  With nearest bytes, noise through `discrete "0 1"` flipped 1.5% of
+  its pixels between black and white; what is left (0.9%) is the
+  noise's own level here and there, which a step at its middle makes
+  255. The tables go through the effects pass, in linear light or not
+  as the filter says (an SVG filter's tables are rarely in display
+  values, so they aren't folded); in noise, they are steps of the
+  picture made (`noise::Program::Transfer`). A function that makes the
+  transparent visible (`feFuncA` above 0 at 0) fills the filter's whole
+  region in Chromium: it stops the render. What it is used for: the
+  "gooey" look (a blur whose alpha a steep table cuts back to a shape),
+  posterizing, duotones, a grain made all or nothing.
+- **What `url(#id)` and `<use>` name is the page's first element with
+  that id**, whatever `<svg>` it is in (`dom::defs`, `Lower::find`),
+  measured with the defs in an `<svg>` of their own (as icon sets and
+  design tools put them: a 0×0 `<svg>` of gradients and filters, the
+  shapes in others). Until December 2026 a name was looked for in its
+  own `<svg>` alone: a gradient from another painted the fallback
+  (black, or nothing) and a filter wasn't applied, without a word. From
+  an `<svg>` that is shown, all is as from the element's own, styled in
+  that one (a stop's color from a class, a pattern's content inheriting
+  from its `<svg>`). From one that isn't (`display: none`, or in
+  something that is): a gradient or pattern is as if it named nothing
+  (the fallback, else none), a clip path or mask as if not given; a
+  `<use>` draws (what it draws isn't styled by the sheets there, so a
+  class in it stops the render); a filter is applied unstyled, in sRGB
+  unless its attribute says otherwise, its primitives that take a color
+  from style (`feFlood`, `feDropShadow`, lighting) left out, as if not
+  there (a name they would have made is the result before), and one
+  left with nothing hides the element (on a box of the page, leaves it
+  as it is). In a `visibility: hidden` `<svg>`, gradients, `<use>` and
+  filters work, and what masks and patterns hold is hidden, as it
+  inherits that.
 - **feTurbulence is a picture made a pixel at a time**, measured from
   Chromium (`noise.rs`; `svg.rs` `Fx::Noise`, `Fx::made`;
   `Painter::made`). Of 48 videos written by an AI in December 2026, 6
@@ -1096,15 +1139,10 @@ machine are noise: look at `uptime` first.
   and blending are outside it). The region cuts what comes out, not
   what goes in: a blur at the region's edge takes in the box beyond it
   (in an `<svg>` ngm cuts both). A name with no filter leaves the box
-  as it is. A filter in an `<svg>` that isn't shown (`display: none`,
-  or inside something that is) is applied too, but its elements have no
-  style there: the work is in sRGB unless the attribute says
-  `linearRGB` (an element in a shown `<svg>` defaults to linear), and a
-  filter with a primitive that takes its color from style (`feFlood`,
-  `feDropShadow`, lighting) isn't applied at all. `visibility: hidden`
-  counts as shown. The filter is the first of its id in the document,
-  taken as styled from the shown `<svg>`s' copies, else as written
-  (`Lowering::filters`). `stdDeviation="0 6"` is a blur down the page
+  as it is. A filter in an `<svg>` that isn't shown is applied as an
+  element in an `<svg>` gets it from there (above): unstyled, in sRGB
+  unless the attribute says `linearRGB`, without the primitives that
+  take a color from style; with none left, the box is drawn as it is. `stdDeviation="0 6"` is a blur down the page
   only (`Effect::BlurBy`: the two passes of the blur each take their own
   σ, drawn smaller by the lesser), how a counter's rolling digits are
   given motion blur: the one video of 48 written by an AI that still
@@ -1458,18 +1496,17 @@ machine are noise: look at `uptime` first.
 
 ## Not done yet
 
-Likely next, in that order: SVG `feComponentTransfer`
-(`display::Transfer` has Blink's tables; SVG filters work in linear
-light, which the layer's steps don't, so it needs the effects pass),
-`feMorphology`, a `<tspan>` placed on its own, an SVG filter chained
+Likely next, in that order: SVG `feMorphology`, a `<tspan>` placed on
+its own, an SVG filter chained
 with others (`filter: url(#a) blur(2px)`), then the rest below.
 
 - SVG filters: more than one shadow or glow under one picture (Figma's
   stacked shadows), inner shadows (`arithmetic`), `feTurbulence`'s noise
   blurred, moved or put together with the element's picture (a
   displacement map, noise cut to the element's shape),
-  `feMorphology`, `feComponentTransfer`, lighting, displacement, blends
-  other than normal, subregions, `feOffset` alone; on a box of the
+  `feMorphology`, lighting, displacement, blends other than normal,
+  subregions, `feOffset` alone, an `feFuncA` that makes the transparent
+  visible; on a box of the
   page, an SVG filter chained with others (`filter: url(#a) blur(2px)`);
   a blur of two amounts (`stdDeviation="2 6"`) as a shadow's, or on a
   box turned other than by quarter turns; a shadow or a glow on a box

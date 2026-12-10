@@ -2058,25 +2058,51 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
     }
     let places = places(&b, &top, &boxes)?;
     let seq = sequence(&b.items);
-    // Every <filter> of the page as written, by id: one in an <svg> that
-    // isn't shown still filters what names it.
-    let mut filters = HashMap::new();
-    collect_filters(dom, &mut filters);
-    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places, seq: &seq, contexts: Vec::new(), origin: (0.0, 0.0), lefts: vec![0.0; b.items.len()], svgs: &b.svg_docs, filters: &filters };
+    let defs = defs(dom, &b.items);
+    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places, seq: &seq, contexts: Vec::new(), origin: (0.0, 0.0), lefts: vec![0.0; b.items.len()], svgs: &b.svg_docs, defs: &defs };
     painter.page(&top)
 }
 
 /// The `<filter>` elements with an id under `nodes`, the first of each id.
-fn collect_filters<'d>(nodes: &'d [DomNode], out: &mut HashMap<String, &'d Element>) {
-    for n in nodes {
-        let DomNode::Element(el) = n else { continue };
-        if el.t == "filter" {
-            if let Some(id) = el.attr("id") {
-                out.entry(id).or_insert(el);
+/// The elements with an id in the page's `<svg>`s, the first of each in
+/// the document: in an `<svg>` that is shown, its styled copy; in one
+/// that isn't (`display: none`, or in something that is), as written.
+/// What `url(#id)` and `<use>` name, in any `<svg>` or on a box: Chromium
+/// looks the whole document up, and filters in a hidden `<svg>` still
+/// apply.
+fn defs<'a>(dom: &'a [DomNode], items: &'a [Item<'_>]) -> svg::Defs<'a> {
+    /// Each element of `from` with an id, to its counterpart in `copy`.
+    fn pair<'a>(from: &'a Element, copy: &'a Element, home: svg::Home<'a>, out: &mut HashMap<*const Element, (&'a Element, svg::Home<'a>)>) {
+        if from.attr("id").is_some() {
+            out.insert(from, (copy, home));
+        }
+        for (a, b) in from.c.iter().zip(&copy.c) {
+            if let (DomNode::Element(a), DomNode::Element(b)) = (a, b) {
+                pair(a, b, home, out);
             }
         }
-        collect_filters(&el.c, out);
     }
+    fn walk<'a>(nodes: &'a [DomNode], in_svg: bool, copies: &HashMap<*const Element, (&'a Element, svg::Home<'a>)>, out: &mut svg::Defs<'a>) {
+        for n in nodes {
+            let DomNode::Element(el) = n else { continue };
+            let inside = in_svg || el.t == "svg";
+            if inside {
+                if let Some(id) = el.attr("id") {
+                    out.by_id.entry(id).or_insert_with(|| copies.get(&(el as *const Element)).copied().unwrap_or((el, svg::Home::Hidden)));
+                }
+            }
+            walk(&el.c, inside, copies, out);
+        }
+    }
+    let mut copies = HashMap::new();
+    for item in items {
+        if let Kind::Svg(copy, from) = &item.kind {
+            pair(from, copy, svg::Home::Shown { svg: copy, color: item.style.color, style: &item.style.decls }, &mut copies);
+        }
+    }
+    let mut out = svg::Defs::default();
+    walk(dom, false, &copies, &mut out);
+    out
 }
 
 /// The text of a block made of `spans`; `first`: its first line is the

@@ -906,12 +906,20 @@ pub enum Effect {
     /// Each pixel's channels through tables of 256 bytes, unpremultiplied:
     /// red, green and blue through `rgb`, alpha through `alpha` (None
     /// leaves them), as Blink's FilterEffects make a canvas's
-    /// `brightness()`, `contrast()`, `invert()` and `opacity()`.
+    /// `brightness()`, `contrast()`, `invert()` and `opacity()`. `red`,
+    /// `green` and `blue` are a channel's own, in place of `rgb` (SVG's
+    /// feComponentTransfer); in linear light in a group that says so.
     Table {
         #[serde(default)]
         rgb: Option<Transfer>,
         #[serde(default)]
         alpha: Option<Transfer>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        red: Option<Transfer>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        green: Option<Transfer>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blue: Option<Transfer>,
     },
 }
 
@@ -922,16 +930,29 @@ pub enum Effect {
 pub enum Transfer {
     Linear { slope: f32, intercept: f32 },
     Table { values: Vec<f32> },
+    Discrete { values: Vec<f32> },
+    Gamma { amplitude: f32, exponent: f32, offset: f32 },
 }
 
 impl Transfer {
-    /// Its table, as Blink makes it, each value clamped and truncated to a
-    /// byte: a line in single precision (`slope * i + 255 * intercept` of
-    /// floats; 1.3 × 10 makes 13, not 12.99), a table in double.
+    /// Its table, as Blink makes it (`fe_component_transfer.cc`), each
+    /// value clamped and truncated to a byte: a line in single precision
+    /// (`slope * i + 255 * intercept` of floats; 1.3 × 10 makes 13, not
+    /// 12.99), a table and a gamma curve in double, a step's value
+    /// (255 × it) in single. A table or steps of no values change nothing.
     pub fn bytes(&self) -> [u8; 256] {
         let byte = |v: f64| v.clamp(0.0, 255.0) as u8;
         std::array::from_fn(|i| match self {
             Transfer::Linear { slope, intercept } => byte((slope * i as f32 + 255.0 * intercept) as f64),
+            Transfer::Discrete { values } => {
+                let n = values.len();
+                if n == 0 {
+                    return i as u8;
+                }
+                let k = (((i * n) as f64 / 255.0) as usize).min(n - 1);
+                byte((255.0 * values[k]) as f64)
+            }
+            Transfer::Gamma { amplitude, exponent, offset } => byte(255.0 * (*amplitude as f64 * (i as f64 / 255.0).powf(*exponent as f64) + *offset as f64)),
             Transfer::Table { values } => {
                 let n = values.len();
                 if n == 0 {
@@ -955,6 +976,15 @@ pub enum ColorStep {
     /// Tables of bytes, read at the channel's nearest byte; None leaves
     /// the channels.
     Table { rgb: Option<[u8; 256]>, alpha: Option<[u8; 256]> },
+}
+
+/// A table effect's four tables, red, green, blue and alpha (the
+/// identity where it has none); None for another effect.
+pub fn tables(e: &Effect) -> Option<[[u8; 256]; 4]> {
+    let Effect::Table { rgb, alpha, red, green, blue } = e else { return None };
+    let same: [u8; 256] = std::array::from_fn(|i| i as u8);
+    let of = |t: Option<&Transfer>| t.map_or(same, Transfer::bytes);
+    Some([of(red.as_ref().or(rgb.as_ref())), of(green.as_ref().or(rgb.as_ref())), of(blue.as_ref().or(rgb.as_ref())), of(alpha.as_ref())])
 }
 
 impl Effect {

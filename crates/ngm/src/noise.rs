@@ -26,6 +26,7 @@
 
 use serde::{Deserialize, Serialize};
 use vello::kurbo::{Affine, Point};
+use crate::display::Transfer;
 
 /// An feTurbulence: its noise's parameters.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -52,6 +53,8 @@ pub enum Made {
     /// The first where the second is, or where it isn't.
     In(Box<Made>, Box<Made>),
     Out(Box<Made>, Box<Made>),
+    /// feComponentTransfer: red, green, blue and alpha through functions.
+    Transfer(Box<[Option<Transfer>; 4]>, Box<Made>),
 }
 
 /// A picture a filter makes: what, and whether its primitives work in
@@ -174,6 +177,7 @@ enum Program {
     Over(Vec<Program>),
     In(Box<Program>, Box<Program>),
     Out(Box<Program>, Box<Program>),
+    Transfer(Box<[[u8; 256]; 4]>, Box<Program>),
 }
 
 fn compile(made: &Made, in_linear: bool, noises: &mut Vec<Turbulence>) -> Program {
@@ -189,6 +193,10 @@ fn compile(made: &Made, in_linear: bool, noises: &mut Vec<Turbulence>) -> Progra
         Made::Over(items) => Program::Over(items.iter().map(go).collect()),
         Made::In(a, b) => Program::In(Box::new(go(a)), Box::new(go(b))),
         Made::Out(a, b) => Program::Out(Box::new(go(a)), Box::new(go(b))),
+        Made::Transfer(t, x) => {
+            let same: [u8; 256] = std::array::from_fn(|i| i as u8);
+            Program::Transfer(Box::new(t.each_ref().map(|t| t.as_ref().map_or(same, Transfer::bytes))), Box::new(go(x)))
+        }
     }
 }
 
@@ -221,6 +229,15 @@ impl Program {
                     }
                 }
                 acc
+            }
+            Program::Transfer(t, x) => {
+                // Each channel at its nearest byte, as held. Skia samples
+                // the table at 255 × it + 0.5 by the nearest texel, and a
+                // GPU at a texel's edge takes the one before: halves round
+                // down (measured: noise of 0.5 over an even alpha reads
+                // 127, where a matrix's 127.5 is stored as 128).
+                let c = held(x.eval(samples));
+                std::array::from_fn(|k| t[k][(c[k] * 255.0 - 0.5).ceil().clamp(0.0, 255.0) as usize] as f32 / 255.0)
             }
             Program::In(a, b) => {
                 let (mut c, d) = (a.eval(samples), b.eval(samples));

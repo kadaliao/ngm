@@ -34,6 +34,16 @@ struct K {
 @group(0) @binding(1) var src: texture_2d<f32>;
 @group(0) @binding(2) var aux: texture_2d<f32>;
 @group(0) @binding(3) var dst: texture_storage_2d<DST, write>;
+// Tables of 256 bytes, four bytes a word, lowest first (kind 6).
+@group(0) @binding(4) var<storage, read> tables: array<u32>;
+
+// Byte `v` (0..1, at its nearest; halves down, as Skia's lookup through
+// a texture comes out) of table `t` of the four at word `base`.
+fn table(base: u32, t: u32, v: f32) -> f32 {
+    let i = u32(ceil(clamp(v, 0.0, 1.0) * 255.0 - 0.5));
+    let w = tables[base + t * 64u + i / 4u];
+    return f32((w >> (8u * (i % 4u))) & 255u) / 255.0;
+}
 
 fn decode(c: vec3f) -> vec3f {
     return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
@@ -130,7 +140,8 @@ fn tint() -> vec4f {
 // What an effect makes of the layer (`src`) and its blur (`aux`).
 // Kinds: 0 blur, 1 shadow under the layer, 2 glow under the layer, 3 the
 // shadow alone, 4 a color matrix, 5 a shadow under the layer and not where
-// it is (its alpha made all or nothing: times 127, as Figma's hardAlpha).
+// it is (its alpha made all or nothing: times 127, as Figma's hardAlpha),
+// 6 tables.
 @compute @workgroup_size(16, 16)
 fn composite(@builtin(global_invocation_id) id: vec3u) {
     if outside(id) { return; }
@@ -146,6 +157,13 @@ fn composite(@builtin(global_invocation_id) id: vec3u) {
         out = tint() * blurred(p - k.aux.zw).a;
     } else if kind == 5 {
         out = c + tint() * blurred(p - k.aux.zw).a * (1.0 - c.a) * (1.0 - min(1.0, 127.0 * c.a));
+    } else if kind == 6 {
+        // Each channel through its table (red, green, blue, alpha, from
+        // word params.y), unpremultiplied, read at its nearest byte.
+        let base = u32(k.params.y);
+        let u = select(vec3f(0.0), c.rgb / c.a, c.a > 0.0);
+        let a = table(base, 3u, c.a);
+        out = vec4f(vec3f(table(base, 0u, u.r), table(base, 1u, u.g), table(base, 2u, u.b)) * a, a);
     } else if kind == 4 {
         // A color matrix: rows in aux, color and extra, alpha scale in params.y.
         out = vec4f(0.0);

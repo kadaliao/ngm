@@ -80,9 +80,9 @@
 ## 内联 SVG
 
 - 形状、路径、分组、嵌套视口、变换；描边的端点、连接、斜接和虚线（包括 `pathLength`，用来做线条逐渐画出的效果）；`paint-order`。
-- 线性和径向渐变（支持焦点）、`<pattern>` 图案填充、裁剪路径、蒙版、`<use>`、`<symbol>` 和 `<image>`。
+- 线性和径向渐变（支持焦点）、`<pattern>` 图案填充、裁剪路径、蒙版、`<use>`、`<symbol>` 和 `<image>`；`url(#id)` 和 `<use>` 指向的元素可以在页面上另一个 `<svg>` 里（包括隐藏的、专放定义的那种），和 Chromium 一样。
 - 带 `<tspan>` 的文字、`text-anchor` 和 `dominant-baseline`，字体特性（`tabular-nums` 等）和可变字体设置同样生效。
-- 滤镜：模糊（两个方向可以各用各的模糊量）、发光和阴影（`feDropShadow`、用基本滤镜拼出的同样效果、Figma 导出的写法），颜色矩阵，CSS 的滤镜函数；`feTurbulence` 的噪声（胶片颗粒、纸张质感），可以直接用，也可以再过颜色矩阵、填色和合并。
+- 滤镜：模糊（两个方向可以各用各的模糊量）、发光和阴影（`feDropShadow`、用基本滤镜拼出的同样效果、Figma 导出的写法），颜色矩阵，`feComponentTransfer`（色调分离、双色调、“粘滞”效果），CSS 的滤镜函数；`feTurbulence` 的噪声（胶片颗粒、纸张质感），可以直接用，也可以再过颜色矩阵、填色和合并。
 - 样式表规则和 Tailwind 类对 SVG 里的元素同样生效；CSS 变换以 `transform-origin` 为原点。
 
 ## 画布
@@ -124,7 +124,7 @@
 **SVG**
 
 - `<textPath>`、单独定位的 `<tspan>`、`<foreignObject>`、标记（marker）、用 `<pattern>` 图案描边或填充文字、SVG 自带的动画（`<animate>`）。
-- ngm 不画的基本滤镜（`feMorphology`、`feComponentTransfer`、光照、置换），或组合方式不同的滤镜（一张图下面不止一个阴影、内阴影，`feTurbulence` 的噪声再做模糊或和元素自己的画面合在一起）。
+- ngm 不画的基本滤镜（`feMorphology`、光照、置换、让透明处变得可见的 `feFuncA`），或组合方式不同的滤镜（一张图下面不止一个阴影、内阴影，`feTurbulence` 的噪声再做模糊或和元素自己的画面合在一起）。
 
 **画布**
 
@@ -166,7 +166,7 @@
 | `::before`、`::after`、列表标记 | [`Generated.tsx`](../bench/remotion/src/Generated.tsx), [`Lists.tsx`](../bench/remotion/src/Lists.tsx) |
 | 合成自身的布局 | [`Stage.tsx`](../bench/remotion/src/Stage.tsx) |
 | 图片、SVG 文件做背景 | [`Pictures.tsx`](../bench/remotion/src/Pictures.tsx), [`Patterns.tsx`](../bench/remotion/src/Patterns.tsx) |
-| 内联 SVG、图案、噪声、页面元素上的 SVG 滤镜 | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx)、[`Tiles.tsx`](../bench/remotion/src/Tiles.tsx)、[`Grain.tsx`](../bench/remotion/src/Grain.tsx)、[`Filtered.tsx`](../bench/remotion/src/Filtered.tsx) |
+| 内联 SVG、图案、噪声、页面元素上的 SVG 滤镜 | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx)、[`Tiles.tsx`](../bench/remotion/src/Tiles.tsx)、[`Grain.tsx`](../bench/remotion/src/Grain.tsx)、[`Filtered.tsx`](../bench/remotion/src/Filtered.tsx)、[`Transfers.tsx`](../bench/remotion/src/Transfers.tsx) |
 | 画布 | [`Canvas.tsx`](../bench/remotion/src/Canvas.tsx), [`CanvasText.tsx`](../bench/remotion/src/CanvasText.tsx), [`CanvasImages.tsx`](../bench/remotion/src/CanvasImages.tsx), [`CanvasFilters.tsx`](../bench/remotion/src/CanvasFilters.tsx), [`CanvasShadows.tsx`](../bench/remotion/src/CanvasShadows.tsx), [`CanvasPatterns.tsx`](../bench/remotion/src/CanvasPatterns.tsx) |
 | 视频、声音、画在画布上的视频帧 | [`bench/media`](../bench/media)（素材由 `./make-assets.sh` 生成） |
 | 数据、`fetch`、`calculateMetadata`、图表 | [`bench/data`](../bench/data) |

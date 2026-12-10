@@ -12,7 +12,7 @@ use std::cell::{Cell, RefCell};
 
 use super::css::{self, Rgba};
 use super::{DomNode, Element};
-use crate::display::{Clip, Effect, Group, Node, Paint, Span, Style, TextNode, TextStroke};
+use crate::display::{Clip, Effect, Group, Node, Paint, Span, Style, TextNode, TextStroke, Transfer};
 use crate::noise::{Made, Picture, Turbulence};
 use crate::text::Text;
 
@@ -343,13 +343,24 @@ fn href(el: &Element) -> Option<String> {
 
 fn collect_gradients(ids: &HashMap<String, &Element>, out: &mut HashMap<String, Gradient>) -> Result<(), String> {
     for (id, el) in ids {
+        if matches!(el.t.as_str(), "linearGradient" | "radialGradient") {
+            out.insert(id.clone(), gradient_of(el, &|h| ids.get(h).copied())?);
+        }
+    }
+    Ok(())
+}
+
+/// A `<linearGradient>` or `<radialGradient>`, what it doesn't give taken
+/// from those its href names (`find` looks them up).
+fn gradient_of<'e>(el: &'e Element, find: &dyn Fn(&str) -> Option<&'e Element>) -> Result<Gradient, String> {
+    {
         let linear = el.t == "linearGradient";
-        if linear || el.t == "radialGradient" {
+        {
             // Attributes and stops it doesn't give come from the gradient its
             // href names (and that one's), as SVG has it.
-            let mut chain = vec![*el];
-            while let Some(next) = href(chain[chain.len() - 1]).and_then(|h| ids.get(&h)).filter(|n| matches!(n.t.as_str(), "linearGradient" | "radialGradient")) {
-                if chain.iter().any(|c| std::ptr::eq(*c, *next)) || chain.len() > 16 {
+            let mut chain = vec![el];
+            while let Some(next) = href(chain[chain.len() - 1]).and_then(|h| find(&h)).filter(|n| matches!(n.t.as_str(), "linearGradient" | "radialGradient")) {
+                if chain.iter().any(|c| std::ptr::eq(*c, next)) || chain.len() > 16 {
                     break;
                 }
                 chain.push(next);
@@ -396,10 +407,40 @@ fn collect_gradients(ids: &HashMap<String, &Element>, out: &mut HashMap<String, 
                 Some(v) => transform(&v)?,
                 None => Affine::IDENTITY,
             };
-            out.insert(id.clone(), Gradient { linear, coords, user_space, transform, stops });
+            Ok(Gradient { linear, coords, user_space, transform, stops })
         }
     }
-    Ok(())
+}
+
+/// Where an element of the page's `<svg>`s is, for `url(#id)` and `<use>`
+/// in another: Chromium looks an id up in the whole document.
+#[derive(Clone, Copy)]
+pub enum Home<'d> {
+    /// In an `<svg>` that is shown: the element is its styled copy's
+    /// (`Builder::svg_styled`), and that `<svg>` is `svg`, with its color
+    /// and declarations, which masks and patterns paint from.
+    Shown { svg: &'d Element, color: Rgba, style: &'d super::style::HashMap<String, String> },
+    /// In one that isn't (`display: none`, or inside something that is):
+    /// the element as written, with no style.
+    Hidden,
+}
+
+/// The elements with an id in the page's `<svg>`s, the first of each in
+/// the document (as `getElementById` finds it).
+#[derive(Default)]
+pub struct Defs<'d> {
+    pub by_id: HashMap<String, (&'d Element, Home<'d>)>,
+}
+
+/// What an id names, from an `<svg>` being drawn.
+enum Found<'e> {
+    /// In this `<svg>` (its copy being drawn).
+    Own(&'e Element),
+    /// In another that is shown.
+    Shown(&'e Element),
+    /// In one that isn't.
+    Hidden(&'e Element),
+    Nothing,
 }
 
 struct Lower<'e, 't> {
@@ -420,7 +461,10 @@ struct Lower<'e, 't> {
     outer: Cell<Option<Rect>>,
     /// A filter being read is from an `<svg>` that isn't shown: its
     /// elements have no style in Chromium, only attributes.
-    unstyled: bool,
+    unstyled: Cell<bool>,
+    /// The page's other `<svg>`s' elements, and this one's copy among them.
+    defs: &'e Defs<'e>,
+    svg: *const Element,
 }
 
 /// The font a text element has, as cascaded (`Builder::svg_styled` puts
@@ -502,7 +546,7 @@ fn position(el: &Element, name: &str, basis: f64, u: &css::Units) -> Result<f64,
     }
 }
 
-impl Lower<'_, '_> {
+impl<'e> Lower<'e, '_> {
     /// Property `name` of `el` as a length, a percentage of `basis`; 0 if
     /// not given or not a length (as Chromium reads a bad attribute).
     fn len(&self, el: &Element, name: &str, basis: f64) -> Result<f64, String> {
@@ -525,15 +569,27 @@ impl Lower<'_, '_> {
         if let Some(rest) = value.strip_prefix("url(") {
             let Some((id, fallback)) = rest.split_once(')') else { return Ok(None) };
             let id = id.trim().trim_matches(|c| c == '"' || c == '\'').trim_start_matches('#');
-            let Some(g) = self.gradients.get(id) else {
-                if let Some(el) = self.ids.get(id) {
-                    if el.t == "pattern" {
-                        return Err("ngm can't stroke with a <pattern>, or fill text with one, yet (it fills shapes)".into());
-                    }
-                    return Err(format!("ngm can't fill or stroke with a <{}> in an <svg> yet", el.t));
+            let cant = |el: &Element| -> String {
+                if el.t == "pattern" {
+                    return "ngm can't stroke with a <pattern>, or fill text with one, yet (it fills shapes)".into();
                 }
-                // Nothing of that name: the fallback, or nothing.
-                return if fallback.trim().is_empty() { Ok(None) } else { self.paint(fallback, opacity, color, bbox) };
+                format!("ngm can't fill or stroke with a <{}> in an <svg> yet", el.t)
+            };
+            let other;
+            let g = match self.find(id) {
+                Found::Own(el) => self.gradients.get(id).ok_or_else(|| cant(el))?,
+                Found::Shown(el) if matches!(el.t.as_str(), "linearGradient" | "radialGradient") => {
+                    other = gradient_of(el, &|h| match self.find(h) {
+                        Found::Own(e) | Found::Shown(e) => Some(e),
+                        _ => None,
+                    })?;
+                    &other
+                }
+                Found::Shown(el) => return Err(cant(el)),
+                // Nothing of that name, or in an <svg> that isn't shown
+                // (measured: Chromium paints none from there): the
+                // fallback, or nothing.
+                Found::Hidden(_) | Found::Nothing => return if fallback.trim().is_empty() { Ok(None) } else { self.paint(fallback, opacity, color, bbox) },
             };
             // A gradient on a shape with no width or height paints nothing
             // (bounding-box units).
@@ -628,6 +684,32 @@ impl Lower<'_, '_> {
     }
 
     /// `el`'s painting properties, inheriting the rest.
+    /// What `id` names: the first element of that id in the page (in
+    /// this `<svg>`, or another), else in this one.
+    fn find(&self, id: &str) -> Found<'e> {
+        match self.defs.by_id.get(id) {
+            Some((el, Home::Shown { svg, .. })) if !std::ptr::eq(*svg, self.svg) => Found::Shown(el),
+            Some((el, Home::Hidden)) => Found::Hidden(el),
+            _ => self.ids.get(id).copied().map_or(Found::Nothing, Found::Own),
+        }
+    }
+
+    /// Where a mask's or pattern's content inherits from: this `<svg>`'s
+    /// properties, or for one in another `<svg>`, that one's.
+    fn base_of(&self, el: &Element, viewport: (f64, f64)) -> Result<Paints, String> {
+        if let Some((found, Home::Shown { svg, color, style })) = el.attr("id").and_then(|id| self.defs.by_id.get(&id)) {
+            if std::ptr::eq(*found, el) && !std::ptr::eq(*svg, self.svg) {
+                return self.paints(&rooted(svg, style), &initial(*color), viewport);
+            }
+        }
+        Ok(self.root.clone())
+    }
+
+    /// Whether `el` is in an `<svg>` of the page that isn't shown.
+    fn hidden(&self, el: &Element) -> bool {
+        el.attr("id").and_then(|id| self.defs.by_id.get(&id)).is_some_and(|(found, home)| std::ptr::eq(*found, el) && matches!(home, Home::Hidden))
+    }
+
     fn paints(&self, el: &Element, inherited: &Paints, viewport: (f64, f64)) -> Result<Paints, String> {
         let mut p = inherited.clone();
         if let Some(v) = prop(el, "visibility") {
@@ -1197,7 +1279,11 @@ impl Lower<'_, '_> {
     fn pattern_named(&self, fill: &str) -> Option<&Element> {
         let id = fill.trim().strip_prefix("url(")?.split_once(')')?.0;
         let id = id.trim().trim_matches(|c| c == '"' || c == '\'').strip_prefix('#')?;
-        self.ids.get(id).copied().filter(|e| e.t == "pattern")
+        // In an <svg> that isn't shown it paints nothing (measured).
+        match self.find(id) {
+            Found::Own(el) | Found::Shown(el) => Some(el).filter(|e| e.t == "pattern"),
+            Found::Hidden(_) | Found::Nothing => None,
+        }
     }
 
     /// A `<pattern>` filling `path`: its tile's content, copied across the
@@ -1231,7 +1317,7 @@ impl Lower<'_, '_> {
         // Its content is painted from the <svg>'s properties down, as a
         // mask's is; lengths in it are of its viewBox, when it has one.
         let boxed = view_box(pattern).filter(|v| v.2 > 0.0 && v.3 > 0.0);
-        let inherited = self.paints(pattern, &self.root, viewport)?;
+        let inherited = self.paints(pattern, &self.base_of(pattern, viewport)?, viewport)?;
         let mut content = Vec::new();
         for c in &pattern.c {
             if let DomNode::Element(c) = c {
@@ -1339,8 +1425,15 @@ impl Lower<'_, '_> {
         let Some(id) = id.strip_prefix('#') else {
             return Err(format!("ngm can't do {property}: {v} (another file's) on an element in an SVG yet"));
         };
-        // Naming nothing, or something else, is as if not given.
-        Ok(self.ids.get(id).copied().filter(|e| e.t == tag))
+        // Naming nothing, or something else, is as if not given; so is a
+        // clip path or mask in an <svg> that isn't shown (measured), but
+        // a filter there applies, without style.
+        Ok(match self.find(id) {
+            Found::Own(el) | Found::Shown(el) => Some(el),
+            Found::Hidden(el) if tag == "filter" => Some(el),
+            Found::Hidden(_) | Found::Nothing => None,
+        }
+        .filter(|e| e.t == tag))
     }
 
     /// clip-path: a `<clipPath>`'s shapes, in the element's space (`own` its
@@ -1420,7 +1513,7 @@ impl Lower<'_, '_> {
         }
         // Its content is painted as it would be where the mask is: from the
         // <svg>'s painting properties down.
-        let p = self.paints(target, &self.root, viewport)?;
+        let p = self.paints(target, &self.base_of(target, viewport)?, viewport)?;
         let mut content = Vec::new();
         for c in &target.c {
             if let DomNode::Element(c) = c {
@@ -1469,6 +1562,13 @@ impl Lower<'_, '_> {
         // Naming nothing, or something else, is as if not given (Chromium
         // draws the element without it).
         let Some(f) = self.named(value, "filter", "filter")? else { return Ok(Filtered::Unchanged) };
+        // One in an <svg> that isn't shown is read without style.
+        if self.hidden(f) && !self.unstyled.get() {
+            self.unstyled.set(true);
+            let out = self.filter(value, p, viewport, own, drawn);
+            self.unstyled.set(false);
+            return out;
+        }
         let id = f.attr("id").unwrap_or_default();
         let bad = |why: String| format!("filter #{id}: {why}");
         if href(f).is_some() {
@@ -1503,12 +1603,11 @@ impl Lower<'_, '_> {
         // The primitives, each on the one before unless it names its input.
         // In an <svg> that isn't shown (display: none), measured: its
         // elements have no computed style, so a primitive that needs one
-        // for its color can't be made and the element is drawn without
-        // the filter; the color space is the attribute's, else sRGB.
-        if self.unstyled && f.c.iter().any(|c| matches!(c, DomNode::Element(c) if matches!(c.t.as_str(), "feFlood" | "feDropShadow" | "feDiffuseLighting" | "feSpecularLighting"))) {
-            return Ok(Filtered::Unchanged);
-        }
-        let space = |el: &Element| if self.unstyled { el.attr("colorInterpolationFilters") } else { prop(el, "colorInterpolationFilters") }.map(|v| v.trim().to_string());
+        // for its color isn't made (Blink's Build gives none, and the
+        // builder goes on without it; what names its result gets the one
+        // before); the color space is the attribute's, else sRGB.
+        let skipped = |c: &Element| self.unstyled.get() && matches!(c.t.as_str(), "feFlood" | "feDropShadow" | "feDiffuseLighting" | "feSpecularLighting");
+        let space = |el: &Element| if self.unstyled.get() { el.attr("colorInterpolationFilters") } else { prop(el, "colorInterpolationFilters") }.map(|v| v.trim().to_string());
         let filter_space = space(f);
         let mut linear: Option<bool> = None;
         let mut results: HashMap<String, Fx> = HashMap::new();
@@ -1516,7 +1615,7 @@ impl Lower<'_, '_> {
         let mut tags = Vec::new();
         for c in &f.c {
             let DomNode::Element(c) = c else { continue };
-            if !c.t.starts_with("fe") {
+            if !c.t.starts_with("fe") || skipped(c) {
                 continue;
             }
             tags.push(format!("<{}>", c.t));
@@ -1525,7 +1624,7 @@ impl Lower<'_, '_> {
                 return Err(bad("ngm can't do a primitive's own subregion (x, y, width, height) yet"));
             }
             // Its color space: linearRGB unless it or the filter says sRGB.
-            let lin = space(c).or_else(|| filter_space.clone()).map_or(!self.unstyled, |v| !matches!(v.as_str(), "sRGB" | "auto"));
+            let lin = space(c).or_else(|| filter_space.clone()).map_or(!self.unstyled.get(), |v| !matches!(v.as_str(), "sRGB" | "auto"));
             if !matches!(c.t.as_str(), "feOffset" | "feMerge") {
                 match linear {
                     Some(l) if l != lin => return Err(bad("ngm can't mix color-interpolation-filters spaces in one filter yet")),
@@ -1626,6 +1725,28 @@ impl Lower<'_, '_> {
                         Fx::Matrix(m, a, Box::new(i))
                     }
                 }
+                "feComponentTransfer" => {
+                    // The last function of each channel counts, as in Blink.
+                    let mut funcs: [Option<Transfer>; 4] = Default::default();
+                    for n in &c.c {
+                        if let DomNode::Element(f) = n {
+                            let channel = match f.t.as_str() {
+                                "feFuncR" => 0,
+                                "feFuncG" => 1,
+                                "feFuncB" => 2,
+                                "feFuncA" => 3,
+                                _ => continue,
+                            };
+                            funcs[channel] = transfer_function(f).map_err(|why| bad(&why))?;
+                        }
+                    }
+                    // Chromium fills the whole region where alpha 0 comes out above it.
+                    if funcs[3].as_ref().is_some_and(|t| t.bytes()[0] > 0) {
+                        return Err(bad("ngm can't make what is transparent visible with feFuncA yet (a function that takes 0 above 0)"));
+                    }
+                    let i = input("in")?;
+                    if funcs.iter().all(Option::is_none) { i } else { Fx::Transfer(Box::new(funcs), Box::new(i)) }
+                }
                 "feTurbulence" => {
                     // As Blink reads them: a frequency for each way (one is
                     // both; either negative, neither), whole octaves.
@@ -1693,9 +1814,30 @@ impl Lower<'_, '_> {
     /// `<use>` says.
     fn used(&self, el: &Element, p: &Paints, viewport: (f64, f64), out: &mut Vec<Node>) -> Result<(), String> {
         let (vw, vh) = viewport;
-        let Some(id) = href(el) else { return Ok(()) };
-        let Some(target) = self.ids.get(&id).copied() else {
-            return Err(format!("ngm can't find #{id} in this <svg> (ngm reads a <use> only within its own <svg>)"));
+        let Some(id) = href(el) else {
+            let given = el.attr("href").or_else(|| el.attr("xlinkHref")).or_else(|| el.attr("xlink:href"));
+            return match given {
+                Some(h) if !h.trim().is_empty() => Err(format!("ngm can't <use> \"{}\" yet: only an element of the page (#id), not another file's", h.trim())),
+                _ => Ok(()),
+            };
+        };
+        // Anywhere in the page, as Chromium looks it up; naming nothing,
+        // nothing is drawn.
+        let target = match self.find(&id) {
+            Found::Own(t) | Found::Shown(t) => t,
+            Found::Hidden(t) => {
+                // Chromium styles what it takes from there in the <use>'s
+                // tree, by the page's style sheets too; ngm has the
+                // element only as written, which the sheets haven't seen.
+                fn classed(el: &Element) -> bool {
+                    el.attr("className").is_some() || el.attr("class").is_some() || el.c.iter().any(|c| matches!(c, DomNode::Element(c) if classed(c)))
+                }
+                if classed(t) {
+                    return Err(format!("ngm can't <use> #{id} from an <svg> that isn't shown when it has classes yet (style it with attributes, or keep that <svg> shown at 0 by 0)"));
+                }
+                t
+            }
+            Found::Nothing => return Ok(()),
         };
         if self.depth.get() > 16 {
             return Err(format!("<use> of #{id} refers to itself"));
@@ -1838,6 +1980,9 @@ enum Fx {
     /// feColorMatrix, whole (four rows of r, g, b, a and an offset), over
     /// what holds noise: that is made a pixel at a time, so any matrix does.
     Full([f64; 20], Box<Fx>),
+    /// feComponentTransfer: red, green, blue and alpha through functions
+    /// (None leaves the channel).
+    Transfer(Box<[Option<Transfer>; 4]>, Box<Fx>),
 }
 
 impl Fx {
@@ -1846,7 +1991,7 @@ impl Fx {
         match self {
             Fx::Noise(_) => true,
             Fx::Source | Fx::Alpha | Fx::Flood(_) => false,
-            Fx::Blur(_, x) | Fx::BlurBy(_, _, x) | Fx::Offset(_, _, x) | Fx::Matrix(_, _, x) | Fx::Full(_, x) => x.noisy(),
+            Fx::Blur(_, x) | Fx::BlurBy(_, _, x) | Fx::Offset(_, _, x) | Fx::Matrix(_, _, x) | Fx::Full(_, x) | Fx::Transfer(_, x) => x.noisy(),
             Fx::In(a, b) | Fx::Out(a, b) => a.noisy() || b.noisy(),
             Fx::Merge(items) => items.iter().any(Fx::noisy),
         }
@@ -1864,6 +2009,7 @@ impl Fx {
                 full[18] = *a;
                 Made::Matrix(full, Box::new(x.made()?))
             }
+            Fx::Transfer(t, x) => Made::Transfer(t.clone(), Box::new(x.made()?)),
             Fx::Merge(items) => Made::Over(items.iter().map(Fx::made).collect::<Option<_>>()?),
             Fx::In(a, b) => Made::In(Box::new(a.made()?), Box::new(b.made()?)),
             Fx::Out(a, b) => Made::Out(Box::new(a.made()?), Box::new(b.made()?)),
@@ -1928,6 +2074,30 @@ fn fe_color_matrix(c: &Element) -> Result<[f64; 20], String> {
     }
 }
 
+/// An feFuncR, feFuncG, feFuncB or feFuncA: None where it changes
+/// nothing (`identity`, or no type). Parameters as Blink keeps them, in
+/// single precision.
+fn transfer_function(f: &Element) -> Result<Option<Transfer>, String> {
+    let num = |k: &str, d: f32| -> Result<f32, String> {
+        match f.attr(k) {
+            None => Ok(d),
+            Some(v) => v.trim().parse::<f32>().map_err(|_| format!("ngm can't read {k}=\"{v}\" on <{}>", f.t)),
+        }
+    };
+    let values = || -> Result<Vec<f32>, String> {
+        let v = f.attr("tableValues").unwrap_or_default();
+        v.split(|ch: char| ch == ',' || ch.is_whitespace()).filter(|t| !t.is_empty()).map(|t| t.parse::<f32>().map_err(|_| format!("ngm can't read tableValues=\"{v}\" on <{}>", f.t))).collect()
+    };
+    Ok(Some(match f.attr("type").as_deref().map(str::trim) {
+        None | Some("identity") => return Ok(None),
+        Some("table") => Transfer::Table { values: values()? },
+        Some("discrete") => Transfer::Discrete { values: values()? },
+        Some("linear") => Transfer::Linear { slope: num("slope", 1.0)?, intercept: num("intercept", 0.0)? },
+        Some("gamma") => Transfer::Gamma { amplitude: num("amplitude", 1.0)?, exponent: num("exponent", 1.0)?, offset: num("offset", 0.0)? },
+        Some(t) => return Err(format!("ngm can't read type=\"{t}\" on <{}>", f.t)),
+    }))
+}
+
 /// A matrix of the colors alone (rows of r, g, b and an offset) as a whole one.
 fn colors(m: [f64; 12]) -> [f64; 20] {
     let mut full = [0.0; 20];
@@ -1977,6 +2147,12 @@ fn effects_of(fx: &Fx, linear: bool, opaque: bool) -> Result<Vec<Effect>, String
         Fx::Matrix(m, a, x) => {
             let mut e = effects_of(x, linear, opaque)?;
             e.push(Effect::Color { matrix: *m, opacity: *a });
+            Ok(e)
+        }
+        Fx::Transfer(t, x) => {
+            let mut e = effects_of(x, linear, opaque)?;
+            let [red, green, blue, alpha] = (**t).clone();
+            e.push(Effect::Table { rgb: None, alpha, red, green, blue });
             Ok(e)
         }
         Fx::Merge(items) => match items.as_slice() {
@@ -2140,11 +2316,19 @@ fn fit(el: &Element, w: f64, h: f64) -> Affine {
 /// space starts), drawing `drawn`. `color` is the box's. `shown`: the
 /// filter's `<svg>` is (not `display: none`, nor in something that is).
 pub fn filter_on_box(filter: &Element, shown: bool, own: Rect, drawn: &[Node], color: Rgba, units: css::Units, text: &mut Text) -> Result<Filtered, String> {
+    // From an <svg> that isn't shown, a filter whose primitives all need
+    // style for their color is none (measured: the box is drawn as it is;
+    // an element in an <svg> isn't drawn).
+    let primitives: Vec<&Element> = filter.c.iter().filter_map(|c| if let DomNode::Element(c) = c { Some(c) } else { None }).filter(|c| c.t.starts_with("fe")).collect();
+    if !shown && !primitives.is_empty() && primitives.iter().all(|c| matches!(c.t.as_str(), "feFlood" | "feDropShadow" | "feDiffuseLighting" | "feSpecularLighting")) {
+        return Ok(Filtered::Unchanged);
+    }
     let id = filter.attr("id").unwrap_or_default();
     let ids = HashMap::from([(id.clone(), filter)]);
     let p = initial(color);
     let viewport = (units.viewport.0 as f64, units.viewport.1 as f64);
-    let l = Lower { gradients: HashMap::new(), ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), outer: Cell::new(None), unstyled: !shown };
+    let none = Defs::default();
+    let l = Lower { gradients: HashMap::new(), ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), outer: Cell::new(None), unstyled: Cell::new(!shown), defs: &none, svg: std::ptr::null() };
     l.filter(&format!("url(#{id})"), &p, viewport, own, drawn)
 }
 
@@ -2172,12 +2356,31 @@ fn initial(color: Rgba) -> Paints {
 
 /// An `<svg>` element drawn into its content box `b`; `color` is what
 /// currentColor means.
-pub fn lower(el: &Element, b: Rect, color: Rgba, style: &super::style::HashMap<String, String>, units: css::Units, text: &mut Text) -> Result<Vec<Node>, String> {
+///
+/// `defs`: the page's `<svg>`s' elements by id, which `url(#id)` and
+/// `<use>` here may name (Chromium looks the whole document up); `el` is
+/// the copy among them when it is one of the page's.
+pub fn lower(el: &Element, b: Rect, color: Rgba, style: &super::style::HashMap<String, String>, units: css::Units, text: &mut Text, defs: &Defs) -> Result<Vec<Node>, String> {
     let mut ids = HashMap::new();
     collect_ids(&el.c, &mut ids);
     let mut gradients = HashMap::new();
     collect_gradients(&ids, &mut gradients)?;
     let p = initial(color);
+    let root = rooted(el, style);
+    let viewport = view_box(el).map_or((b.width(), b.height()), |v| (v.2, v.3));
+    let fitted = fit(el, b.width(), b.height());
+    let outer = (fitted.determinant().abs() > 1e-12).then(|| fitted.inverse().transform_rect_bbox(Rect::new(0.0, 0.0, b.width(), b.height())));
+    let l = Lower { gradients, ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), outer: Cell::new(outer), unstyled: Cell::new(false), defs, svg: el };
+    let mut out = Vec::new();
+    l.element(&root, &p, viewport, &mut out)?;
+    let place = Affine::translate((b.x0, b.y0)) * fitted;
+    Ok(vec![Node::Group(Group { matrix: Some(place.as_coeffs()), ..plain(out) })])
+}
+
+/// An `<svg>` as the group its children are drawn in: the painting
+/// properties of its box (`style`) on it, what the page puts on the box
+/// taken off.
+fn rooted(el: &Element, style: &super::style::HashMap<String, String>) -> Element {
     // The svg's own painting attributes apply to its children.
     let mut root = el.clone();
     // Style sheets' painting properties (`fill-current`, `stroke-2`) beat
@@ -2202,14 +2405,7 @@ pub fn lower(el: &Element, b: Rect, color: Rgba, style: &super::style::HashMap<S
             root.s.remove(key);
         }
     }
-    let viewport = view_box(el).map_or((b.width(), b.height()), |v| (v.2, v.3));
-    let fitted = fit(el, b.width(), b.height());
-    let outer = (fitted.determinant().abs() > 1e-12).then(|| fitted.inverse().transform_rect_bbox(Rect::new(0.0, 0.0, b.width(), b.height())));
-    let l = Lower { gradients, ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), outer: Cell::new(outer), unstyled: false };
-    let mut out = Vec::new();
-    l.element(&root, &p, viewport, &mut out)?;
-    let place = Affine::translate((b.x0, b.y0)) * fitted;
-    Ok(vec![Node::Group(Group { matrix: Some(place.as_coeffs()), ..plain(out) })])
+    root
 }
 
 #[cfg(test)]
@@ -2224,7 +2420,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(natural_size(&el), (24.0, 24.0));
-        let nodes = lower(&el, Rect::new(0.0, 0.0, 48.0, 48.0), [1.0, 0.0, 0.0, 1.0], &Default::default(), css::Units { font_size: 16.0, root_font_size: 16.0, viewport: (100.0, 100.0) }, &mut Text::default()).unwrap();
+        let nodes = lower(&el, Rect::new(0.0, 0.0, 48.0, 48.0), [1.0, 0.0, 0.0, 1.0], &Default::default(), css::Units { font_size: 16.0, root_font_size: 16.0, viewport: (100.0, 100.0) }, &mut Text::default(), &Defs::default()).unwrap();
         let Node::Group(g) = &nodes[0] else { panic!() };
         assert_eq!(g.matrix.unwrap()[0], 2.0);
         assert_eq!(g.children.len(), 2);
@@ -2308,7 +2504,7 @@ mod tests {
 
     fn draw(json: &str) -> Result<Vec<Node>, String> {
         let el: Element = serde_json::from_str(json).unwrap();
-        lower(&el, Rect::new(0.0, 0.0, 100.0, 100.0), [0.0, 0.0, 0.0, 1.0], &Default::default(), UNITS, &mut Text::default())
+        lower(&el, Rect::new(0.0, 0.0, 100.0, 100.0), [0.0, 0.0, 0.0, 1.0], &Default::default(), UNITS, &mut Text::default(), &Defs::default())
     }
 
     #[test]
@@ -2472,7 +2668,7 @@ mod tests {
         );
         let el: Element = serde_json::from_str(&json).unwrap();
         let mut text = Text::default();
-        let nodes = lower(&el, Rect::new(0.0, 0.0, 200.0, 100.0), [0.0, 0.0, 0.0, 1.0], &Default::default(), UNITS, &mut text).unwrap();
+        let nodes = lower(&el, Rect::new(0.0, 0.0, 200.0, 100.0), [0.0, 0.0, 0.0, 1.0], &Default::default(), UNITS, &mut text, &Defs::default()).unwrap();
         let Node::Group(root) = &nodes[0] else { panic!() };
         let Node::Text(t) = &root.children[0] else { panic!("{:?}", root.children) };
         assert_eq!(t.align.as_deref(), Some("center"));
@@ -2513,6 +2709,59 @@ mod tests {
     }
 
     #[test]
+    fn component_transfer() {
+        let with = |funcs: &str| draw(&format!(r##"{{"t":"svg","c":[{{"t":"filter","a":{{"id":"f"}},"c":[{{"t":"feGaussianBlur","a":{{"stdDeviation":2}}}},{{"t":"feComponentTransfer","c":[{funcs}]}}]}},{{"t":"rect","a":{{"width":10,"height":10,"filter":"url(#f)"}}}}]}}"##));
+        // A blur, then the functions of each channel; the last of a channel counts.
+        let nodes = with(r#"{"t":"feFuncR","a":{"type":"linear","slope":2}},{"t":"feFuncR","a":{"type":"discrete","tableValues":"0 0.25 0.5 0.75 1"}},{"t":"feFuncB","a":{"type":"gamma","amplitude":1.2,"exponent":0.6,"offset":-0.05}},{"t":"feFuncA","a":{"type":"table","tableValues":"0 0 1 1"}},{"t":"feFuncG","a":{"type":"identity"}}"#).unwrap();
+        let (g, _) = effects(&nodes).unwrap();
+        let [Effect::Blur { .. }, table] = &g.effects[..] else { panic!("{:?}", g.effects) };
+        let t = crate::display::tables(table).unwrap();
+        assert_eq!([0, 50, 51, 128, 204, 255].map(|i| t[0][i]), [0, 0, 63, 127, 255, 255]);
+        assert_eq!(t[1][77], 77);
+        assert_eq!(t[2][128], 189);
+        assert_eq!([t[3][0], t[3][128], t[3][255]], [0, 129, 255]);
+        // Identity everywhere is no effect.
+        let nodes = with(r#"{"t":"feFuncR","a":{"type":"identity"}}"#).unwrap();
+        assert!(matches!(effects(&nodes).unwrap().0.effects[..], [Effect::Blur { .. }]));
+        // What makes transparent pixels visible fills the region in Chromium.
+        let e = with(r#"{"t":"feFuncA","a":{"type":"linear","slope":1,"intercept":0.5}}"#).err().unwrap();
+        assert!(e.contains("transparent"), "{e}");
+        let e = with(r#"{"t":"feFuncR","a":{"type":"wobble"}}"#).err().unwrap();
+        assert!(e.contains("type=\"wobble\""), "{e}");
+    }
+
+    #[test]
+    fn names_reach_other_svgs() {
+        // Defs in another <svg> of the page: a gradient and a symbol.
+        let other: Element = serde_json::from_str(
+            r##"{"t":"svg","c":[{"t":"linearGradient","a":{"id":"g"},"c":[{"t":"stop","a":{"offset":0,"stopColor":"red"}},{"t":"stop","a":{"offset":1,"stopColor":"blue"}}]},
+                {"t":"symbol","a":{"id":"s"},"c":[{"t":"circle","a":{"r":4,"fill":"green"}}]},{"t":"symbol","a":{"id":"k"},"c":[{"t":"circle","a":{"r":4,"className":"fill-red-500"}}]}]}"##,
+        )
+        .unwrap();
+        let [DomNode::Element(g), DomNode::Element(sym), DomNode::Element(classed)] = &other.c[..] else { panic!() };
+        let style = crate::dom::style::HashMap::default();
+        let shown = Home::Shown { svg: &other, color: [0.0, 0.0, 0.0, 1.0], style: &style };
+        let el: Element = serde_json::from_str(r##"{"t":"svg","c":[{"t":"rect","a":{"width":10,"height":10,"fill":"url(#g) green"}},{"t":"use","a":{"href":"#s"}}]}"##).unwrap();
+        let lowered = |defs: &Defs| format!("{:?}", lower(&el, Rect::new(0.0, 0.0, 100.0, 100.0), [0.0, 0.0, 0.0, 1.0], &Default::default(), UNITS, &mut Text::default(), defs).unwrap());
+        let mut defs = Defs::default();
+        defs.by_id.insert("g".into(), (g, shown));
+        defs.by_id.insert("s".into(), (sym, shown));
+        let json = lowered(&defs);
+        assert!(json.contains("Linear") && json.contains("#0000ffff"), "{json}");
+        assert!(json.contains("Circle") || json.contains("Path"), "{json}");
+        // From an <svg> that isn't shown, measured: a gradient paints as if
+        // named nothing (the fallback), a <use> still draws.
+        defs.by_id.insert("g".into(), (g, Home::Hidden));
+        defs.by_id.insert("s".into(), (sym, Home::Hidden));
+        let json = lowered(&defs);
+        assert!(!json.contains("Linear") && json.contains("#008000ff"), "{json}");
+        // What a <use> takes from there by its classes, the sheets haven't styled.
+        defs.by_id.insert("s".into(), (classed, Home::Hidden));
+        let e = lower(&el, Rect::new(0.0, 0.0, 100.0, 100.0), [0.0, 0.0, 0.0, 1.0], &Default::default(), UNITS, &mut Text::default(), &defs).unwrap_err();
+        assert!(e.contains("classes"), "{e}");
+    }
+
+    #[test]
     fn use_draws_what_it_names() {
         let nodes = draw(r##"{"t":"svg","c":[{"t":"symbol","a":{"id":"s","viewBox":"0 0 10 10"},"c":[{"t":"rect","a":{"width":10,"height":10}}]},
             {"t":"use","a":{"href":"#s","x":5,"y":6,"width":20,"height":20,"fill":"red"}}]}"##).unwrap();
@@ -2523,8 +2772,12 @@ mod tests {
         assert_eq!(fitted.matrix.unwrap()[0], 2.0);
         let Node::Path { style, .. } = &fitted.children[0] else { panic!() };
         assert!(matches!(&style.fill, Some(Paint::Color(c)) if c == "#ff0000ff"));
-        let e = draw(r##"{"t":"svg","c":[{"t":"use","a":{"href":"#elsewhere"}}]}"##).unwrap_err();
-        assert!(e.contains("can't find #elsewhere"), "{e}");
+        // Naming nothing draws nothing, as in Chromium; another file's
+        // element isn't read yet.
+        let nodes = draw(r##"{"t":"svg","c":[{"t":"use","a":{"href":"#elsewhere"}}]}"##).unwrap();
+        assert!(!format!("{nodes:?}").contains("Path"));
+        let e = draw(r##"{"t":"svg","c":[{"t":"use","a":{"href":"icons.svg#star"}}]}"##).unwrap_err();
+        assert!(e.contains("another file's"), "{e}");
         let e = draw(r##"{"t":"svg","c":[{"t":"g","a":{"id":"g"},"c":[{"t":"use","a":{"href":"#g"}}]}]}"##).unwrap_err();
         assert!(e.contains("refers to itself"), "{e}");
     }

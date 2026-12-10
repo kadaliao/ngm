@@ -13,6 +13,9 @@ const WGSL: &str = include_str!("effects.wgsl");
 /// accepts for dynamic offsets.
 const RECORD: u64 = 256;
 const RECORDS: u64 = 4096;
+/// Bytes of tables (`Effect::Table`'s, 1 KiB each) the buffer starts with;
+/// it grows when a frame has more.
+const TABLES: u64 = 64 * 1024;
 /// The most a blur is reduced: by 16 in each direction.
 const LEVELS: usize = 4;
 /// Reduce only while this much sigma (in reduced texels) is left; at 3 the
@@ -62,6 +65,9 @@ pub struct Effects {
     layout_f16: wgpu::BindGroupLayout,
     layout_u8: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
+    /// The frame's tables, four of 256 bytes for each table effect.
+    tables: wgpu::Buffer,
+    table_words: Vec<u32>,
     views: HashMap<Tex, wgpu::TextureView>,
     binds: HashMap<(Kernel, Tex, Tex, Tex), wgpu::BindGroup>,
     /// The largest layer supported.
@@ -102,6 +108,12 @@ fn layout(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::BindGroup
                 binding: 3,
                 visibility: wgpu::ShaderStages::COMPUTE,
                 ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: wgpu::TextureViewDimension::D2 },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
                 count: None,
             },
         ],
@@ -153,6 +165,10 @@ pub fn prescale(effects: &[Effect]) -> u32 {
     s
 }
 
+fn table_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor { label: Some("effect tables"), size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
+}
+
 fn straight(c: Color) -> [f32; 4] {
     c.components
 }
@@ -198,6 +214,8 @@ impl Effects {
             layout_f16,
             layout_u8,
             uniforms,
+            tables: table_buffer(device, TABLES),
+            table_words: Vec::new(),
             views: HashMap::new(),
             binds: HashMap::new(),
             max_size,
@@ -291,6 +309,18 @@ impl Effects {
                 }
                 continue;
             }
+            if let Some(tables) = crate::display::tables(effect) {
+                // Four tables of 64 words, each word four bytes, lowest first.
+                let base = self.table_words.len() as f32;
+                for t in &tables {
+                    self.table_words.extend(t.chunks(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+                }
+                self.push(kernel, cur, cur, dst, [[w, h, w, h], [0.0, 0.0, dst_origin.0, dst_origin.1], zero, [0.0, base, 1.0, 6.0 + lin], zero, zero])?;
+                if !last {
+                    std::mem::swap(&mut cur, &mut other);
+                }
+                continue;
+            }
             let (radius, kind, offset, color, strength) = match effect {
                 Effect::Blur { radius } => (*radius, 0.0, (0.0, 0.0), None, 1.0),
                 Effect::BlurBy { x, y } => (x.max(*y), 0.0, (0.0, 0.0), None, 1.0),
@@ -306,9 +336,7 @@ impl Effects {
                     let c = color.as_deref().map(crate::display::color).transpose()?;
                     (*radius, 2.0, (0.0, 0.0), c, *strength)
                 }
-                Effect::Color { .. } => unreachable!("handled above"),
-                // Tables are a layer's (`fold`), which this group can't be.
-                Effect::Table { .. } => return Err("ngm can't apply brightness(), contrast(), invert() or opacity() here (with blur or shadows in one filter step, or in a canvas drawn flat)".into()),
+                Effect::Color { .. } | Effect::Table { .. } => unreachable!("handled above"),
             };
             let s = scale as f64;
             let sigma = radius.max(0.0) / 2.0 / s;
@@ -410,6 +438,7 @@ impl Effects {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.views[&d.src]) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.views[&d.aux]) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.views[&d.dst]) },
+                wgpu::BindGroupEntry { binding: 4, resource: self.tables.as_entire_binding() },
             ],
         });
         self.binds.insert(key, bind.clone());
@@ -423,6 +452,15 @@ impl Effects {
             return;
         }
         queue.write_buffer(&self.uniforms, 0, &self.records);
+        if !self.table_words.is_empty() {
+            let bytes: Vec<u8> = self.table_words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            if bytes.len() as u64 > self.tables.size() {
+                self.tables = table_buffer(device, (bytes.len() as u64).next_power_of_two());
+                self.binds.clear();
+            }
+            queue.write_buffer(&self.tables, 0, &bytes);
+            self.table_words.clear();
+        }
         let dispatches = std::mem::take(&mut self.dispatches);
         let binds: Vec<wgpu::BindGroup> = dispatches.iter().map(|d| self.bind(device, d)).collect();
         // One pass for all: wgpu orders the dispatches, and a pass each
