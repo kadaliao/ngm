@@ -193,7 +193,7 @@ the value and the element, so the agent can fix it on its own.
   `@remotion/google-fonts` and `@remotion/fonts` (its own versions, see
   below), and won't add others. Importing another is an error. That is
   what stops most existing Remotion projects: of 30 public ones tried in
-  December 2026 (two frames of each), 12 render as they are, and most of
+  December 2026 (two frames of each), 16 render as they are, and most of
   the rest import `paths`, `three`, `media-utils`, `noise` or another
   package ngm doesn't have.
 - WebM, MKV, Ogg, Opus and FLAC files need ffmpeg (`brew install ffmpeg`).

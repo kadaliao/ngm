@@ -313,7 +313,7 @@ machine are noise: look at `uptime` first.
   one came out with a hidden digit drawn over its counters, seen only
   in the picture beside Remotion's, so look at the pairs. The briefs
   allowed no media files: `<Video>` and `<Audio>` weren't tried by
-  them. Of 30 existing public projects, 12 render (two frames each);
+  them. Of 30 existing public projects, 16 render (two frames each);
   most of the others import a `@remotion/*` package ngm doesn't have
   (`paths` above all), which freshly written videos rarely do.
 - **A `<Sequence>`'s box is a flex row**, measured: Remotion's is an
