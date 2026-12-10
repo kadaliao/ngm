@@ -145,7 +145,7 @@ npx skills add kadaliao/ngm
 ## 暂不支持
 
 - **只支持 Apple 芯片的 macOS**，只输出 **H.264 MP4**（带 AAC 音频）。
-- 下面这些还画不了，遇到时渲染会停下并报错：float、多栏布局、断词连字符、CSS 动画（`@keyframes`）、CSS 计数器、`subgrid`；读回
+- 下面这些还画不了，遇到时渲染会停下并报错：float、多栏布局、断词连字符、CSS 动画（`@keyframes`）、`subgrid`；读回
   canvas 像素；WebGL 和 three.js、Lottie。
 - ngm 保留 Remotion 的核心 API，不跟 Remotion 的其余部分：`@remotion/*` 包里只有 `@remotion/transitions`、`@remotion/google-fonts` 和 `@remotion/fonts`（ngm 自己实现的版本，见下文），也不会再加别的，导入其他的会报错。现有的 Remotion 项目大多卡在这里：2026 年 12 月试了 30 个公开项目（每个渲两帧），12 个原样能渲，其余的多数导入了 `paths`、`three`、`media-utils`、`noise` 等 ngm 没有的包。
 - WebM、MKV、Ogg、Opus、FLAC 文件需要装 ffmpeg（`brew install ffmpeg`）。MP4、MOV、M4A、MP3、WAV、AAC 不需要。

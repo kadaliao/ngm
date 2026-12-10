@@ -102,6 +102,12 @@ fn store(p: vec2u, c: vec4f) {
 fn load_layer(@builtin(global_invocation_id) id: vec3u) {
     if outside(id) { return; }
     let c = load(vec2i(id.xy));
+    // params.x: its alpha made all or nothing, black (what casts a hard
+    // shadow, as Figma's `hardAlpha`).
+    if k.params.x > 0.5 {
+        store(id.xy, vec4f(0.0, 0.0, 0.0, min(1.0, 127.0 * c.a)));
+        return;
+    }
     store(id.xy, vec4f(working(c.rgb) * c.a, c.a));
 }
 
@@ -177,6 +183,11 @@ fn composite(@builtin(global_invocation_id) id: vec3u) {
         out = tint() * blurred(p - k.aux.zw).a;
     } else if kind == 5 {
         out = c + tint() * blurred(p - k.aux.zw).a * (1.0 - c.a) * (1.0 - min(1.0, 127.0 * c.a));
+    } else if kind == 7 {
+        // An inner shadow, over the content: where its alpha made all or
+        // nothing is less the moved, blurred alpha.
+        let s = tint() * clamp(min(1.0, 127.0 * c.a) - blurred(p - k.aux.zw).a, 0.0, 1.0);
+        out = s + c * (1.0 - s.a);
     } else if kind == 6 {
         // Each channel through its table (red, green, blue, alpha, from
         // word params.y), unpremultiplied, read at its nearest byte.

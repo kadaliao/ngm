@@ -244,8 +244,10 @@ way are fine; update the table.
 | Morphology | bench/remotion | 0 | 0.22 | 0.22 |
 | Tspans | bench/remotion | 0 | 0.17 | 0.17 |
 | Chains | bench/remotion | 0 | 0.20 | 0.18 |
-| Stacked | bench/remotion | 0 | 0.27 | 0.27 |
+| Stacked | bench/remotion | 0 | 0.24 | 0.24 |
 | CanvasStroke | bench/remotion | 0 | 0.63 | 0.63 |
+| Counters | bench/remotion | 0 | 0.24 | 0.24 |
+| Inner | bench/remotion | 0 | 0.16 | 0.16 |
 
 By default the largest are Dense and Cards: a filter over the whole
 frame folded into the colors, gradients from samples, the whole frame
@@ -662,6 +664,25 @@ machine are noise: look at `uptime` first.
   except pseudo-classes after `::selection` and the `-webkit-` ones;
   inside `:is()` one is dropped. Sheets keep white space inside strings
   (`"\2605  "`: one space ends the escape, the next is text).
+- **Counters are counted on the walk that makes `::before` and
+  `::after`** (`generated.rs`, `Counters`), as CSS Lists 3 has it,
+  measured: an element's counter-reset, -increment and -set in that
+  order, then its pseudo-elements', each `::before`, `::after` and
+  `::marker` keeping what it can read (`Scope`) for `counter()` and
+  `counters()` when its text is made. A counter an element makes reaches
+  it, what it holds and the siblings after it; a reset takes the place
+  of one a sibling before it made; an increment or a read with none in
+  scope makes one at 0 there, so `p::before { counter-increment: n }`
+  with no reset above is 1 in every paragraph (each `::before` makes
+  its own). What isn't shown (`display: none`, the `hidden` attribute)
+  counts nothing; `visibility: hidden` counts. Lists keep the list-item
+  counter: a list resets it (an `<ol>` to before its `start`, past its
+  last item if `reversed`) whatever its own counter-reset says, each
+  list item adds one (takes one off, reversed), and an `<li value>` is
+  its value in a counter of its own, which what it holds reads and the
+  items after it don't (Chromium: 4, 9, 5 for `start={4}` and a
+  `value={9}` in the middle; its markers say 4, 9, 10). Only pages whose
+  sheets name counters are counted: it takes a cascade of each element.
 - **Line heights are inherited as CSS has them** (`style.rs`, `Leading`):
   a length, percentage or `em` as the length in pixels, a number as the
   number. Kept as a multiple, `line-height: 24px` became 48px in a 32px
@@ -977,7 +998,13 @@ machine are noise: look at `uptime` first.
   last is put on the picture as one shadow is; each before it is cast
   by the layer as it was, loaded again (`source`), and goes under what
   is there. Its cut is left out: it would cut away the shadows above
-  it, and under them the picture covers where it would cut.
+  it, and under them the picture covers where it would cut. Inner
+  shadows over the picture (Figma's: the alpha made all or nothing, less
+  itself moved and blurred, `feComposite operator="arithmetic" k2="-1"
+  k3="1"`, in a color) are a shadow with `inner` (kind 7 in
+  `effects.wgsl`); over being associative, they go on the picture
+  first and the shadows under it after, each of those cast by the
+  picture as it was.
   feBlend normal, feComposite over and feMerge are one merge; transparent
   floods in one are nothing. What matches none of these stops the render
   with the primitives' names, as does any primitive outside the list.
@@ -988,9 +1015,14 @@ machine are noise: look at `uptime` first.
   a url() naming nothing is no filter, a filter with no primitives hides
   the element, and so does a box with no width or height (a horizontal
   line) in bounding-box units. On the `<svg>` itself, bounding-box units
-  are its own box (`Lower::outer`). A shadow from `hardAlpha` of what
-  isn't known to be opaque (`opaque`) stops the render: there it would
-  differ from one from alpha. Color matrices that work in display
+  are its own box (`Lower::outer`). A shadow from `hardAlpha` is cast
+  by the layer loaded again with its alpha made all or nothing
+  (`Shadow::hard`), so translucent content and the soft edges of text
+  cast as in Chromium (until December 2026 they stopped the render);
+  a cut is that alpha too. Only more than one shadow cut out of what
+  isn't known to be opaque (`opaque`) stops: the cut of those under the
+  first would need the picture's alpha, which is under the first
+  shadow by then. Color matrices that work in display
   values are put on the group's layer (`fold.rs`); in linear light they
   go through the effects pass.
 - **feComponentTransfer is four tables of bytes**, from Blink's source
@@ -1562,11 +1594,10 @@ machine are noise: look at `uptime` first.
 
 ## Not done yet
 
-Likely next, in that order: CSS counters, inner shadows in an SVG
-filter, then the rest below.
+Likely next, in that order: `::first-letter`, then the rest below.
 
-- SVG filters: a shadow or glow cast by another, inner shadows
-  (`arithmetic`), `feTurbulence`'s noise
+- SVG filters: a shadow or glow cast by another, `arithmetic` other
+  than an inner shadow's, `feTurbulence`'s noise
   blurred, moved or put together with the element's picture (a
   displacement map, noise cut to the element's shape),
   lighting, displacement, blends other than normal,
@@ -1599,9 +1630,9 @@ filter, then the rest below.
   packages other than the three ngm has; all stop the render.
   `premountFor` and its like are taken and do nothing: ngm has nothing
   to mount early.
-- Counters (`counter()` in `content`, and `counter-reset`,
-  `-increment` or `-set` of `list-item`, which would renumber list
-  items), pictures in `content`, `::first-line`, `::first-letter`,
+- `counter-reset`, `-increment` or `-set` of `list-item` (which would
+  renumber list items), counters in other counter styles, pictures in
+  `content`, `::first-line`, `::first-letter`,
   quotation marks for a `lang` other than English: all stop the render.
   So do list markers that are pictures (`list-style-image`), of other
   counter styles (armenian, cjk…), right to left, on a pseudo-element,

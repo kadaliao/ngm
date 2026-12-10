@@ -925,6 +925,15 @@ pub enum Effect {
         /// picture (an SVG filter's; Figma's stacked shadows).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         source: bool,
+        /// Inside the content, over it: where its alpha made all or
+        /// nothing is and that alpha, moved and blurred, isn't (Figma's
+        /// inner shadow, feComposite arithmetic).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        inner: bool,
+        /// Cast by the layer as it was, its alpha made all or nothing
+        /// (Figma's `hardAlpha`): translucent content casts as if opaque.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hard: bool,
     },
     /// Each pixel's color through a matrix: rows for red, green and blue,
     /// each [r, g, b, offset], on display (sRGB-encoded) values, or linear

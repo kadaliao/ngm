@@ -59,6 +59,10 @@ pub struct Sheet {
     /// Which pseudo-elements its rules style (for `::before` and
     /// `::after`, only those giving `content`: without it there is no box).
     pseudo: [bool; 5],
+    /// Whether a declaration of its names counters (`counter-reset`,
+    /// `counter()` in `content` or a variable): only then are they
+    /// counted (`generated`).
+    counters: bool,
 }
 
 /// Where `@import`ed sheets come from: their text, by the name written.
@@ -307,6 +311,9 @@ impl Reader<'_, '_> {
         let Some(list) = select::parse_list(selectors) else { return };
         let layer = layer.map(|l| self.layer_id(l));
         let decls: Arc<[Decl]> = decls.into();
+        if !self.sheet.counters {
+            self.sheet.counters = decls.iter().any(|d| d.name.starts_with("counter") || d.value.to_ascii_lowercase().contains("counter"));
+        }
         let order = self.order;
         self.order += 1;
         for selector in list {
@@ -861,6 +868,11 @@ impl Styles {
     /// it `content`).
     pub fn styles_pseudo(&self, pe: PseudoElement) -> bool {
         self.sheets.iter().any(|s| s.pseudo[pe as usize])
+    }
+
+    /// Whether a sheet names counters.
+    pub fn counts(&self) -> bool {
+        self.sheets.iter().any(|s| s.counters)
     }
 
     /// The declarations that apply to `node`, weakest first; `inline` (the

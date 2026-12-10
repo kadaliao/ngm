@@ -129,6 +129,10 @@ pixel. The current difference for each is in
 - `::before` and `::after` with `content` (strings, `attr()`, quotation
   marks, `<q>`'s too), laid out like any element: inline, as blocks, flex
   or grid items, positioned overlays.
+- Counters: `counter-reset`, `counter-increment` and `counter-set`, read
+  by `counter()` and `counters()` (nested numbering such as 2.1.3) in
+  `::before`, `::after` and `::marker`, in the counter styles markers
+  have; the list-item counter too.
 - List markers placed and sized as Chromium draws them: discs, circles and
   squares, numbers (decimal, with a leading zero, roman, alphabetic, Greek)
   and strings, outside or inside the item, numbered by the list's `start`
@@ -158,7 +162,7 @@ pixel. The current difference for each is in
   font's features (`tabular-nums`…) and variation settings.
 - Filters: blurs (each way its own amount, too), glows and shadows
   (`feDropShadow`, the same made of primitives, Figma's, several under
-  one picture), color
+  one picture), inner shadows (Figma's), color
   matrices, `feComponentTransfer` (posterizing, duotones, the gooey
   look), `feMorphology` (thicker and thinner; outlines, glows with a
   spread), CSS's filter functions;
@@ -209,9 +213,10 @@ core API and doesn't follow it further. None is drawn wrong instead.
 - Hyphenation (a line broken at a soft hyphen, `hyphens: auto`);
   `min-content` and other keywords in `min-` and `max-` sizes.
 - CSS animations (`@keyframes`): they run on a clock, not on the frame.
-- Counters (`counter()` in `content`, `counter-reset` and the rest),
-  pictures in `content`, `::first-line`, `::first-letter`; list markers
-  that are pictures or of other counter styles.
+- Pictures in `content`, `::first-line`, `::first-letter`; list markers
+  and counters in other counter styles (armenian, cjk…), list markers
+  that are pictures; `counter-reset` and the rest of the list-item
+  counter (renumbering list items).
 - Boxes in `preserve-3d` that cut through each other; a box in perspective
   that passes behind the viewer.
 - More of vertical writing: boxes, flex or grid inside vertical text,
@@ -234,7 +239,8 @@ core API and doesn't follow it further. None is drawn wrong instead.
   (`<animate>`).
 - Filter primitives ngm doesn't draw (lighting, displacement, an
   `feFuncA` that makes the transparent visible) or combines differently
-  (a shadow cast by another shadow, inner shadows, `feTurbulence`'s
+  (a shadow cast by another shadow, `arithmetic` other than an inner
+  shadow's, `feTurbulence`'s
   noise blurred or put together with the element's own picture).
 
 **Canvas**
@@ -281,10 +287,10 @@ core API and doesn't follow it further. None is drawn wrong instead.
 | Transforms, perspective, `preserve-3d` | [`Transforms.tsx`](../bench/remotion/src/Transforms.tsx), [`Perspective.tsx`](../bench/remotion/src/Perspective.tsx) |
 | Borders and outlines | [`Borders.tsx`](../bench/remotion/src/Borders.tsx) |
 | Grids by name, `order` | [`Grids.tsx`](../bench/remotion/src/Grids.tsx) |
-| `::before`, `::after`, list markers | [`Generated.tsx`](../bench/remotion/src/Generated.tsx), [`Lists.tsx`](../bench/remotion/src/Lists.tsx) |
+| `::before`, `::after`, list markers | [`Generated.tsx`](../bench/remotion/src/Generated.tsx), [`Lists.tsx`](../bench/remotion/src/Lists.tsx), [`Counters.tsx`](../bench/remotion/src/Counters.tsx) |
 | The composition's own layout | [`Stage.tsx`](../bench/remotion/src/Stage.tsx) |
 | Pictures, SVG files as backgrounds | [`Pictures.tsx`](../bench/remotion/src/Pictures.tsx), [`Patterns.tsx`](../bench/remotion/src/Patterns.tsx) |
-| Inline SVG, patterns, noise, SVG filters on boxes | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx), [`Tiles.tsx`](../bench/remotion/src/Tiles.tsx), [`Grain.tsx`](../bench/remotion/src/Grain.tsx), [`Filtered.tsx`](../bench/remotion/src/Filtered.tsx), [`Transfers.tsx`](../bench/remotion/src/Transfers.tsx), [`Morphology.tsx`](../bench/remotion/src/Morphology.tsx), [`Tspans.tsx`](../bench/remotion/src/Tspans.tsx), [`Chains.tsx`](../bench/remotion/src/Chains.tsx), [`Stacked.tsx`](../bench/remotion/src/Stacked.tsx) |
+| Inline SVG, patterns, noise, SVG filters on boxes | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx), [`Tiles.tsx`](../bench/remotion/src/Tiles.tsx), [`Grain.tsx`](../bench/remotion/src/Grain.tsx), [`Filtered.tsx`](../bench/remotion/src/Filtered.tsx), [`Transfers.tsx`](../bench/remotion/src/Transfers.tsx), [`Morphology.tsx`](../bench/remotion/src/Morphology.tsx), [`Tspans.tsx`](../bench/remotion/src/Tspans.tsx), [`Chains.tsx`](../bench/remotion/src/Chains.tsx), [`Stacked.tsx`](../bench/remotion/src/Stacked.tsx), [`Inner.tsx`](../bench/remotion/src/Inner.tsx) |
 | Canvas | [`Canvas.tsx`](../bench/remotion/src/Canvas.tsx), [`CanvasText.tsx`](../bench/remotion/src/CanvasText.tsx), [`CanvasImages.tsx`](../bench/remotion/src/CanvasImages.tsx), [`CanvasFilters.tsx`](../bench/remotion/src/CanvasFilters.tsx), [`CanvasShadows.tsx`](../bench/remotion/src/CanvasShadows.tsx), [`CanvasPatterns.tsx`](../bench/remotion/src/CanvasPatterns.tsx), [`CanvasStroke.tsx`](../bench/remotion/src/CanvasStroke.tsx) |
 | Video, sound, video frames on a canvas | [`bench/media`](../bench/media) (`./make-assets.sh` makes its files) |
 | Data, `fetch`, `calculateMetadata`, charts | [`bench/data`](../bench/data) |

@@ -9,6 +9,13 @@
 //! first and last among the element's children. Whether one is a box is
 //! known only from its computed style (`content: none`, `display:
 //! none`), so that is left to the builder.
+//!
+//! CSS counters are counted on the same walk, where the page's sheets
+//! name any: each element's `counter-reset`, `counter-increment` and
+//! `counter-set` (and the list-item counter's, which lists and list
+//! items keep), then its pseudo-elements', and what a pseudo-element can
+//! read is kept with it (`Pseudo::counters`) for `counter()` and
+//! `counters()`.
 
 use std::collections::HashMap;
 
@@ -31,6 +38,18 @@ pub struct Pseudo {
     /// order (None: one that draws nothing, such as a `close-quote` with
     /// none open); None if they couldn't be counted beforehand.
     pub quotes: Option<Vec<Option<usize>>>,
+    /// The counters in its scope; None where none were counted (the
+    /// page's sheets name none, or it isn't shown).
+    pub counters: Option<Scope>,
+}
+
+/// The counters a pseudo-element's `content` reads: each name's values,
+/// outermost first.
+#[derive(Debug, Clone, Default)]
+pub struct Scope {
+    pub values: HashMap<String, Vec<i64>>,
+    /// Why they can't be known, if they can't.
+    pub unknown: Option<String>,
 }
 
 #[derive(Default)]
@@ -41,6 +60,9 @@ pub struct Generated {
     pub body: [Option<Element>; 2],
     /// Elements a `::first-line` or `::first-letter` rule styles, and which.
     pub firsts: HashMap<*const Element, &'static str>,
+    /// For each list item, the counters its `::marker` reads (where they
+    /// are counted).
+    pub markers: HashMap<*const Element, Scope>,
 }
 
 /// Elements Chromium gives no `::before` or `::after` box: pictures,
@@ -58,15 +80,22 @@ pub fn generate(dom: &[DomNode], tree: &Tree, styles: &Styles, describe: fn(&Ele
         depth: 0,
         describe,
         out: Generated::default(),
+        counters: styles.counts().then(Counters::default),
     };
     for pe in [Before, After] {
         if w.want[pe as usize] && content(&styles.cascade_pseudo(tree, select::HTML, pe)).is_some() {
             return Err(format!("ngm can't draw `::{}` on <html> yet", name(pe)));
         }
     }
-    w.out.body[0] = w.make(select::BODY, "<body>", Before, false, None)?;
-    w.walk(dom, None)?;
-    w.out.body[1] = w.make(select::BODY, "<body>", After, false, None)?;
+    // <html> and <body> count too: <html>'s counters reach everything,
+    // <body>'s all it holds.
+    if let Some(c) = &mut w.counters {
+        c.apply(&styles.cascade(tree, select::HTML, Vec::new()), ROOT, "<html>")?;
+        c.apply(&styles.cascade(tree, select::BODY, Vec::new()), HTML, "<body>")?;
+    }
+    w.out.body[0] = w.make(select::BODY, "<body>", Before, false, None, BODY, true)?;
+    w.walk(dom, None, BODY, true)?;
+    w.out.body[1] = w.make(select::BODY, "<body>", After, false, None, BODY, true)?;
     Ok(w.out)
 }
 
@@ -95,10 +124,159 @@ struct Walk<'t, 'd> {
     depth: usize,
     describe: fn(&Element) -> String,
     out: Generated,
+    /// The counters, where the sheets name any.
+    counters: Option<Counters>,
+}
+
+/// Where counters' scopes end: the walk's numbers for the elements that
+/// hold the page.
+const ROOT: usize = 0;
+const HTML: usize = 1;
+const BODY: usize = 2;
+
+/// CSS counters as a walk in document order meets them (CSS Lists 3,
+/// "Creating and Inheriting Counters", as Chromium has it, measured).
+#[derive(Default)]
+struct Counters {
+    /// For each name, the instances in scope, innermost last: its value,
+    /// the element (by the walk's number) whose end ends its scope (the
+    /// parent of the one that made it: it reaches the element, what is in
+    /// it and the siblings after it), and for list-item whether its list
+    /// counts down (`reversed`).
+    by: HashMap<String, Vec<Counter>>,
+    /// The walk's next number for an element.
+    next: usize,
+    /// Why what is counted can't be known, if it can't.
+    unknown: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Counter {
+    value: i64,
+    scope: usize,
+    down: bool,
+}
+
+impl Counters {
+    fn number(&mut self) -> usize {
+        self.next = self.next.max(BODY + 1);
+        self.next += 1;
+        self.next - 1
+    }
+
+    /// A new instance of `name` made by an element in `parent`: it takes
+    /// the place of one a sibling before it made.
+    fn reset(&mut self, name: &str, value: i64, parent: usize, down: bool) {
+        let list = self.by.entry(name.to_string()).or_default();
+        if list.last().is_some_and(|c| c.scope == parent) {
+            list.pop();
+        }
+        list.push(Counter { value, scope: parent, down });
+    }
+
+    /// The innermost instance of `name`, made at 0 by the element in
+    /// `parent` if there is none.
+    fn innermost(&mut self, name: &str, parent: usize) -> &mut Counter {
+        let list = self.by.entry(name.to_string()).or_default();
+        if list.is_empty() {
+            list.push(Counter { value: 0, scope: parent, down: false });
+        }
+        list.last_mut().expect("one")
+    }
+
+    /// The end of element `id`: the instances its children made go.
+    fn end(&mut self, id: usize) {
+        for list in self.by.values_mut() {
+            while list.last().is_some_and(|c| c.scope == id) {
+                list.pop();
+            }
+        }
+    }
+
+    /// What an element in `parent` does with its declarations: resets,
+    /// then increments, then sets.
+    fn apply(&mut self, decls: &[(String, String)], parent: usize, of: &str) -> Result<(), String> {
+        for (key, default) in [("counterReset", 0), ("counterIncrement", 1), ("counterSet", 0)] {
+            let Some(v) = last(decls, key) else { continue };
+            let Some(pairs) = counter_pairs(v, default) else {
+                self.unknown.get_or_insert_with(|| format!("ngm can't count `{}: {v}` yet, on {of}", super::support::kebab(key)));
+                continue;
+            };
+            for (name, n) in pairs {
+                match key {
+                    "counterReset" => self.reset(&name, n, parent, false),
+                    "counterIncrement" => {
+                        let c = self.innermost(&name, parent);
+                        c.value = c.value.saturating_add(n);
+                    }
+                    _ => self.innermost(&name, parent).value = n,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What `content` can read now.
+    fn scope(&self) -> Scope {
+        let values = self.by.iter().filter(|(_, l)| !l.is_empty()).map(|(k, l)| (k.clone(), l.iter().map(|c| c.value).collect())).collect();
+        Scope { values, unknown: self.unknown.clone() }
+    }
+}
+
+/// The last declaration of `key` Chromium takes.
+fn last<'a>(decls: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    decls.iter().rev().find(|(k, v)| k == key && super::support::valid(k, v) != Some(false)).map(|(_, v)| v.trim())
+}
+
+/// The names and numbers of a `counter-reset`, `-increment` or `-set`
+/// (`none` is none of them); None where they can't be read yet (var(),
+/// calc(), `inherit`).
+fn counter_pairs(v: &str, default: i64) -> Option<Vec<(String, i64)>> {
+    let lower = v.to_ascii_lowercase();
+    if matches!(lower.as_str(), "none" | "initial" | "unset" | "revert" | "revert-layer") {
+        return Some(Vec::new());
+    }
+    if lower == "inherit" || lower.contains('(') {
+        return None;
+    }
+    let words: Vec<&str> = v.split_whitespace().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let name = words[i].to_string();
+        i += 1;
+        let n = match words.get(i).and_then(|w| w.parse::<i64>().ok()) {
+            Some(n) => {
+                i += 1;
+                n
+            }
+            None => default,
+        };
+        out.push((name, n));
+    }
+    Some(out)
+}
+
+/// Whether an element with these declarations is shown (has a box, or
+/// its children may): `display` not `none` (the `hidden` attribute's, and
+/// the elements Chromium shows nothing of, unless the sheets say
+/// otherwise). None if it comes through var().
+fn displayed(el: &Element, tag: &str, decls: &[(String, String)]) -> Option<(bool, bool)> {
+    let display = match last(decls, "display") {
+        Some(v) if v.contains("var(") => return None,
+        Some(v) => v.to_ascii_lowercase(),
+        None if el.a.contains_key("hidden") => "none".into(),
+        None if matches!(tag, "head" | "script" | "style" | "template" | "title" | "meta" | "link" | "noscript") => "none".into(),
+        None if tag == "li" => "list-item".into(),
+        None => "inline".into(),
+    };
+    Some((display != "none", display.split_whitespace().any(|w| w == "list-item")))
 }
 
 impl Walk<'_, '_> {
-    fn walk(&mut self, nodes: &[DomNode], lang: Option<&str>) -> Result<(), String> {
+    /// `parent`: the walk's number of the element `nodes` are in; `shown`:
+    /// whether it is (what isn't counts nothing).
+    fn walk(&mut self, nodes: &[DomNode], lang: Option<&str>, parent: usize, shown: bool) -> Result<(), String> {
         for n in nodes {
             let DomNode::Element(el) = n else { continue };
             let Some(node) = self.tree.of(el) else { continue };
@@ -107,6 +285,10 @@ impl Walk<'_, '_> {
             if tag == "svg" {
                 continue;
             }
+            let (id, shown) = match self.count(el, node, &tag, parent, shown)? {
+                Some(id) => (id, true),
+                None => (usize::MAX, false),
+            };
             let lang = match el.a.get("lang") {
                 Some(Value::String(l)) => Some(l.as_str()),
                 _ => lang,
@@ -119,19 +301,80 @@ impl Walk<'_, '_> {
             let boxes = !NO_BOXES.contains(&tag.as_str());
             let q = tag == "q";
             let of = (self.describe)(el);
-            let before = if boxes { self.make(node, &of, PseudoElement::Before, q, lang)? } else { None };
-            self.walk(&el.c, lang)?;
-            let after = if boxes { self.make(node, &of, PseudoElement::After, q, lang)? } else { None };
+            let before = if boxes { self.make(node, &of, PseudoElement::Before, q, lang, id, shown)? } else { None };
+            self.walk(&el.c, lang, id, shown)?;
+            let after = if boxes { self.make(node, &of, PseudoElement::After, q, lang, id, shown)? } else { None };
             if before.is_some() || after.is_some() {
                 self.out.boxes.insert(el as *const Element, [before, after]);
+            }
+            if let Some(c) = &mut self.counters {
+                c.end(id);
             }
         }
         Ok(())
     }
 
+    /// Element `el`'s counting, in `parent`: its number in the walk, or
+    /// None if it isn't shown (or nothing is counted).
+    fn count(&mut self, el: &Element, node: usize, tag: &str, parent: usize, shown: bool) -> Result<Option<usize>, String> {
+        let Some(c) = &mut self.counters else { return Ok(None) };
+        if !shown {
+            return Ok(None);
+        }
+        let id = c.number();
+        let decls = self.styles.cascade(self.tree, node, super::style::declarations(&el.s));
+        let (shown, item) = match displayed(el, tag, &decls) {
+            Some(d) => d,
+            None => {
+                c.unknown.get_or_insert_with(|| format!("ngm can't count counters past a `display` given through var() yet, on {}", (self.describe)(el)));
+                (true, false)
+            }
+        };
+        if !shown {
+            return Ok(None);
+        }
+        let of = (self.describe)(el);
+        // A list resets the list-item counter (an <ol>'s to before its
+        // `start`, or past its last item if `reversed`)…
+        if super::is_list(tag) {
+            let ol = tag == "ol";
+            let down = ol && el.a.contains_key("reversed");
+            let start = if ol { el.attr("start").and_then(|v| super::html_integer(&v)) } else { None };
+            let value = match (down, start) {
+                (false, s) => s.unwrap_or(1) - 1,
+                (true, Some(s)) => s + 1,
+                (true, None) => (0..self.tree.nodes.len()).filter(|&k| super::owned_item(self.tree, k, node)).count() as i64 + 1,
+            };
+            c.reset("list-item", value, parent, down);
+        }
+        if let Some(v) = last(&decls, "counterReset") {
+            c.apply(&[("counterReset".into(), v.into())], parent, &of)?;
+        }
+        // …and a list item counts on it, one down in a reversed list. An
+        // <li> with a `value` is that, in a counter of its own (what it
+        // holds reads it; the items after it don't: measured).
+        if item {
+            match (tag == "li").then(|| el.attr("value").and_then(|v| super::html_integer(&v))).flatten() {
+                Some(v) => c.by.entry("list-item".into()).or_default().push(Counter { value: v, scope: id, down: false }),
+                None => {
+                    let it = c.innermost("list-item", parent);
+                    it.value = it.value.saturating_add(if it.down { -1 } else { 1 });
+                }
+            }
+        }
+        let rest: Vec<(String, String)> = ["counterIncrement", "counterSet"].iter().filter_map(|k| last(&decls, k).map(|v| (k.to_string(), v.to_string()))).collect();
+        c.apply(&rest, parent, &of)?;
+        if item {
+            self.out.markers.insert(el as *const Element, c.scope());
+        }
+        Ok(Some(id))
+    }
+
     /// Pseudo-element `pe` of `node`, if it is given content; `q`: of a
     /// `<q>`, which the browser's sheet quotes.
-    fn make(&mut self, node: usize, of: &str, pe: PseudoElement, q: bool, lang: Option<&str>) -> Result<Option<Element>, String> {
+    /// `id`: the element's number in the walk; `shown`: whether it is.
+    #[allow(clippy::too_many_arguments)]
+    fn make(&mut self, node: usize, of: &str, pe: PseudoElement, q: bool, lang: Option<&str>, id: usize, shown: bool) -> Result<Option<Element>, String> {
         let mut decls = Vec::new();
         if q {
             decls.push(("content".to_string(), if pe == PseudoElement::Before { "open-quote" } else { "close-quote" }.to_string()));
@@ -173,7 +416,21 @@ impl Walk<'_, '_> {
             }
             Some(list)
         };
-        let pseudo = Pseudo { decls, origin: node, of: of.to_string(), quotes };
+        // Its counters, then what its content can read of them; a name
+        // with none in scope is made at 0 by it.
+        let counters = match &mut self.counters {
+            Some(c) if shown && !matches!(value.trim().to_ascii_lowercase().as_str(), "none" | "normal") && last(&decls, "display").is_none_or(|d| !d.eq_ignore_ascii_case("none")) => {
+                c.apply(&decls, id, of)?;
+                for part in parts(value) {
+                    if let Part::Counter(name, ..) = part {
+                        c.innermost(&name, id);
+                    }
+                }
+                Some(c.scope())
+            }
+            _ => None,
+        };
+        let pseudo = Pseudo { decls, origin: node, of: of.to_string(), quotes, counters };
         Ok(Some(Element { t: format!("::{}", name(pe)), s: Map::new(), a: Map::new(), c: Vec::new(), v: None, pseudo: Some(Box::new(pseudo)) }))
     }
 }
@@ -187,6 +444,8 @@ enum Part {
     /// open-quote (true) or close-quote; whether it draws a mark (`no-`
     /// ones don't).
     Quote(bool, bool),
+    /// `counter(name, style)`, or `counters(name, separator, style)`.
+    Counter(String, Option<String>, String),
     /// Anything else, as written.
     Other(String),
 }
@@ -240,6 +499,7 @@ fn parts(v: &str) -> Vec<Part> {
                 let args: String = s[open + 1..close].iter().collect();
                 out.push(match word.as_str() {
                     "attr" => attr(&args).unwrap_or_else(|| Part::Other(format!("attr({args})"))),
+                    "counter" | "counters" => counter(&args, word == "counters").unwrap_or_else(|| Part::Other(format!("{word}({args})"))),
                     _ => Part::Other(format!("{word}({args})")),
                 });
             } else {
@@ -273,6 +533,48 @@ fn attr(args: &str) -> Option<Part> {
         },
     };
     Some(Part::Attr(name.to_ascii_lowercase(), fallback))
+}
+
+/// `counter()`'s arguments (name, style), or `counters()`'s (name,
+/// separator, style).
+fn counter(args: &str, nested: bool) -> Option<Part> {
+    let s: Vec<char> = args.chars().collect();
+    // Split at commas outside strings.
+    let mut pieces = Vec::new();
+    let (mut at, mut start) = (0, 0);
+    while at < s.len() {
+        match s[at] {
+            '"' | '\'' => {
+                at = string(&s, at).1;
+                continue;
+            }
+            ',' => {
+                pieces.push(s[start..at].iter().collect::<String>());
+                start = at + 1;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    pieces.push(s[start..].iter().collect::<String>());
+    let name = pieces.first()?.trim().to_string();
+    if name.is_empty() || name.contains(char::is_whitespace) {
+        return None;
+    }
+    let (sep, style) = if nested {
+        let sep = match parts(pieces.get(1)?.trim()).as_slice() {
+            [Part::Text(t)] => t.clone(),
+            _ => return None,
+        };
+        (Some(sep), pieces.get(2))
+    } else {
+        (None, pieces.get(1))
+    };
+    let style = style.map_or("decimal".to_string(), |s| s.trim().to_string());
+    if pieces.len() > if nested { 3 } else { 2 } || style.is_empty() {
+        return None;
+    }
+    Some(Part::Counter(name, sep, style))
 }
 
 /// The text of a value that is only strings (`"→ "`); None otherwise.
@@ -360,9 +662,25 @@ pub fn text(content: &str, quotes: Option<&str>, p: &Pseudo, tree: &Tree) -> Res
                     out.push_str(if open { &pair.0 } else { &pair.1 });
                 }
             }
+            Part::Counter(name, sep, style) => {
+                let Some(scope) = &p.counters else {
+                    return Err(format!("ngm can't read counters here yet (`content: {v}`, on {})", p.of));
+                };
+                if let Some(why) = &scope.unknown {
+                    return Err(why.clone());
+                }
+                let values = scope.values.get(&name).map_or(&[0][..], |v| v.as_slice());
+                match sep {
+                    None => out.push_str(&super::list::represent(&style, *values.last().unwrap_or(&0))?),
+                    Some(sep) => {
+                        let each: Result<Vec<String>, String> = values.iter().map(|&n| super::list::represent(&style, n)).collect();
+                        out.push_str(&each?.join(&sep));
+                    }
+                }
+            }
             Part::Other(x) => {
                 let why = if x.starts_with("counter") {
-                    "counters"
+                    "these counters"
                 } else if ["url(", "image", "gradient(", "cross-fade("].iter().any(|k| x.contains(k)) {
                     "pictures"
                 } else {
@@ -417,7 +735,9 @@ mod tests {
         assert_eq!(parts(r#""a" attr(data-x) "\201C x\"y""#), [Part::Text("a".into()), Part::Attr("data-x".into(), None), Part::Text("\u{201c}x\"y".into())]);
         assert_eq!(parts(r#"open-quote "x" no-close-quote / "alt""#), [Part::Quote(true, true), Part::Text("x".into()), Part::Quote(false, false)]);
         assert_eq!(parts(r#"attr(title, "none")"#), [Part::Attr("title".into(), Some("none".into()))]);
-        assert_eq!(parts("counter(step) '.'"), [Part::Other("counter(step)".into()), Part::Text(".".into())]);
+        assert_eq!(parts("counter(step) '.'"), [Part::Counter("step".into(), None, "decimal".into()), Part::Text(".".into())]);
+        assert_eq!(parts(r#"counters(item, ", ", upper-roman)"#), [Part::Counter("item".into(), Some(", ".into()), "upper-roman".into())]);
+        assert_eq!(parts("counter(a b)"), [Part::Other("counter(a b)".into())]);
         assert_eq!(parts(r#""\A""#), [Part::Text("\n".into())]);
         assert_eq!(quote_pairs(r#""«" "»" '‹' '›'"#).unwrap()[1], ("‹".to_string(), "›".to_string()));
     }

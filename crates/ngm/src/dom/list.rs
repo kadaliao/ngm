@@ -22,25 +22,53 @@ pub fn mark(ty: &str, n: i64) -> Result<Option<Mark>, String> {
     if let Some(t) = super::generated::only_strings(ty) {
         return Ok(Some(Mark::Text(t)));
     }
-    let numbered = |s: String| Ok(Some(Mark::Text(format!("{s}. "))));
     match ty.to_ascii_lowercase().as_str() {
         "none" => Ok(None),
         "disc" => Ok(Some(Mark::Shape(Shape::Disc))),
         "circle" => Ok(Some(Mark::Shape(Shape::Circle))),
         "square" => Ok(Some(Mark::Shape(Shape::Square))),
-        "decimal" => numbered(n.to_string()),
-        "decimal-leading-zero" => numbered(if (-9..=9).contains(&n) {
-            format!("{}0{}", if n < 0 { "-" } else { "" }, n.abs())
-        } else {
-            n.to_string()
-        }),
-        "lower-roman" => numbered(roman(n).map_or_else(|| n.to_string(), |r| r.to_lowercase())),
-        "upper-roman" => numbered(roman(n).unwrap_or_else(|| n.to_string())),
-        "lower-alpha" | "lower-latin" => numbered(alphabetic(n, &LATIN).map_or_else(|| n.to_string(), |a| a.to_lowercase())),
-        "upper-alpha" | "upper-latin" => numbered(alphabetic(n, &LATIN).unwrap_or_else(|| n.to_string())),
-        "lower-greek" => numbered(alphabetic(n, &GREEK).unwrap_or_else(|| n.to_string())),
-        other => Err(format!("ngm can't draw `list-style-type: {other}` markers yet; it draws disc, circle, square, decimal, decimal-leading-zero, roman, alpha, latin, lower-greek and strings")),
+        other => match numbered(other, n) {
+            Some(s) => Ok(Some(Mark::Text(format!("{s}. ")))),
+            None => Err(format!("ngm can't draw `list-style-type: {other}` markers yet; it draws disc, circle, square, decimal, decimal-leading-zero, roman, alpha, latin, lower-greek and strings")),
+        },
     }
+}
+
+/// `n` in counter style `ty`, as `counter()` writes it (no suffix; the
+/// bullets as characters).
+pub fn represent(ty: &str, n: i64) -> Result<String, String> {
+    let ty = ty.trim().to_ascii_lowercase();
+    match ty.as_str() {
+        "none" => Ok(String::new()),
+        "disc" => Ok("\u{2022}".into()),
+        "circle" => Ok("\u{25e6}".into()),
+        "square" => Ok("\u{25aa}".into()),
+        "disclosure-open" => Ok("\u{25be}".into()),
+        "disclosure-closed" => Ok("\u{25b8}".into()),
+        other => numbered(other, n).ok_or_else(|| {
+            format!("ngm can't write counters in the `{other}` style yet; it writes decimal, decimal-leading-zero, roman, alpha, latin, lower-greek, disc, circle, square and none")
+        }),
+    }
+}
+
+/// `n` in a numbered style; None for a style ngm doesn't have.
+fn numbered(ty: &str, n: i64) -> Option<String> {
+    Some(match ty {
+        "decimal" => n.to_string(),
+        "decimal-leading-zero" => {
+            if (-9..=9).contains(&n) {
+                format!("{}0{}", if n < 0 { "-" } else { "" }, n.abs())
+            } else {
+                n.to_string()
+            }
+        }
+        "lower-roman" => roman(n).map_or_else(|| n.to_string(), |r| r.to_lowercase()),
+        "upper-roman" => roman(n).unwrap_or_else(|| n.to_string()),
+        "lower-alpha" | "lower-latin" => alphabetic(n, &LATIN).map_or_else(|| n.to_string(), |a| a.to_lowercase()),
+        "upper-alpha" | "upper-latin" => alphabetic(n, &LATIN).unwrap_or_else(|| n.to_string()),
+        "lower-greek" => alphabetic(n, &GREEK).unwrap_or_else(|| n.to_string()),
+        _ => return None,
+    })
 }
 
 const LATIN: [char; 26] = [

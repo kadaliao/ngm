@@ -1810,6 +1810,10 @@ impl<'e> Lower<'e, '_> {
                         None | Some("over") => merge(vec![b, a]),
                         Some("in") => Fx::In(Box::new(a), Box::new(b)),
                         Some("out") => Fx::Out(Box::new(a), Box::new(b)),
+                        Some("arithmetic") => {
+                            let k = ["k1", "k2", "k3", "k4"].map(|n| c.attr(n).and_then(|v| number(&v)).unwrap_or(0.0));
+                            Fx::Arith(k, Box::new(a), Box::new(b))
+                        }
                         Some(op) => return Err(bad(&format!("ngm can't do operator=\"{op}\" yet"))),
                     }
                 }
@@ -2097,6 +2101,8 @@ enum Fx {
     Transfer(Box<[Option<Transfer>; 4]>, Box<Fx>),
     /// feMorphology: made thicker (dilate) or thinner.
     Morph(Morph, Box<Fx>),
+    /// feComposite arithmetic: k1·a·b + k2·a + k3·b + k4.
+    Arith([f64; 4], Box<Fx>, Box<Fx>),
 }
 
 impl Fx {
@@ -2106,7 +2112,7 @@ impl Fx {
             Fx::Noise(_) => true,
             Fx::Source | Fx::Alpha | Fx::Flood(_) => false,
             Fx::Blur(_, x) | Fx::BlurBy(_, _, x) | Fx::Offset(_, _, x) | Fx::Matrix(_, _, x) | Fx::Full(_, x) | Fx::Transfer(_, x) | Fx::Morph(_, x) => x.noisy(),
-            Fx::In(a, b) | Fx::Out(a, b) => a.noisy() || b.noisy(),
+            Fx::In(a, b) | Fx::Out(a, b) | Fx::Arith(_, a, b) => a.noisy() || b.noisy(),
             Fx::Merge(items) => items.iter().any(Fx::noisy),
         }
     }
@@ -2127,7 +2133,7 @@ impl Fx {
             Fx::Merge(items) => Made::Over(items.iter().map(Fx::made).collect::<Option<_>>()?),
             Fx::In(a, b) => Made::In(Box::new(a.made()?), Box::new(b.made()?)),
             Fx::Out(a, b) => Made::Out(Box::new(a.made()?), Box::new(b.made()?)),
-            Fx::Source | Fx::Alpha | Fx::Blur(..) | Fx::BlurBy(..) | Fx::Offset(..) | Fx::Morph(..) => return None,
+            Fx::Source | Fx::Alpha | Fx::Blur(..) | Fx::BlurBy(..) | Fx::Offset(..) | Fx::Morph(..) | Fx::Arith(..) => return None,
         })
     }
 }
@@ -2274,24 +2280,51 @@ fn effects_of(fx: &Fx, linear: bool, opaque: bool) -> Result<Vec<Effect>, String
             e.push(Effect::Morph(*m));
             Ok(e)
         }
-        Fx::Merge(items) => match items.as_slice() {
-            [under, over] => {
-                let mut e = effects_of(over, linear, opaque)?;
-                e.push(under_of(under, over, linear, opaque)?);
-                Ok(e)
-            }
-            // Shadows and glows of the picture under it, each under the
-            // ones after it (Figma's stacked shadows): the last first, on
-            // the picture, then each cast by the picture again.
-            [unders @ .., over] if unders.len() >= 2 && *over == Fx::Source => {
+        // The picture is the last of them that is it (one under it is the
+        // picture over itself: a glow of no blur).
+        Fx::Merge(items) => match (items.as_slice(), items.iter().rposition(|f| *f == Fx::Source)) {
+            // The picture with shadows and glows of it under it, each
+            // under the ones after it (Figma's stacked shadows), and inner
+            // shadows over it, each over the ones before. Over is
+            // associative: the inner shadows go on the picture first, then
+            // the shadows under that, the last first, each cast by the
+            // picture as it was.
+            (_, Some(at)) if at + 1 < items.len() || at >= 2 => {
+                let (unders, overs) = (&items[..at], &items[at + 1..]);
                 let mut e = Vec::new();
-                for (i, under) in unders.iter().rev().enumerate() {
-                    let mut fx = under_of(under, over, linear, opaque)?;
-                    if let Effect::Shadow { source, .. } | Effect::Glow { source, .. } = &mut fx {
+                for (i, over) in overs.iter().enumerate() {
+                    let mut fx = inner_of(over, linear)?;
+                    if let Effect::Shadow { source, .. } = &mut fx {
                         *source = i > 0;
                     }
                     e.push(fx);
                 }
+                for (i, under) in unders.iter().rev().enumerate() {
+                    let mut fx = under_of(under, &Fx::Source, linear)?;
+                    if let Effect::Shadow { source, .. } | Effect::Glow { source, .. } = &mut fx {
+                        *source = i > 0 || !overs.is_empty();
+                    }
+                    // The first is cut out by what is there (the inner
+                    // shadows keep to the picture); under it, the picture
+                    // covers where the others would be cut, unless it is
+                    // translucent: their cut would need its alpha, which
+                    // is under the first's.
+                    if let Effect::Shadow { cut, .. } = &mut fx
+                        && i > 0
+                        && *cut
+                    {
+                        if !opaque {
+                            return Err("ngm can't cut more than one shadow out of what is translucent yet".into());
+                        }
+                        *cut = false;
+                    }
+                    e.push(fx);
+                }
+                Ok(e)
+            }
+            ([under, over], _) => {
+                let mut e = effects_of(over, linear, opaque)?;
+                e.push(under_of(under, over, linear)?);
                 Ok(e)
             }
             _ => Err(CANT.into()),
@@ -2300,19 +2333,19 @@ fn effects_of(fx: &Fx, linear: bool, opaque: bool) -> Result<Vec<Effect>, String
     }
 }
 
-/// What is under `over` as an effect: the same picture blurred (a glow),
-/// or a shadow of it: its alpha (or that made all or nothing, as Figma's
-/// `hardAlpha`), moved and blurred, in a color. Either made thicker or
-/// thinner (feMorphology) before it is blurred: an outline, a spread.
-fn under_of(under: &Fx, over: &Fx, linear: bool, opaque: bool) -> Result<Effect, String> {
-    const CANT: &str = "ngm can't draw what these primitives make yet";
-    // An alpha made all or nothing: black, alpha times 127 or more.
-    let hard = |f: &Fx| matches!(f, Fx::Matrix(m, a, x) if **x == Fx::Alpha && m.iter().all(|v| *v == 0.0) && *a >= 127.0);
-    // Its color: a flood where it is, or a matrix that makes one.
-    let (color, body): (Option<Rgba>, &Fx) = match under {
+/// An alpha made all or nothing: black, alpha times 127 or more
+/// (Figma's `hardAlpha`).
+fn hard(f: &Fx) -> bool {
+    matches!(f, Fx::Matrix(m, a, x) if **x == Fx::Alpha && m.iter().all(|v| *v == 0.0) && *a >= 127.0)
+}
+
+/// What gives `fx` a color: a flood where it is, or a matrix that makes
+/// one; and what is under that.
+fn tinted(fx: &Fx, linear: bool) -> Result<(Option<Rgba>, &Fx), String> {
+    Ok(match fx {
         Fx::In(a, b) => match &**a {
             Fx::Flood(c) => (Some(*c), &**b),
-            _ => return Err(CANT.into()),
+            _ => return Err("ngm can't draw what these primitives make yet".into()),
         },
         Fx::Matrix(m, a, b) if [0, 1, 2, 4, 5, 6, 8, 9, 10].iter().all(|&i| m[i] == 0.0) => {
             // Its constant colors are in the filter's space.
@@ -2322,8 +2355,49 @@ fn under_of(under: &Fx, over: &Fx, linear: bool, opaque: bool) -> Result<Effect,
             });
             (Some([c[0], c[1], c[2], a.clamp(0.0, 1.0) as f32]), &**b)
         }
-        _ => (None, under),
-    };
+        _ => (None, fx),
+    })
+}
+
+/// An inner shadow over the picture, as Figma makes one: in a color,
+/// where the picture's alpha made all or nothing is less that alpha
+/// moved and blurred (feComposite arithmetic, k2 = −1, k3 = 1).
+fn inner_of(fx: &Fx, linear: bool) -> Result<Effect, String> {
+    const CANT: &str = "ngm can't draw what these primitives make over the picture yet";
+    let (color, body) = tinted(fx, linear)?;
+    let Fx::Arith(k, a, b) = body else { return Err(CANT.into()) };
+    if *k != [0.0, -1.0, 1.0, 0.0] || !hard(b) {
+        return Err(CANT.into());
+    }
+    let (mut dx, mut dy, mut sigma) = (0.0, 0.0, 0.0);
+    let mut body = &**a;
+    loop {
+        match body {
+            Fx::Offset(x, y, b) => {
+                (dx, dy) = (dx + x, dy + y);
+                body = b;
+            }
+            Fx::Blur(s, b) if sigma == 0.0 => {
+                sigma = *s;
+                body = b;
+            }
+            _ => break,
+        }
+    }
+    if !(hard(body) || *body == Fx::Alpha) {
+        return Err(CANT.into());
+    }
+    let color = color.unwrap_or([0.0, 0.0, 0.0, 1.0]);
+    Ok(Effect::Shadow { x: dx, y: dy, blur: 2.0 * sigma, color: css::hex(color), only: false, cut: false, morph: None, source: false, inner: true, hard: hard(body) })
+}
+
+/// What is under `over` as an effect: the same picture blurred (a glow),
+/// or a shadow of it: its alpha (or that made all or nothing, as Figma's
+/// `hardAlpha`), moved and blurred, in a color. Either made thicker or
+/// thinner (feMorphology) before it is blurred: an outline, a spread.
+fn under_of(under: &Fx, over: &Fx, linear: bool) -> Result<Effect, String> {
+    const CANT: &str = "ngm can't draw what these primitives make yet";
+    let (color, body) = tinted(under, linear)?;
     // Cut out where the picture is (feComposite out of its hard alpha).
     let (cut, mut body) = match body {
         Fx::Out(a, b) if hard(b) && *over == Fx::Source => (true, &**a),
@@ -2363,19 +2437,13 @@ fn under_of(under: &Fx, over: &Fx, linear: bool, opaque: bool) -> Result<Effect,
         }
         return Ok(Effect::Glow { radius: 2.0 * sigma, color: None, strength: 1.0, morph, source: false });
     } else if *over == Fx::Source && (*body == Fx::Alpha || hard(body)) {
-        if hard(body) && !opaque {
-            return Err("ngm can't cast a shadow from alpha made all or nothing (hardAlpha) of what is translucent yet".into());
-        }
         // SourceAlpha is black; a color matrix or flood over it colors it.
         let c = color.unwrap_or(black);
         if color.is_none() { black } else { c }
     } else {
         return Err(CANT.into());
     };
-    if cut && !opaque {
-        return Err("ngm can't cut a shadow out of what is translucent yet".into());
-    }
-    Ok(Effect::Shadow { x: dx, y: dy, blur: 2.0 * sigma, color: css::hex(color), only: false, cut, morph, source: false })
+    Ok(Effect::Shadow { x: dx, y: dy, blur: 2.0 * sigma, color: css::hex(color), only: false, cut, morph, source: false, inner: false, hard: hard(body) })
 }
 
 /// Where `transform-origin` puts the origin in `reference`: keywords,
@@ -2632,16 +2700,16 @@ mod tests {
         for (f, says) in [
             (r#"{"t":"feGaussianBlur","a":{"in":"BackgroundImage","stdDeviation":2}}"#, "BackgroundImage"),
             (r#"{"t":"feDropShadow","a":{"dx":3,"dy":4,"stdDeviation":"2 4"}}"#, "one way"),
-            (r#"{"t":"feComposite","a":{"operator":"arithmetic"}}"#, "arithmetic"),
+            (r#"{"t":"feComposite","a":{"operator":"arithmetic"}}"#, "can't draw"),
             // A shadow cast by a shadow and the picture.
             (r#"{"t":"feDropShadow"},{"t":"feDropShadow"}"#, "can't draw"),
         ] {
             let e = with(f, "").unwrap_err();
             assert!(e.contains("filter #f") && e.contains(says), "{e}");
         }
-        // hardAlpha of something translucent.
-        let e = draw(&format!(r##"{{"t":"svg","c":[{{"t":"filter","a":{{"id":"f","colorInterpolationFilters":"sRGB"}},"c":[{figma}]}},{{"t":"rect","a":{{"width":10,"height":10,"fill":"#f97316","fillOpacity":0.5,"filter":"url(#f)"}}}}]}}"##)).unwrap_err();
-        assert!(e.contains("translucent"), "{e}");
+        // hardAlpha of something translucent: cast as if opaque.
+        let nodes = draw(&format!(r##"{{"t":"svg","c":[{{"t":"filter","a":{{"id":"f","colorInterpolationFilters":"sRGB"}},"c":[{figma}]}},{{"t":"rect","a":{{"width":10,"height":10,"fill":"#f97316","fillOpacity":0.5,"filter":"url(#f)"}}}}]}}"##)).unwrap();
+        assert!(matches!(&effects(&nodes).unwrap().0.effects[..], [Effect::Shadow { cut: true, hard: true, .. }]));
         // CSS's filter functions: in display values, not cut.
         let nodes = draw(r##"{"t":"svg","c":[{"t":"rect","a":{"width":10,"height":10},"s":{"filter":"blur(2px)"}}]}"##).unwrap();
         let (g, clip) = effects(&nodes).unwrap();
@@ -2874,6 +2942,27 @@ mod tests {
         let nodes = draw(&format!(r##"{{"t":"svg","c":[{{"t":"filter","a":{{"id":"f","colorInterpolationFilters":"sRGB"}},"c":[{primitives}]}},{{"t":"rect","a":{{"width":10,"height":10,"fill":"#ffffff","filter":"url(#f)"}}}}]}}"##)).unwrap();
         let e = &effects(&nodes).unwrap().0.effects;
         assert!(matches!(&e[..], [Effect::Shadow { y: 16.0, blur: 24.0, cut: true, source: false, .. }, Effect::Shadow { y: 4.0, blur: 4.0, source: true, .. }]), "{e:?}");
+    }
+
+    #[test]
+    fn inner_shadows() {
+        // Figma's: a drop shadow, the shape over it, an inner shadow over
+        // that. The inner shadow goes on the picture first, then the drop
+        // shadow under both, cast by the picture again.
+        let hard = r#"{"t":"feColorMatrix","a":{"in":"SourceAlpha","type":"matrix","values":"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0","result":"hardAlpha"}}"#;
+        let primitives = format!(
+            r#"{{"t":"feFlood","a":{{"floodOpacity":0,"result":"BackgroundImageFix"}}}},{hard},{{"t":"feOffset","a":{{"dy":8}}}},{{"t":"feGaussianBlur","a":{{"stdDeviation":6}}}},{{"t":"feComposite","a":{{"in2":"hardAlpha","operator":"out"}}}},{{"t":"feColorMatrix","a":{{"type":"matrix","values":"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.2 0"}}}},{{"t":"feBlend","a":{{"mode":"normal","in2":"BackgroundImageFix","result":"e1"}}}},{{"t":"feBlend","a":{{"mode":"normal","in":"SourceGraphic","in2":"e1","result":"shape"}}}},{hard},{{"t":"feOffset","a":{{"dy":-2}}}},{{"t":"feGaussianBlur","a":{{"stdDeviation":1}}}},{{"t":"feComposite","a":{{"in2":"hardAlpha","operator":"arithmetic","k2":"-1","k3":"1"}}}},{{"t":"feColorMatrix","a":{{"type":"matrix","values":"0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.5 0"}}}},{{"t":"feBlend","a":{{"mode":"normal","in2":"shape"}}}}"#
+        );
+        let nodes = draw(&format!(r##"{{"t":"svg","c":[{{"t":"filter","a":{{"id":"f","colorInterpolationFilters":"sRGB"}},"c":[{primitives}]}},{{"t":"rect","a":{{"width":10,"height":10,"fill":"#2563eb","filter":"url(#f)"}}}}]}}"##)).unwrap();
+        let e = &effects(&nodes).unwrap().0.effects;
+        assert!(
+            matches!(&e[..], [Effect::Shadow { y: -2.0, blur: 2.0, inner: true, source: false, color: c, .. }, Effect::Shadow { y: 8.0, blur: 12.0, cut: true, inner: false, source: true, .. }] if c == "#ffffff80"),
+            "{e:?}"
+        );
+        // Other arithmetic stops.
+        let other = format!(r#"{hard},{{"t":"feComposite","a":{{"in":"SourceGraphic","in2":"hardAlpha","operator":"arithmetic","k1":"1"}}}}"#);
+        let e = draw(&format!(r##"{{"t":"svg","c":[{{"t":"filter","a":{{"id":"f"}},"c":[{other}]}},{{"t":"rect","a":{{"width":10,"height":10,"filter":"url(#f)"}}}}]}}"##)).unwrap_err();
+        assert!(e.contains("can't draw"), "{e}");
     }
 
     #[test]

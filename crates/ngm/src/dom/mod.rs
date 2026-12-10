@@ -697,7 +697,16 @@ impl<'d> Builder<'d, '_> {
             "normal" if image != "none" => return Err(at(format!("ngm can't draw a picture as a list marker yet (`list-style-image: {image}`)"))),
             "normal" => list::mark(ty, n).map_err(at)?,
             "none" => None,
-            v => Some(list::Mark::Text(generated::only_strings(v).ok_or_else(|| at(format!("ngm can't draw a ::marker with `content: {v}` yet; give it a string")))?)),
+            v => Some(list::Mark::Text(match generated::only_strings(v) {
+                Some(t) => t,
+                // counter() and attr(), read as a ::before's are.
+                None if node.is_some() && !v.contains("quote") => {
+                    let counters = self.generated.markers.get(&(el as *const Element)).cloned();
+                    let p = generated::Pseudo { decls: Vec::new(), origin: node.unwrap_or_default(), of: describe(el), quotes: Some(Vec::new()), counters };
+                    generated::text(v, None, &p, &self.tree).map_err(at)?.unwrap_or_default()
+                }
+                None => return Err(at(format!("ngm can't draw a ::marker with `content: {v}` yet; give it a string or counter()"))),
+            })),
         };
         let Some(mark) = mark else { return Ok(None) };
         if node.is_none() {
@@ -2705,8 +2714,21 @@ mod tests {
         assert_eq!(all(r##"[{"t":"q","c":["a ",{"t":"q","c":["b"]}," c"]}]"##).unwrap(), "\u{201c}a \u{2018}b\u{2019} c\u{201d}");
         // A block ::before is a box of its own, before the text.
         assert_eq!(all(&sheet(".a::before{content:'top';display:block}", el)).unwrap(), "top|mid");
+        // Counters: a name in no scope is 0; reset, incremented, set; in
+        // their scopes; display: none counts nothing.
+        assert_eq!(all(&sheet(".a::before{content:counter(x)}", el)).unwrap(), "0mid");
+        let list = r##"{"t":"div","a":{"className":"l"},"c":[{"t":"p","c":["a"]},{"t":"p","a":{"className":"no"},"c":["b"]},{"t":"p","c":["c"]},{"t":"p","a":{"className":"set"},"c":["d"]}]}"##;
+        let css = ".l{counter-reset:n 4} .l p::before{counter-increment:n 2;content:counter(n, upper-roman) ' '} .no{display:none} .set{counter-set:n 40}";
+        assert_eq!(all(&sheet(css, list)).unwrap(), "VI a|VIII c|XLII d");
+        let nested = r##"{"t":"ol","c":[{"t":"li","c":["a",{"t":"ol","c":[{"t":"li","c":["b"]}]}]},{"t":"li","c":["c"]}]}"##;
+        let css = "li{list-style:none} li::before{content:counters(list-item, '.') ' '}";
+        assert_eq!(all(&sheet(css, nested)).unwrap(), "1 a|1.1 b|2 c");
+        // Each ::before with none in scope makes its own.
+        let loose = r##"{"t":"div","c":[{"t":"p","c":["a"]},{"t":"p","c":["b"]}]}"##;
+        assert_eq!(all(&sheet("p::before{counter-increment:k;content:counter(k)}", loose)).unwrap(), "1a|1b");
         // What ngm can't draw stops.
-        assert!(all(&sheet(".a::before{content:counter(x)}", el)).unwrap_err().contains("counters"));
+        assert!(all(&sheet(".a::before{content:counter(x, hebrew)}", el)).unwrap_err().contains("hebrew"));
+        assert!(all(&sheet(".a{counter-reset:var(--n)} .a::before{content:counter(x)}", el)).unwrap_err().contains("var(--n)"));
         assert!(all(&sheet(".a::first-letter{color:red}", el)).unwrap_err().contains("::first-letter"));
         assert!(all(&sheet(".a::before{content:'';float:left}", el)).unwrap_err().contains("float"));
         // ...but not what isn't a box.
