@@ -1,6 +1,6 @@
 //! What an SVG filter makes without the element's picture: feTurbulence's
-//! noise, and what feColorMatrix, feFlood and the merging primitives make
-//! of it, a pixel at a time. The display list names such a picture by what
+//! noise, and what feColorMatrix, feFlood, the merging primitives, feBlend
+//! and the lighting primitives make of it, a pixel at a time. The display list names such a picture by what
 //! it is made of (`Picture::src`); the renderer makes its pixels where it
 //! is drawn (`render`), since Chromium works the noise out at each pixel
 //! of the page, wherever the element's transform puts it.
@@ -55,6 +55,116 @@ pub enum Made {
     Out(Box<Made>, Box<Made>),
     /// feComponentTransfer: red, green, blue and alpha through functions.
     Transfer(Box<[Option<Transfer>; 4]>, Box<Made>),
+    /// feDiffuseLighting or feSpecularLighting: the light on the surface
+    /// whose heights are what's made's alpha.
+    Light(Box<Light>, Box<Made>),
+    /// feBlend: the first (`in`) on the second (`in2`).
+    Blend(Blend, Box<Made>, Box<Made>),
+}
+
+/// A lighting primitive's light and surface, as Skia lights them
+/// (`SkLightingImageFilter`, `sk_lighting` in its shaders).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Light {
+    pub lamp: Lamp,
+    /// lighting-color (straight sRGB), in 8 bits.
+    pub color: [f32; 3],
+    /// diffuseConstant or specularConstant.
+    pub constant: f64,
+    /// surfaceScale: how high an alpha of 1 is.
+    pub surface: f64,
+    /// specularExponent (1 to 128), for feSpecularLighting.
+    pub shininess: Option<f64>,
+}
+
+/// Where light comes from, in the element's space.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Lamp {
+    /// feDistantLight: the way to it.
+    Distant([f64; 3]),
+    /// fePointLight: where it is.
+    Point([f64; 3]),
+    /// feSpotLight: where it is, the way it points (pointsAt less that),
+    /// its specularExponent (1 to 128) and the cosine of its
+    /// limitingConeAngle.
+    Spot { at: [f64; 3], toward: [f64; 3], falloff: f64, cutoff: f64 },
+}
+
+/// feBlend's separable modes.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Blend {
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+}
+
+impl Blend {
+    pub fn named(mode: &str) -> Option<Blend> {
+        Some(match mode {
+            "multiply" => Blend::Multiply,
+            "screen" => Blend::Screen,
+            "overlay" => Blend::Overlay,
+            "darken" => Blend::Darken,
+            "lighten" => Blend::Lighten,
+            "color-dodge" => Blend::ColorDodge,
+            "color-burn" => Blend::ColorBurn,
+            "hard-light" => Blend::HardLight,
+            "soft-light" => Blend::SoftLight,
+            "difference" => Blend::Difference,
+            "exclusion" => Blend::Exclusion,
+            _ => return None,
+        })
+    }
+
+    /// The mixed color of a channel, from what is under (`b`) and on it
+    /// (`s`), straight (Compositing and Blending's B(cb, cs)).
+    fn mix(self, b: f32, s: f32) -> f32 {
+        let hard = |b: f32, s: f32| if s <= 0.5 { b * 2.0 * s } else { let s = 2.0 * s - 1.0; b + s - b * s };
+        match self {
+            Blend::Multiply => b * s,
+            Blend::Screen => b + s - b * s,
+            Blend::Overlay => hard(s, b),
+            Blend::Darken => b.min(s),
+            Blend::Lighten => b.max(s),
+            Blend::ColorDodge => {
+                if b == 0.0 {
+                    0.0
+                } else if s >= 1.0 {
+                    1.0
+                } else {
+                    (b / (1.0 - s)).min(1.0)
+                }
+            }
+            Blend::ColorBurn => {
+                if b >= 1.0 {
+                    1.0
+                } else if s <= 0.0 {
+                    0.0
+                } else {
+                    1.0 - ((1.0 - b) / s).min(1.0)
+                }
+            }
+            Blend::HardLight => hard(b, s),
+            Blend::SoftLight => {
+                if s <= 0.5 {
+                    b - (1.0 - 2.0 * s) * b * (1.0 - b)
+                } else {
+                    let d = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { b.sqrt() };
+                    b + (2.0 * s - 1.0) * (d - b)
+                }
+            }
+            Blend::Difference => (b - s).abs(),
+            Blend::Exclusion => b + s - 2.0 * b * s,
+        }
+    }
 }
 
 /// A picture a filter makes: what, and whether its primitives work in
@@ -83,7 +193,8 @@ impl Picture {
     /// element's space.
     pub fn render(&self, to_local: Affine, x: i32, y: i32, width: u32, height: u32) -> Vec<u8> {
         let mut noises = Vec::new();
-        let program = compile(&self.made, self.linear, &mut noises);
+        let area = Area { to_local, x, y, width, height };
+        let program = compile(&self.made, self.linear, &area, &mut noises);
         let tables: Vec<Table> = noises.iter().map(Table::new).collect();
         let mut out = vec![0u8; width as usize * height as usize * 4];
         if width == 0 || height == 0 {
@@ -116,7 +227,8 @@ impl Picture {
                     let mut down: Vec<Vec<Step>> = tables.iter().map(|t| vec![Step::default(); t.octaves as usize]).collect();
                     let mut along: Vec<Vec<Step>> = down.clone();
                     for (j, line) in chunk.chunks_mut(row).enumerate() {
-                        let start = to_local * Point::new(x as f64 + 0.5, (y + (band * rows + j) as i32) as f64 + 0.5);
+                        let down_at = band * rows + j;
+                        let start = to_local * Point::new(x as f64 + 0.5, (y + down_at as i32) as f64 + 0.5);
                         if upright {
                             for (table, steps) in tables.iter().zip(&mut down) {
                                 table.steps(start.y, false, steps);
@@ -133,7 +245,10 @@ impl Picture {
                                     table.mix(&along[k], &down[k])
                                 };
                             }
-                            let color = program.eval(&samples);
+                            // Held in 8 bits, premultiplied, in the space
+                            // it was made in (measured: #1e293b flooded in
+                            // linear light comes out 28, 42, 59).
+                            let color = held(program.eval(&samples, (i, down_at)));
                             for (k, (byte, v)) in px.iter_mut().zip(color).enumerate() {
                                 let v = v.clamp(0.0, 1.0);
                                 *byte = match encode {
@@ -168,6 +283,16 @@ fn linear(v: f32) -> f32 {
     if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
 }
 
+/// The pixels a picture is made for: `width` by `height` from (`x`, `y`)
+/// in the frame, and the element's space from there.
+struct Area {
+    to_local: Affine,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
 /// `Made` with each different noise named once, so a pixel works it out
 /// once however many primitives read it.
 enum Program {
@@ -178,10 +303,134 @@ enum Program {
     In(Box<Program>, Box<Program>),
     Out(Box<Program>, Box<Program>),
     Transfer(Box<[[u8; 256]; 4]>, Box<Program>),
+    Light(Box<Lit>),
+    Blend(Blend, Box<Program>, Box<Program>),
 }
 
-fn compile(made: &Made, in_linear: bool, noises: &mut Vec<Turbulence>) -> Program {
-    let mut go = |m: &Made| compile(m, in_linear, noises);
+/// A light worked out for an area: in the frame's pixels, where Skia
+/// lights a layer's (its layer space, the element's scaled).
+struct Lit {
+    /// The heights: the input's alpha over the area, in 8 bits as held.
+    alpha: Vec<u8>,
+    width: usize,
+    height: usize,
+    x: f32,
+    y: f32,
+    /// The surface's depth in pixels.
+    depth: f32,
+    /// The way to a distant light (unit length); where a point or spot
+    /// light is.
+    distant: Option<[f32; 3]>,
+    at: [f32; 3],
+    /// A spot light's way (unit length), falloff and cutoff.
+    spot: Option<([f32; 3], f32, f32)>,
+    /// The light's color times the constant.
+    color: [f32; 3],
+    shininess: Option<f32>,
+}
+
+impl Lit {
+    fn new(light: &Light, input: &Made, in_linear: bool, area: &Area) -> Lit {
+        let alpha: Vec<u8> = Picture { made: input.clone(), linear: false }
+            .render(area.to_local, area.x, area.y, area.width, area.height)
+            .chunks_exact(4)
+            .map(|p| p[3])
+            .collect();
+        // The element's space to the frame's: points and ways through it,
+        // heights by the average of its scales (Skia's ZValue).
+        let to_frame = area.to_local.inverse();
+        let [a, b, c, d, _, _] = to_frame.as_coeffs();
+        let z = ((a.hypot(b) + c.hypot(d)) / 2.0) as f32;
+        let way = |v: [f64; 3]| -> [f32; 3] {
+            let w = [(a * v[0] + c * v[1]) as f32, (b * v[0] + d * v[1]) as f32, v[2] as f32 * z];
+            let length = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
+            if length > 0.0 { w.map(|v| v / length) } else { [0.0; 3] }
+        };
+        let point = |p: [f64; 3]| -> [f32; 3] {
+            let q = to_frame * Point::new(p[0], p[1]);
+            [q.x as f32, q.y as f32, p[2] as f32 * z]
+        };
+        let (distant, at, spot) = match &light.lamp {
+            Lamp::Distant(v) => (Some(way(*v)), [0.0; 3], None),
+            Lamp::Point(p) => (None, point(*p), None),
+            Lamp::Spot { at, toward, falloff, cutoff } => (None, point(*at), Some((way(*toward), *falloff as f32, *cutoff as f32))),
+        };
+        // The color is taken into the filter's space in 8 bits.
+        let color = light.color.map(|v| {
+            let v = if in_linear { linear(v) } else { v };
+            (v * 255.0).round() / 255.0 * light.constant.max(0.0) as f32
+        });
+        Lit {
+            alpha,
+            width: area.width as usize,
+            height: area.height as usize,
+            x: area.x as f32,
+            y: area.y as f32,
+            depth: light.surface as f32 * z,
+            distant,
+            at,
+            spot,
+            color,
+            shininess: light.shininess.map(|s| s as f32),
+        }
+    }
+
+    /// The light at pixel (`i`, `j`) of the area, straight.
+    fn at(&self, (i, j): (usize, usize)) -> [f32; 4] {
+        if self.width == 0 || self.height == 0 {
+            return [0.0; 4];
+        }
+        // The heights around it, the area's edges carried on outside it.
+        let a = |di: isize, dj: isize| {
+            let x = (i as isize + di).clamp(0, self.width as isize - 1) as usize;
+            let y = (j as isize + dj).clamp(0, self.height as isize - 1) as usize;
+            self.alpha[y * self.width + x] as f32 / 255.0
+        };
+        // Sobel's kernel, a quarter of it.
+        let nx = 0.25 * (a(1, -1) + 2.0 * a(1, 0) + a(1, 1)) - 0.25 * (a(-1, -1) + 2.0 * a(-1, 0) + a(-1, 1));
+        let ny = 0.25 * (a(-1, 1) + 2.0 * a(0, 1) + a(1, 1)) - 0.25 * (a(-1, -1) + 2.0 * a(0, -1) + a(1, -1));
+        let unit = |v: [f32; 3]| {
+            let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            if length > 0.0 { v.map(|c| c / length) } else { v }
+        };
+        let dot = |p: [f32; 3], q: [f32; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+        let normal = unit([-self.depth * nx, -self.depth * ny, 1.0]);
+        let to_light = match self.distant {
+            Some(way) => way,
+            None => unit([self.at[0] - (self.x + i as f32 + 0.5), self.at[1] - (self.y + j as f32 + 0.5), self.at[2] - self.depth * a(0, 0)]),
+        };
+        let mut color = self.color;
+        if let Some((way, falloff, cutoff)) = self.spot {
+            let cos = -dot(to_light, way);
+            let scale = if cos < cutoff {
+                0.0
+            } else if cos < cutoff + 0.016 {
+                cos.powf(falloff) * (cos - cutoff) / 0.016
+            } else {
+                cos.powf(falloff)
+            };
+            color = color.map(|c| c * scale);
+        }
+        match self.shininess {
+            None => {
+                let k = dot(normal, to_light);
+                let [r, g, b] = color.map(|c| (k * c).clamp(0.0, 1.0));
+                [r, g, b, 1.0]
+            }
+            Some(shininess) => {
+                let half = unit([to_light[0], to_light[1], to_light[2] + 1.0]);
+                let k = dot(normal, half);
+                let k = if k > 0.0 { k.powf(shininess) } else { 0.0 };
+                let [r, g, b] = color.map(|c| (k * c).clamp(0.0, 1.0));
+                let alpha = r.max(g).max(b);
+                if alpha > 0.0 { [r / alpha, g / alpha, b / alpha, alpha] } else { [0.0; 4] }
+            }
+        }
+    }
+}
+
+fn compile(made: &Made, in_linear: bool, area: &Area, noises: &mut Vec<Turbulence>) -> Program {
+    let mut go = |m: &Made| compile(m, in_linear, area, noises);
     match made {
         Made::Noise(t) => Program::Noise(noises.iter().position(|n| n == t).unwrap_or_else(|| {
             noises.push(t.clone());
@@ -197,17 +446,20 @@ fn compile(made: &Made, in_linear: bool, noises: &mut Vec<Turbulence>) -> Progra
             let same: [u8; 256] = std::array::from_fn(|i| i as u8);
             Program::Transfer(Box::new(t.each_ref().map(|t| t.as_ref().map_or(same, Transfer::bytes))), Box::new(go(x)))
         }
+        Made::Light(light, x) => Program::Light(Box::new(Lit::new(light, x, in_linear, area))),
+        Made::Blend(mode, a, b) => Program::Blend(*mode, Box::new(go(a)), Box::new(go(b))),
     }
 }
 
 impl Program {
-    /// A pixel's straight color, from its noises.
-    fn eval(&self, samples: &[[f32; 4]]) -> [f32; 4] {
+    /// A pixel's straight color, from its noises; `at`, the pixel in the
+    /// area.
+    fn eval(&self, samples: &[[f32; 4]], at: (usize, usize)) -> [f32; 4] {
         match self {
             Program::Noise(i) => samples[*i],
             Program::Flood(c) => *c,
             Program::Matrix(m, x) => {
-                let c = held(x.eval(samples));
+                let c = held(x.eval(samples, at));
                 let row = |r: usize| (m[r * 5] * c[0] + m[r * 5 + 1] * c[1] + m[r * 5 + 2] * c[2] + m[r * 5 + 3] * c[3] + m[r * 5 + 4]).clamp(0.0, 1.0);
                 [row(0), row(1), row(2), row(3)]
             }
@@ -215,7 +467,7 @@ impl Program {
                 // Premultiplied while they are put on each other.
                 let mut acc = [0f32; 4];
                 for item in items {
-                    let c = item.eval(samples);
+                    let c = item.eval(samples, at);
                     let under = 1.0 - c[3];
                     for k in 0..3 {
                         acc[k] = c[k] * c[3] + acc[k] * under;
@@ -236,17 +488,33 @@ impl Program {
                 // GPU at a texel's edge takes the one before: halves round
                 // down (measured: noise of 0.5 over an even alpha reads
                 // 127, where a matrix's 127.5 is stored as 128).
-                let c = held(x.eval(samples));
+                let c = held(x.eval(samples, at));
                 std::array::from_fn(|k| t[k][(c[k] * 255.0 - 0.5).ceil().clamp(0.0, 255.0) as usize] as f32 / 255.0)
             }
             Program::In(a, b) => {
-                let (mut c, d) = (a.eval(samples), b.eval(samples));
+                let (mut c, d) = (a.eval(samples, at), b.eval(samples, at));
                 c[3] *= d[3];
                 c
             }
             Program::Out(a, b) => {
-                let (mut c, d) = (a.eval(samples), b.eval(samples));
+                let (mut c, d) = (a.eval(samples, at), b.eval(samples, at));
                 c[3] *= 1.0 - d[3];
+                c
+            }
+            Program::Light(lit) => lit.at(at),
+            Program::Blend(mode, a, b) => {
+                // Each as held; mixed where both are, each alone where
+                // only it is.
+                let (s, d) = (held(a.eval(samples, at)), held(b.eval(samples, at)));
+                let alpha = s[3] + d[3] - s[3] * d[3];
+                if alpha <= 0.0 {
+                    return [0.0; 4];
+                }
+                let mut c = [0.0, 0.0, 0.0, alpha];
+                for k in 0..3 {
+                    let both = s[3] * d[3] * mode.mix(d[k], s[k]);
+                    c[k] = ((s[k] * s[3] * (1.0 - d[3]) + d[k] * d[3] * (1.0 - s[3]) + both) / alpha).clamp(0.0, 1.0);
+                }
                 c
             }
         }
@@ -439,6 +707,44 @@ mod tests {
         // No octaves, or no frequency: gray, half there.
         near(&noise(true, (0.05, 0.05), 0, 0.0, None), (5, 5), [128, 128, 128, 128]);
         near(&noise(true, (0.0, 0.0), 2, 0.0, None), (5, 5), [128, 128, 128, 128]);
+    }
+
+    #[test]
+    fn light_on_a_surface() {
+        let flat = |lamp: Lamp, shininess: Option<f64>| {
+            let light = Light { lamp, color: [1.0, 1.0, 1.0], constant: 1.0, surface: 3.0, shininess };
+            Picture { made: Made::Light(Box::new(light), Box::new(Made::Flood([0.0, 0.0, 0.0, 0.5]))), linear: false }.render(Affine::IDENTITY, 0, 0, 3, 3)[16..20].to_vec()
+        };
+        // A flat surface lit from 30° up: half the light.
+        let up = 30f64.to_radians();
+        assert_eq!(flat(Lamp::Distant([up.cos(), 0.0, up.sin()]), None), [128, 128, 128, 255]);
+        // Right above it, all of it: the surface's height (1.5) is below
+        // the light.
+        assert_eq!(flat(Lamp::Point([1.5, 1.5, 10.0]), None), [255, 255, 255, 255]);
+        // Specular: as much there as the color, in white.
+        assert_eq!(flat(Lamp::Distant([0.0, 0.0, 1.0]), Some(8.0)), [255, 255, 255, 255]);
+        // A spot pointing away lights nothing.
+        let away = Lamp::Spot { at: [1.5, 1.5, 10.0], toward: [0.0, 0.0, 1.0], falloff: 1.0, cutoff: 0.5 };
+        assert_eq!(flat(away, None), [0, 0, 0, 255]);
+        // A slope: lit more from the side it faces.
+        let slope = |azimuth: f64| {
+            let light = Light { lamp: Lamp::Distant([azimuth.cos() * 0.5, azimuth.sin() * 0.5, 0.75f64.sqrt()]), color: [1.0; 3], constant: 1.0, surface: 10.0, shininess: None };
+            let noise = Made::Noise(Turbulence { fractal: true, frequency: (0.05, 0.05), octaves: 1, seed: 0.0, tile: None });
+            Picture { made: Made::Light(Box::new(light), Box::new(noise)), linear: false }.render(Affine::IDENTITY, 0, 0, 40, 40)
+        };
+        assert_ne!(slope(0.0), slope(std::f64::consts::PI));
+    }
+
+    #[test]
+    fn blends_over_noise() {
+        let pair = |mode: Blend, a: [f32; 4], b: [f32; 4]| Picture { made: Made::Blend(mode, Box::new(Made::Flood(a)), Box::new(Made::Flood(b))), linear: false }.render(Affine::IDENTITY, 0, 0, 1, 1);
+        assert_eq!(pair(Blend::Multiply, [0.5, 1.0, 0.0, 1.0], [0.5, 0.5, 1.0, 1.0]), [64, 128, 0, 255]);
+        // Each held in 8 bits first: a half is 128.
+        assert_eq!(pair(Blend::Screen, [0.5, 0.0, 0.0, 1.0], [0.5, 0.0, 1.0, 1.0]), [192, 0, 255, 255]);
+        assert_eq!(pair(Blend::Difference, [1.0, 0.2, 0.0, 1.0], [0.2, 1.0, 0.0, 1.0]), [204, 204, 0, 255]);
+        // Where only one is, it is as it is.
+        assert_eq!(pair(Blend::Multiply, [1.0, 0.0, 0.0, 1.0], [0.0; 4]), [255, 0, 0, 255]);
+        assert_eq!(pair(Blend::Multiply, [0.0; 4], [0.0, 0.0, 1.0, 1.0]), [0, 0, 255, 255]);
     }
 
     #[test]

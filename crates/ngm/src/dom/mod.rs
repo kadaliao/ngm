@@ -96,8 +96,8 @@ pub struct Element {
 /// number is in px.
 fn presentation(el: &Element) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    for key in ["fontFamily", "fontSize", "fontWeight", "fontStyle", "fontStretch", "letterSpacing", "wordSpacing"] {
-        if let Some(v) = el.attr(key) {
+    for (key, written) in [("fontFamily", "font-family"), ("fontSize", "font-size"), ("fontWeight", "font-weight"), ("fontStyle", "font-style"), ("fontStretch", "font-stretch"), ("letterSpacing", "letter-spacing"), ("wordSpacing", "word-spacing")] {
+        if let Some(v) = el.attr(key).or_else(|| el.attr(written)) {
             let number = matches!(key, "fontSize" | "letterSpacing" | "wordSpacing") && v.trim().parse::<f64>().is_ok();
             out.push((key.to_string(), if number { format!("{}px", v.trim()) } else { v }));
         }
@@ -845,7 +845,11 @@ impl<'d> Builder<'d, '_> {
     /// picture's own (`picture`), where text isn't drawn yet and only
     /// pictures in data: URLs are (Chromium loads nothing else for one).
     fn svg_cascade(&self, el: &Element, parent: &Computed, tree: &Tree, styles: &Styles, picture: bool) -> Result<Element, String> {
-        let mut out = Element { t: el.t.clone(), s: el.s.clone(), a: el.a.clone(), c: Vec::with_capacity(el.c.len()), v: None, pseudo: None };
+        // Attributes as SVG writes them (`flood-opacity`, which React
+        // passes on as it is) under the names React gives them
+        // (`floodOpacity`), which are what svg.rs reads.
+        let a = el.a.iter().map(|(k, v)| (if k.contains('-') && !k.starts_with("data-") && !k.starts_with("aria-") { svg::camel(k) } else { k.clone() }, v.clone()));
+        let mut out = Element { t: el.t.clone(), s: el.s.clone(), a: a.collect(), c: Vec::with_capacity(el.c.len()), v: None, pseudo: None };
         for c in &el.c {
             out.c.push(match c {
                 DomNode::Element(child) => {
@@ -2621,6 +2625,29 @@ mod tests {
         // A viewport clips unless its overflow is visible.
         assert_eq!(of(r#""width":100"#), [0, 0, 0, 1]);
         assert_eq!(of(r#""overflow":"visible""#), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn svg_attributes_as_svg_writes_them() {
+        // `stroke-width` and `flood-opacity`, as React passes them on, are
+        // `strokeWidth` and `floodOpacity`; data- attributes stay.
+        fn find(nodes: &[Node], out: &mut Vec<(f64, usize)>) {
+            for n in nodes {
+                match n {
+                    Node::Group(g) => {
+                        out.extend(g.effects.iter().map(|_| (-1.0, 0)));
+                        find(&g.children, out)
+                    }
+                    Node::Path { style, .. } => out.push((style.stroke_width, 0)),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        find(&lowered(r##"[{"t":"svg","a":{"width":100,"height":100},"c":[{"t":"filter","a":{"id":"f","color-interpolation-filters":"sRGB"},"c":[{"t":"feFlood","a":{"flood-opacity":0}},{"t":"feMerge","c":[{"t":"feMergeNode"},{"t":"feMergeNode","a":{"in":"SourceGraphic"}}]}]},{"t":"line","a":{"x2":50,"stroke":"red","stroke-width":7,"data-x-y":1}},{"t":"rect","a":{"width":5,"height":5,"filter":"url(#f)"}}]}]"##), &mut out);
+        // The line's stroke; the rect left as it is by a transparent flood under it.
+        assert_eq!(out.iter().filter(|(w, _)| *w == 7.0).count(), 1, "{out:?}");
+        assert!(!out.iter().any(|(w, _)| *w < 0.0), "{out:?}");
     }
 
     #[test]

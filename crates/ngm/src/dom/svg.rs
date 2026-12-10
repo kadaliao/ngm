@@ -13,7 +13,7 @@ use std::cell::{Cell, RefCell};
 use super::css::{self, Rgba};
 use super::{marker, DomNode, Element};
 use crate::display::{Clip, Effect, Group, Morph, Node, Paint, Span, Style, TextNode, TextStroke, Transfer};
-use crate::noise::{Made, Picture, Turbulence};
+use crate::noise::{Blend, Lamp, Light, Made, Picture, Turbulence};
 use crate::text::Text;
 
 /// An SVG file, as its `<svg>` would be in the page: attributes as React
@@ -42,7 +42,7 @@ pub fn parse(text: &str) -> Result<File, String> {
 }
 
 /// `stroke-width` as React names it: `strokeWidth`.
-fn camel(name: &str) -> String {
+pub(super) fn camel(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     let mut up = false;
     for (i, c) in name.chars().enumerate() {
@@ -1871,7 +1871,11 @@ impl<'e> Lower<'e, '_> {
                 }
                 "feBlend" => match c.attr("mode").as_deref().map(str::trim) {
                     None | Some("normal") => merge(vec![input("in2")?, input("in")?]),
-                    Some(m) => return Err(bad(&format!("ngm can't blend with mode=\"{m}\" in a filter yet"))),
+                    // Of what is made without the element, a pixel at a time.
+                    Some(m) => match (Blend::named(m), input("in")?, input("in2")?) {
+                        (Some(mode), a, b) if a.made().is_some() && b.made().is_some() => Fx::Blend(mode, Box::new(a), Box::new(b)),
+                        _ => return Err(bad(&format!("ngm can't blend with mode=\"{m}\" in a filter yet, but between what noise and floods make"))),
+                    },
                 },
                 "feComposite" => {
                     let (a, b) = (input("in")?, input("in2")?);
@@ -1891,6 +1895,18 @@ impl<'e> Lower<'e, '_> {
                     let i = input("in")?;
                     if i.noisy() {
                         Fx::Full(full, Box::new(i))
+                    } else if let Some(alpha) = alpha_line(&full) {
+                        // Alpha a line of itself (the gooey look's
+                        // threshold, `0 0 0 18 -7`): the colors as a
+                        // matrix, then alpha through a table.
+                        if alpha.bytes()[0] > 0 {
+                            return Err(bad("ngm can't make what is transparent visible with a color matrix yet (alpha above 0 where it was 0)"));
+                        }
+                        let mut colors_only = full;
+                        (colors_only[18], colors_only[19]) = (1.0, 0.0);
+                        let (m, a) = on_a_picture(&colors_only).map_err(|why| bad(why))?;
+                        let colored = if colors_only == colors([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]) { i } else { Fx::Matrix(m, a, Box::new(i)) };
+                        Fx::Transfer(Box::new([None, None, None, Some(alpha)]), Box::new(colored))
                     } else {
                         let (m, a) = on_a_picture(&full).map_err(|why| bad(why))?;
                         Fx::Matrix(m, a, Box::new(i))
@@ -1959,6 +1975,17 @@ impl<'e> Lower<'e, '_> {
                     let whole = |v: f64| if (v - v.round()).abs() < 1e-3 { v.round() } else { v.trunc() };
                     let tile = c.attr("stitchTiles").is_some_and(|v| v.trim() == "stitch").then_some((whole(region.width()), whole(region.height())));
                     Fx::Noise(Turbulence { fractal, frequency, octaves: octaves as u32, seed: num("seed", 0.0)?, tile })
+                }
+                "feDiffuseLighting" | "feSpecularLighting" => {
+                    let i = input("in")?;
+                    if i.made().is_none() {
+                        return Err(bad("ngm can't light the element's own picture yet, only what noise and floods make"));
+                    }
+                    match lighting(c, p).map_err(|why| bad(&why))? {
+                        Some(light) => Fx::Light(Box::new(light), Box::new(i)),
+                        // With no light, transparent black.
+                        None => Fx::Flood([0.0; 4]),
+                    }
                 }
                 "feDropShadow" => {
                     let i = input("in")?;
@@ -2283,16 +2310,23 @@ enum Fx {
     Morph(Morph, Box<Fx>),
     /// feComposite arithmetic: k1·a·b + k2·a + k3·b + k4.
     Arith([f64; 4], Box<Fx>, Box<Fx>),
+    /// feDiffuseLighting or feSpecularLighting on what is made of noise
+    /// or floods.
+    Light(Box<Light>, Box<Fx>),
+    /// feBlend other than normal, `in` on `in2`, of what is made of noise
+    /// or floods.
+    Blend(Blend, Box<Fx>, Box<Fx>),
 }
 
 impl Fx {
     /// Whether noise is in it.
     fn noisy(&self) -> bool {
         match self {
-            Fx::Noise(_) => true,
+            // Lighting fills its region whatever it lights: made like noise.
+            Fx::Noise(_) | Fx::Light(..) => true,
             Fx::Source | Fx::Alpha | Fx::Flood(_) => false,
             Fx::Blur(_, x) | Fx::BlurBy(_, _, x) | Fx::Offset(_, _, x) | Fx::Matrix(_, _, x) | Fx::Full(_, x) | Fx::Transfer(_, x) | Fx::Morph(_, x) => x.noisy(),
-            Fx::In(a, b) | Fx::Out(a, b) | Fx::Arith(_, a, b) => a.noisy() || b.noisy(),
+            Fx::In(a, b) | Fx::Out(a, b) | Fx::Arith(_, a, b) | Fx::Blend(_, a, b) => a.noisy() || b.noisy(),
             Fx::Merge(items) => items.iter().any(Fx::noisy),
         }
     }
@@ -2310,12 +2344,69 @@ impl Fx {
                 Made::Matrix(full, Box::new(x.made()?))
             }
             Fx::Transfer(t, x) => Made::Transfer(t.clone(), Box::new(x.made()?)),
+            Fx::Light(l, x) => Made::Light(l.clone(), Box::new(x.made()?)),
+            Fx::Blend(mode, a, b) => Made::Blend(*mode, Box::new(a.made()?), Box::new(b.made()?)),
             Fx::Merge(items) => Made::Over(items.iter().map(Fx::made).collect::<Option<_>>()?),
             Fx::In(a, b) => Made::In(Box::new(a.made()?), Box::new(b.made()?)),
             Fx::Out(a, b) => Made::Out(Box::new(a.made()?), Box::new(b.made()?)),
             Fx::Source | Fx::Alpha | Fx::Blur(..) | Fx::BlurBy(..) | Fx::Offset(..) | Fx::Morph(..) | Fx::Arith(..) => return None,
         })
     }
+}
+
+/// An feDiffuseLighting's or feSpecularLighting's light and surface, as
+/// Blink reads them (`FELighting`, `SVGFELightElement`): None without a
+/// light.
+fn lighting(c: &Element, p: &Paints) -> Result<Option<Light>, String> {
+    let num = |el: &Element, k: &str, d: f64| -> Result<f64, String> {
+        match el.attr(k) {
+            None => Ok(d),
+            Some(v) => number(&v).ok_or_else(|| format!("ngm can't read {k}=\"{v}\"")),
+        }
+    };
+    // The first light in it counts.
+    let Some(lamp) = c.c.iter().find_map(|n| match n {
+        DomNode::Element(e) if matches!(e.t.as_str(), "feDistantLight" | "fePointLight" | "feSpotLight") => Some(e),
+        _ => None,
+    }) else {
+        return Ok(None);
+    };
+    let at = || -> Result<[f64; 3], String> { Ok([num(lamp, "x", 0.0)?, num(lamp, "y", 0.0)?, num(lamp, "z", 0.0)?]) };
+    let lamp = match lamp.t.as_str() {
+        "feDistantLight" => {
+            let (azimuth, elevation) = (num(lamp, "azimuth", 0.0)?.to_radians() as f32, num(lamp, "elevation", 0.0)?.to_radians() as f32);
+            Lamp::Distant([(azimuth.cos() * elevation.cos()) as f64, (azimuth.sin() * elevation.cos()) as f64, elevation.sin() as f64])
+        }
+        "fePointLight" => Lamp::Point(at()?),
+        _ => {
+            let at = at()?;
+            let toward = [num(lamp, "pointsAtX", 0.0)?, num(lamp, "pointsAtY", 0.0)?, num(lamp, "pointsAtZ", 0.0)?];
+            let mut cone = num(lamp, "limitingConeAngle", 0.0)? as f32;
+            if cone == 0.0 || !(-90.0..=90.0).contains(&cone) {
+                cone = 90.0;
+            }
+            Lamp::Spot {
+                at,
+                toward: [toward[0] - at[0], toward[1] - at[1], toward[2] - at[2]],
+                falloff: num(lamp, "specularExponent", 1.0)?.clamp(1.0, 128.0),
+                cutoff: cone.to_radians().cos() as f64,
+            }
+        }
+    };
+    let v = prop(c, "lightingColor").unwrap_or_else(|| "white".into());
+    let color = if v.trim().eq_ignore_ascii_case("currentcolor") { p.color } else { css::color(&v).ok_or_else(|| format!("ngm can't read lighting-color \"{v}\""))? };
+    let color = [color[0], color[1], color[2]].map(|v| (v * 255.0).round() / 255.0);
+    // Blink's lighting is specular when its specular constant is above 0,
+    // else diffuse with the diffuse constant (none on feSpecularLighting).
+    let (constant, shininess) = if c.t == "feSpecularLighting" {
+        match num(c, "specularConstant", 1.0)? {
+            k if k > 0.0 => (k, Some(num(c, "specularExponent", 1.0)?.clamp(1.0, 128.0))),
+            _ => (0.0, None),
+        }
+    } else {
+        (num(c, "diffuseConstant", 1.0)?.max(0.0), None)
+    };
+    Ok(Some(Light { lamp, color, constant, surface: num(c, "surfaceScale", 1.0)?, shininess }))
 }
 
 fn merge(items: Vec<Fx>) -> Fx {
@@ -2332,6 +2423,20 @@ fn merge(items: Vec<Fx>) -> Fx {
 
 /// An feColorMatrix as the effects on an element's picture can do it:
 /// rows for red, green and blue that don't read alpha, and alpha scaled.
+/// A matrix's alpha row as a table, where it reads alpha alone and is
+/// more than a multiple of it (an offset, or a negative factor), and the
+/// colors don't read alpha. Each byte is the row's value rounded, as a
+/// matrix's result is held.
+fn alpha_line(v: &[f64; 20]) -> Option<Transfer> {
+    if [3, 8, 13, 15, 16, 17].iter().any(|&i| v[i] != 0.0) || (v[19] == 0.0 && v[18] >= 0.0) {
+        return None;
+    }
+    // A table of 256 values is read at each byte's own value, and its
+    // bytes truncated: each is put half a level up.
+    let values = (0..256).map(|i| (((v[18] * i as f64 / 255.0 + v[19]).clamp(0.0, 1.0) * 255.0).round() + 0.5) as f32 / 255.0).collect();
+    Some(Transfer::Table { values })
+}
+
 fn on_a_picture(v: &[f64; 20]) -> Result<([f64; 12], f64), &'static str> {
     if [3, 8, 13].iter().any(|&i| v[i] != 0.0) {
         return Err("ngm can't do a color matrix whose colors read alpha yet");
@@ -2991,6 +3096,23 @@ mod tests {
         // The defaults: turbulence, one octave, no frequency, not stitched.
         let (made, _) = picture(r##"{"t":"feTurbulence"}"##, "");
         assert_eq!(made.made, Made::Noise(Turbulence { fractal: false, frequency: (0.0, 0.0), octaves: 1, seed: 0.0, tile: None }));
+        // Paper: noise lit, multiplied onto a flood.
+        let paper = r##"{"t":"feTurbulence","a":{"result":"h"}},{"t":"feDiffuseLighting","a":{"in":"h","surfaceScale":2,"lightingColor":"#ff0000","result":"lit"},"c":[{"t":"feDistantLight","a":{"azimuth":90,"elevation":90}}]},{"t":"feFlood","a":{"floodColor":"#00ff00","result":"f"}},{"t":"feBlend","a":{"in":"lit","in2":"f","mode":"multiply"}}"##;
+        let (made, _) = picture(paper, "");
+        let Made::Blend(Blend::Multiply, lit, flood) = &made.made else { panic!("{made:?}") };
+        let Made::Light(light, _) = &**lit else { panic!("{lit:?}") };
+        assert_eq!((light.color, light.surface, light.shininess, light.constant), ([1.0, 0.0, 0.0], 2.0, None, 1.0));
+        let Lamp::Distant(way) = light.lamp else { panic!() };
+        assert!(way[0].abs() < 1e-6 && way[1].abs() < 1e-6 && (way[2] - 1.0).abs() < 1e-6, "{way:?}");
+        assert_eq!(**flood, Made::Flood([0.0, 1.0, 0.0, 1.0]));
+        // Specular, a spot light, its cone; with no light, nothing.
+        let spot = r##"{"t":"feTurbulence"},{"t":"feSpecularLighting","a":{"specularExponent":300},"c":[{"t":"feSpotLight","a":{"x":1,"y":2,"z":3,"pointsAtX":1,"pointsAtY":2,"limitingConeAngle":60}}]}"##;
+        let Made::Light(light, _) = picture(spot, "").0.made else { panic!() };
+        assert_eq!(light.shininess, Some(128.0));
+        let Lamp::Spot { at, toward, falloff, cutoff } = light.lamp else { panic!() };
+        assert_eq!((at, toward, falloff), ([1.0, 2.0, 3.0], [0.0, 0.0, -3.0], 1.0));
+        assert!((cutoff - 0.5).abs() < 1e-6);
+        assert!(draw(&filter(r##"{"t":"feTurbulence"},{"t":"feDiffuseLighting"}"##, "")).unwrap().iter().all(|n| !matches!(n, Node::Image { .. })));
     }
 
     #[test]
@@ -3014,6 +3136,8 @@ mod tests {
             (r##"{"t":"svg","c":[{"t":"text","a":{"x":"1 2 3"},"s":{"ngm:font":{"family":"Arial","size":10,"weight":400}},"c":["Hi"]}]}"##, "each character"),
             (r##"{"t":"svg","c":[{"t":"rect","a":{"width":5,"height":5,"clipPath":"circle(50%)"}}]}"##, "clip-path"),
             (r##"{"t":"svg","c":[{"t":"filter","a":{"id":"f"},"c":[{"t":"feDisplacementMap"}]},{"t":"rect","a":{"width":5,"height":5,"filter":"url(#f)"}}]}"##, "filter #f: <feDisplacementMap>"),
+            (r##"{"t":"svg","c":[{"t":"filter","a":{"id":"f"},"c":[{"t":"feDiffuseLighting","a":{"in":"SourceAlpha"},"c":[{"t":"feDistantLight"}]}]},{"t":"rect","a":{"width":5,"height":5,"filter":"url(#f)"}}]}"##, "light the element's own picture"),
+            (r##"{"t":"svg","c":[{"t":"filter","a":{"id":"f"},"c":[{"t":"feBlend","a":{"in":"SourceGraphic","mode":"screen"}}]},{"t":"rect","a":{"width":5,"height":5,"filter":"url(#f)"}}]}"##, "mode=\"screen\""),
             (r##"{"t":"svg","c":[{"t":"filter","a":{"id":"f"},"c":[{"t":"feTurbulence"},{"t":"feGaussianBlur","a":{"stdDeviation":"2"}}]},{"t":"rect","a":{"width":5,"height":5,"filter":"url(#f)"}}]}"##, "blur or move feTurbulence's noise"),
             (r##"{"t":"svg","c":[{"t":"pattern","a":{"id":"p"}},{"t":"rect","a":{"width":5,"height":5,"stroke":"url(#p)"}}]}"##, "stroke with a <pattern>"),
             (r##"{"t":"svg","c":[{"t":"rect","a":{"width":5,"height":5},"c":[{"t":"animate"}]}]}"##, "clock"),
@@ -3124,6 +3248,20 @@ mod tests {
         let nodes = draw(&format!(r##"{{"t":"svg","c":[{{"t":"filter","a":{{"id":"f","colorInterpolationFilters":"sRGB"}},"c":[{primitives}]}},{{"t":"rect","a":{{"width":10,"height":10,"fill":"#ffffff","filter":"url(#f)"}}}}]}}"##)).unwrap();
         let e = &effects(&nodes).unwrap().0.effects;
         assert!(matches!(&e[..], [Effect::Shadow { y: 16.0, blur: 24.0, cut: true, source: false, .. }, Effect::Shadow { y: 4.0, blur: 4.0, source: true, .. }]), "{e:?}");
+    }
+
+    #[test]
+    fn neumorphic_shadows() {
+        // Figma's, from a project: a light shadow up and left from the
+        // alpha made thicker, a dark one down and right from hardAlpha
+        // (whose first copy nothing reads).
+        let hard = r#"{"t":"feColorMatrix","a":{"in":"SourceAlpha","type":"matrix","values":"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0"}}"#;
+        let primitives = format!(
+            r#"{{"t":"feFlood","a":{{"floodOpacity":0,"result":"BackgroundImageFix"}}}},{hard},{{"t":"feMorphology","a":{{"radius":5,"operator":"dilate","in":"SourceAlpha","result":"effect1_dropShadow"}}}},{{"t":"feOffset","a":{{"dx":-5,"dy":-5}}}},{{"t":"feGaussianBlur","a":{{"stdDeviation":2.5}}}},{{"t":"feColorMatrix","a":{{"type":"matrix","values":"0 0 0 0 0.933333 0 0 0 0 0.933333 0 0 0 0 0.933333 0 0 0 1 0"}}}},{{"t":"feBlend","a":{{"mode":"normal","in2":"BackgroundImageFix","result":"effect1_dropShadow"}}}},{hard},{{"t":"feOffset","a":{{"dx":5,"dy":5}}}},{{"t":"feGaussianBlur","a":{{"stdDeviation":2.5}}}},{{"t":"feColorMatrix","a":{{"type":"matrix","values":"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.15 0"}}}},{{"t":"feBlend","a":{{"mode":"normal","in2":"effect1_dropShadow","result":"effect2_dropShadow"}}}},{{"t":"feBlend","a":{{"mode":"normal","in":"SourceGraphic","in2":"effect2_dropShadow","result":"shape"}}}}"#
+        );
+        let nodes = draw(&format!(r##"{{"t":"svg","c":[{{"t":"filter","a":{{"id":"f","colorInterpolationFilters":"sRGB"}},"c":[{primitives}]}},{{"t":"rect","a":{{"width":10,"height":10,"fill":"#f2f2f2","opacity":0.8,"filter":"url(#f)"}}}}]}}"##)).unwrap();
+        let e = &effects(&nodes).unwrap().0.effects;
+        assert!(matches!(&e[..], [Effect::Shadow { x: 5.0, hard: true, source: false, .. }, Effect::Shadow { x: -5.0, morph: Some(_), source: true, .. }]), "{e:?}");
     }
 
     #[test]

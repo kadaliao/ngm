@@ -237,9 +237,9 @@ way are fine; update the table.
 | CanvasPatterns | bench/remotion | 0 | 0.16 | 0.16 |
 | Motifs | bench/remotion | 0 | 1.10 | 1.03 |
 | Scenes | bench/remotion | 15 | 0.08 | 0.10 |
-| Grain | bench/remotion | 0 | 0.59 | 0.28 |
+| Grain | bench/remotion | 0 | 0.56 | 0.24 |
 | Tiles | bench/remotion | 0 | 0.64 | 0.63 |
-| Filtered | bench/remotion | 0 | 0.37 | 0.36 |
+| Filtered | bench/remotion | 0 | 0.37 | 0.35 |
 | Transfers | bench/remotion | 0 | 0.34 | 0.34 |
 | Morphology | bench/remotion | 0 | 0.22 | 0.22 |
 | Tspans | bench/remotion | 0 | 0.17 | 0.17 |
@@ -250,6 +250,7 @@ way are fine; update the table.
 | Inner | bench/remotion | 0 | 0.16 | 0.16 |
 | Markers | bench/remotion | 0 | 0.19 | 0.20 |
 | FirstLetter | bench/remotion | 0 | 0.22 | 0.22 |
+| Lighting | bench/remotion | 0 | 0.23 | 0.23 |
 
 By default the largest are Dense and Cards: a filter over the whole
 frame folded into the colors, gradients from samples, the whole frame
@@ -1095,7 +1096,17 @@ machine are noise: look at `uptime` first.
   transparent visible (`feFuncA` above 0 at 0) fills the filter's whole
   region in Chromium: it stops the render. What it is used for: the
   "gooey" look (a blur whose alpha a steep table cuts back to a shape),
-  posterizing, duotones, a grain made all or nothing.
+  posterizing, duotones, a grain made all or nothing. The gooey look is
+  as often an feColorMatrix whose alpha row is a line of alpha
+  (`0 0 0 255 -140`): where the colors don't read alpha, that row is a
+  table too (`alpha_line`, each byte the line's value rounded, as a
+  matrix's result is held), after the color rows as a matrix.
+- **SVG attributes are read as SVG writes them too**: React passes
+  `flood-opacity` and `stroke-width` on to the DOM as they are, and
+  Chromium reads them, so `svg_cascade` gives them React's names
+  (`floodOpacity`) in the copy svg.rs reads. A project written with
+  Figma's export had a flood of `flood-opacity="0"` taken as opaque
+  black.
 - **feMorphology, from Skia's source and measured** (`svg.rs`
   `Fx::Morph`, `display::Morph`, `morph` in `effects.wgsl`). Each
   channel, premultiplied, is the most (`dilate`) or the least (`erode`,
@@ -1166,10 +1177,35 @@ machine are noise: look at `uptime` first.
   of each pixel took as long as the noise). Chromium keeps each
   primitive's result premultiplied in 8 bits, which shows where a
   matrix makes alpha out of little (`0 0 0 1.6 -0.72`): a matrix's
-  input is rounded so (`noise::held`). What a place takes from its x is
+  input is rounded so (`noise::held`), and so is the result before it
+  is encoded (a dark flood in linear light: #1e293b comes out 28, 42,
+  59; Grain 0.28 to 0.24 with `--exact`). What a place takes from its x is
   worked out once a column; with that a grain of 1920×1080 with a new
   seed each frame renders at 30 fps (19 before), and the last four
   pictures are kept, so a still grain is made once.
+- **feDiffuseLighting and feSpecularLighting, from Skia's source and
+  measured** (`noise.rs` `Lit`; `svg.rs` `lighting`). They light what
+  noise and floods make (paper, stone, relief: noise for heights), so
+  they are a step of that picture: its input is made first over the
+  whole area, and each pixel's normal comes from the alpha around it
+  (Sobel's kernel, a quarter of it, the area's edge carried on outside),
+  times −surfaceScale, with z 1. Skia works in the layer's pixels, the
+  element's space scaled: a light's place and way are taken there, its
+  height and the surface's by the average of the scales (`ZValue`).
+  Diffuse is the color times N·L, opaque; specular the color times
+  (N·H)^exponent, H halfway between L and straight up, its alpha the
+  largest channel. A spot light is scaled by cos^falloff inside its cone,
+  faded over the cone's last 0.016 of cosine; a cone of 0 or beyond 90°
+  is 90°. The light's color is taken into the filter's space in 8 bits
+  and multiplied by the constant; Blink lights specularly only with a
+  specular constant above 0 (else diffusely, by nothing), clamps
+  exponents to 1 to 128, and draws transparent black without a light.
+  feBlend's separable modes go into the same picture (Compositing and
+  Blending's formulas, each input held in 8 bits): what paper is lit
+  onto (`multiply` over a flood). Lighting the element's own picture (a
+  bevel on text) stops the render. A box with nothing in it is drawn
+  when its filter is an SVG one: a flood, noise or light needs no
+  content (an empty `<div>` with paper on it was passed over).
 - **A `<pattern>` is its tile's content copied** (`svg.rs`
   `Lower::pattern`): over the tiles the shape's box reaches, in the
   pattern's space (the tile at x, y, the content drawn from its corner,
@@ -1651,8 +1687,9 @@ Likely next, in that order: `min-content` and the other keywords in
   than an inner shadow's, `feTurbulence`'s noise
   blurred, moved or put together with the element's picture (a
   displacement map, noise cut to the element's shape),
-  lighting, displacement, blends other than normal,
-  subregions, `feOffset` alone, an `feFuncA` that makes the transparent
+  lighting the element's own picture (a bevel), displacement, blends
+  other than normal with the element's picture, the non-separable
+  blends (hue, saturation, color, luminosity), subregions, `feOffset` alone, an `feFuncA` that makes the transparent
   visible; on an element in an `<svg>`, an SVG filter chained with
   others (`filter: url(#a) blur(2px)`); a blur of two amounts (`stdDeviation="2 6"`) as a shadow's, or on a
   box turned other than by quarter turns; a shadow or a glow on a box

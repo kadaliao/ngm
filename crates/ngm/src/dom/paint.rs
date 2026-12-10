@@ -2088,7 +2088,10 @@ impl Lowering<'_, '_> {
         if s.visible {
             self.outline(&s, &u, bx_p, &r, &mut children);
         }
-        if children.is_empty() && planes.is_empty() {
+        // An SVG filter can make something of nothing (a flood, noise, a
+        // light), which Chromium draws on an empty box too.
+        let makes = s.get("filter").is_some_and(|v| v.contains("url("));
+        if children.is_empty() && planes.is_empty() && !makes {
             return Ok(());
         }
         let mut g = group(children);
