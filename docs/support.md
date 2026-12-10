@@ -133,6 +133,10 @@ pixel. The current difference for each is in
   by `counter()` and `counters()` (nested numbering such as 2.1.3) in
   `::before`, `::after` and `::marker`, in the counter styles markers
   have; the list-item counter too.
+- `::first-letter`: a block's first letter with the punctuation around
+  it, wherever it is (in a span, the block's first paragraph, what
+  `::before` adds), with what Chromium applies there: fonts, colors,
+  backgrounds, borders, padding, margins, decorations, shadows.
 - List markers placed and sized as Chromium draws them: discs, circles and
   squares, numbers (decimal, with a leading zero, roman, alphabetic, Greek)
   and strings, outside or inside the item, numbered by the list's `start`
@@ -218,7 +222,8 @@ core API and doesn't follow it further. None is drawn wrong instead.
 - Hyphenation (a line broken at a soft hyphen, `hyphens: auto`);
   `min-content` and other keywords in `min-` and `max-` sizes.
 - CSS animations (`@keyframes`): they run on a clock, not on the frame.
-- Pictures in `content`, `::first-line`, `::first-letter`; list markers
+- Pictures in `content`, `::first-line`, a floated `::first-letter` (a
+  drop cap), `initial-letter`; list markers
   and counters in other counter styles (armenian, cjk…), list markers
   that are pictures; `counter-reset` and the rest of the list-item
   counter (renumbering list items).
@@ -293,7 +298,7 @@ core API and doesn't follow it further. None is drawn wrong instead.
 | Transforms, perspective, `preserve-3d` | [`Transforms.tsx`](../bench/remotion/src/Transforms.tsx), [`Perspective.tsx`](../bench/remotion/src/Perspective.tsx) |
 | Borders and outlines | [`Borders.tsx`](../bench/remotion/src/Borders.tsx) |
 | Grids by name, `order` | [`Grids.tsx`](../bench/remotion/src/Grids.tsx) |
-| `::before`, `::after`, list markers | [`Generated.tsx`](../bench/remotion/src/Generated.tsx), [`Lists.tsx`](../bench/remotion/src/Lists.tsx), [`Counters.tsx`](../bench/remotion/src/Counters.tsx) |
+| `::before`, `::after`, `::first-letter`, list markers | [`Generated.tsx`](../bench/remotion/src/Generated.tsx), [`Lists.tsx`](../bench/remotion/src/Lists.tsx), [`Counters.tsx`](../bench/remotion/src/Counters.tsx), [`FirstLetter.tsx`](../bench/remotion/src/FirstLetter.tsx) |
 | The composition's own layout | [`Stage.tsx`](../bench/remotion/src/Stage.tsx) |
 | Pictures, SVG files as backgrounds | [`Pictures.tsx`](../bench/remotion/src/Pictures.tsx), [`Patterns.tsx`](../bench/remotion/src/Patterns.tsx) |
 | Inline SVG, patterns, noise, SVG filters on boxes | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx), [`Tiles.tsx`](../bench/remotion/src/Tiles.tsx), [`Grain.tsx`](../bench/remotion/src/Grain.tsx), [`Filtered.tsx`](../bench/remotion/src/Filtered.tsx), [`Transfers.tsx`](../bench/remotion/src/Transfers.tsx), [`Morphology.tsx`](../bench/remotion/src/Morphology.tsx), [`Tspans.tsx`](../bench/remotion/src/Tspans.tsx), [`Chains.tsx`](../bench/remotion/src/Chains.tsx), [`Stacked.tsx`](../bench/remotion/src/Stacked.tsx), [`Inner.tsx`](../bench/remotion/src/Inner.tsx), [`Markers.tsx`](../bench/remotion/src/Markers.tsx) |

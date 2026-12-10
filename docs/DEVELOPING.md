@@ -249,6 +249,7 @@ way are fine; update the table.
 | Counters | bench/remotion | 0 | 0.24 | 0.24 |
 | Inner | bench/remotion | 0 | 0.16 | 0.16 |
 | Markers | bench/remotion | 0 | 0.19 | 0.20 |
+| FirstLetter | bench/remotion | 0 | 0.22 | 0.22 |
 
 By default the largest are Dense and Cards: a filter over the whole
 frame folded into the colors, gradients from samples, the whole frame
@@ -684,6 +685,30 @@ machine are noise: look at `uptime` first.
   items after it don't (Chromium: 4, 9, 5 for `start={4}` and a
   `value={9}` in the middle; its markers say 4, 9, 10). Only pages whose
   sheets name counters are counted: it takes a cascade of each element.
+- **`::first-letter` is found as Blink finds it** (`generated.rs`
+  `letter_length`; `Builder::seek`, `text_child`), from its source
+  (`FirstLetterPseudoElement`) and measured. An element with a rule for
+  it gets a `::first-letter` element (`Generated::letters`) of only the
+  properties Chromium applies there (`valid_for_first_letter`: fonts,
+  colors, backgrounds, borders, margins, padding, decorations, shadows,
+  `float`…; `display` and `position` are passed over). When a block or
+  inline-block with one lays out its children, the letter is looked for
+  through its first in-flow content: into inline elements and, while
+  nothing inline came before, into the first block (unless it has a
+  first letter of its own); past what isn't shown or is out of the flow;
+  none past a picture, an inline-block, a `<br>`, a flex or grid box. In
+  the first text there (a `::before`'s too) it is the spaces before it,
+  punctuation before it with spaces between, a character and what
+  combines with it, and punctuation after it other than opening brackets
+  and dashes; that much of the text goes into the element, in the place
+  of the text it came from, inheriting from what holds that text (a
+  span's color). Text that is only punctuation leaves the letter alone,
+  to Blink: it is that punctuation.
+- **Text shadows are each span's** (`Kind::Text`'s span styles,
+  `paint.rs` `text_shadows`): spans whose shadows aren't the block's are
+  shadowed in groups, each a copy of the text with the others hidden, in
+  the span's color for `currentcolor` and by its font's size. They were
+  the block's alone, so a glow on one word wasn't drawn.
 - **Line heights are inherited as CSS has them** (`style.rs`, `Leading`):
   a length, percentage or `em` as the length in pixels, a number as the
   number. Kept as a multiple, `line-height: 24px` became 48px in a 32px
@@ -1619,7 +1644,8 @@ machine are noise: look at `uptime` first.
 
 ## Not done yet
 
-Likely next, in that order: `::first-letter`, then the rest below.
+Likely next, in that order: `min-content` and the other keywords in
+`min-` and `max-` sizes, then the rest below.
 
 - SVG filters: a shadow or glow cast by another, `arithmetic` other
   than an inner shadow's, `feTurbulence`'s noise
@@ -1657,7 +1683,8 @@ Likely next, in that order: `::first-letter`, then the rest below.
   to mount early.
 - `counter-reset`, `-increment` or `-set` of `list-item` (which would
   renumber list items), counters in other counter styles, pictures in
-  `content`, `::first-line`, `::first-letter`,
+  `content`, `::first-line`, a floated `::first-letter` (a drop cap,
+  which needs floats), `initial-letter`,
   quotation marks for a `lang` other than English: all stop the render.
   So do list markers that are pictures (`list-style-image`), of other
   counter styles (armenian, cjk…), right to left, on a pseudo-element,

@@ -21,6 +21,7 @@ mod support;
 pub mod svg;
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -337,10 +338,11 @@ enum Kind<'d> {
     Picture(Box<SvgPicture>),
     /// A canvas: its bitmap's size.
     Canvas(&'d Element, (u32, u32)),
-    /// A run of text and inline elements, as one block; and the inline
+    /// A run of text and inline elements, as one block; the inline
     /// elements in it drawn with backgrounds or borders (as indexes into
-    /// `Builder::decos`), each with the spans it holds.
-    Text(TextNode, Vec<(usize, Vec<usize>)>),
+    /// `Builder::decos`), each with the spans it holds; and each span's
+    /// style (None for a box standing in the line), for its text shadows.
+    Text(TextNode, Vec<(usize, Vec<usize>)>, Vec<Option<Rc<Computed>>>),
     /// A list item's marker, standing in its first line: a box of no
     /// width outside it, or a shape at its start inside it.
     Marker(Box<Marker>),
@@ -567,6 +569,30 @@ struct Builder<'d, 'a> {
     numbered: Vec<(usize, Option<Numbering>)>,
     /// SVG files used as pictures, styled, by path.
     svg_docs: HashMap<String, Rc<SvgDoc>>,
+    /// Where `::first-letter`s are: by the text whose start is one (a text
+    /// node's, by its address, or a `::before`'s, by the element's), the
+    /// letter's element and how many bytes of the text it takes.
+    letters: RefCell<HashMap<usize, (&'d Element, usize)>>,
+    /// Each `::first-letter` element's text, by its address.
+    letter_text: RefCell<HashMap<usize, String>>,
+}
+
+/// How a search for a first letter goes on.
+enum Letter {
+    /// Nothing yet: on to what follows.
+    Go,
+    /// There is none.
+    Stop,
+    /// The text keyed so (`Builder::letters`) starts with one this long.
+    At(usize, usize),
+}
+
+/// What a search for a first letter has seen: punctuation (and the first
+/// text that held it), and whether inline content.
+struct Seek {
+    punct: generated::Punct,
+    punct_at: Option<(usize, String, bool)>,
+    inline: bool,
 }
 
 const REPLACED: &[&str] = &["img", "svg", "video", "canvas", "iframe"];
@@ -581,8 +607,9 @@ impl<'d> Builder<'d, '_> {
         if let Some(p) = &el.pseudo {
             own.extend(p.decls.iter().cloned());
             let style = Computed::of(parent, &el.t, &own, self.viewport);
-            // With no content, no box: nothing to check.
-            if matches!(style.get("content").map(str::trim), None | Some("none" | "normal")) {
+            // With no content, no box: nothing to check (a first letter's
+            // is the letter).
+            if el.t != "::first-letter" && matches!(style.get("content").map(str::trim), None | Some("none" | "normal")) {
                 return Ok(Rc::new(Computed { display: Show::None, ..style }));
             }
             return self.checked(el, style, &own, parent).map(Rc::new);
@@ -720,7 +747,7 @@ impl<'d> Builder<'d, '_> {
         let ms = Rc::new(self.checked(el, ms, &own, style)?);
         let outside = position != "inside";
         let text_of = |b: &Self, text: String| -> Result<TextNode, String> {
-            let (mut spans, _, _, inlines) = spans(&[Piece::new(text, ms.clone(), &Rc::default())], &b.raised)?;
+            let (mut spans, _, _, inlines, _) = spans(&[Piece::new(text, ms.clone(), &Rc::default())], &b.raised)?;
             // Lines drawn across the item don't reach a marker outside it.
             for s in &mut spans {
                 s.decorations.clear();
@@ -986,8 +1013,7 @@ impl<'d> Builder<'d, '_> {
     }
 
     /// What stops a shown element whatever its declarations: a kind of
-    /// element drawn with the system's look, a `::first-line` or
-    /// `::first-letter` on it.
+    /// element drawn with the system's look, a `::first-line` on it.
     fn element_checked(&self, el: &Element, style: &Computed, own: &[(String, String)]) -> Result<(), String> {
         if let Some(which) = self.generated.firsts.get(&(el as *const Element))
             && matches!(style.display, Show::Block | Show::InlineBlock)
@@ -1002,13 +1028,151 @@ impl<'d> Builder<'d, '_> {
     /// gives.
     fn kids(&self, el: &'d Element, style: &Rc<Computed>, out: &mut Vec<Child<'d>>) -> Result<(), String> {
         if let Some(p) = &el.pseudo {
+            if el.t == "::first-letter" {
+                if let Some(t) = self.letter_text.borrow().get(&(el as *const Element as usize)) {
+                    out.push(Child::Text(Cow::Owned(t.clone()), style.clone()));
+                }
+                return Ok(());
+            }
             let text = generated::text(style.get("content").unwrap_or("normal"), style.quotes.as_deref(), p, &self.tree).map_err(|e| format!("{e}, on {}", describe(el)))?;
             if let Some(t) = text.filter(|t| !t.is_empty()) {
-                out.push(Child::Text(Cow::Owned(t), style.clone()));
+                self.text_child(el as *const Element as usize, Cow::Owned(t), style, out)?;
             }
             return Ok(());
         }
+        // A block container's first letter, wherever in it that is.
+        if let Some(letter) = self.generated.letters.get(&(el as *const Element))
+            && matches!(style.display, Show::Block | Show::InlineBlock)
+        {
+            let mut seek = Seek { punct: generated::Punct::NotStarted, punct_at: None, inline: false };
+            if let Letter::At(key, len) = self.seek(&el.c, self.generated.boxes.get(&(el as *const Element)), style, &mut seek, true)? {
+                self.letters.borrow_mut().insert(key, (letter, len));
+            }
+        }
         self.with_generated(&el.c, self.generated.boxes.get(&(el as *const Element)), style, out)
+    }
+
+    /// A text child, `key` its address: with a first letter in it, that
+    /// as its `::first-letter` element and the rest after it.
+    fn text_child(&self, key: usize, text: Cow<'d, str>, style: &Rc<Computed>, out: &mut Vec<Child<'d>>) -> Result<(), String> {
+        let found = self.letters.borrow().get(&key).copied();
+        let Some((letter, len)) = found.filter(|(_, len)| *len > 0 && *len <= text.len()) else {
+            out.push(Child::Text(text, style.clone()));
+            return Ok(());
+        };
+        self.letter_text.borrow_mut().insert(letter as *const Element as usize, text[..len].to_string());
+        let s = self.style(letter, style, usize::MAX)?;
+        out.push(Child::Element(letter, s));
+        if len < text.len() {
+            out.push(Child::Text(
+                match text {
+                    Cow::Borrowed(t) => Cow::Borrowed(&t[len..]),
+                    Cow::Owned(t) => Cow::Owned(t[len..].to_string()),
+                },
+                style.clone(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Where the first letter of what `nodes` (after `pair`'s `::before`,
+    /// before its `::after`) make is, as Blink finds it
+    /// (`FirstLetterTextLayoutObject`): the first text of the first line,
+    /// through inline elements and, before any inline content, into the
+    /// first block (`top`: blocks are still looked into); passing over what
+    /// isn't shown or is out of the flow; none past a picture, an
+    /// inline-block, a line break, a flex or grid box, or a block with a
+    /// first letter of its own.
+    fn seek(&self, nodes: &'d [DomNode], pair: Option<&'d [Option<Element>; 2]>, parent: &Rc<Computed>, st: &mut Seek, top: bool) -> Result<Letter, String> {
+        let [before, after] = match pair {
+            Some([b, a]) => [b.as_ref(), a.as_ref()],
+            None => [None, None],
+        };
+        if let Some(b) = before {
+            let found = self.seek_generated(b, parent, st, top)?;
+            if !matches!(found, Letter::Go) {
+                return Ok(found);
+            }
+        }
+        for (slot, n) in nodes.iter().enumerate() {
+            let found = match n {
+                DomNode::Text(t) => Self::seek_text(t.as_ptr() as usize, t, parent, st),
+                DomNode::Element(child) => {
+                    let s = self.style(child, parent, slot)?;
+                    self.seek_element(child, &s, st, top)?
+                }
+            };
+            if !matches!(found, Letter::Go) {
+                return Ok(found);
+            }
+        }
+        match after {
+            Some(a) => self.seek_generated(a, parent, st, top),
+            None => Ok(Letter::Go),
+        }
+    }
+
+    /// A `::before` or `::after` in the search for a first letter.
+    fn seek_generated(&self, el: &'d Element, parent: &Rc<Computed>, st: &mut Seek, top: bool) -> Result<Letter, String> {
+        let s = self.style(el, parent, usize::MAX)?;
+        if s.display == Show::None || matches!(s.get("position"), Some("absolute" | "fixed")) {
+            return Ok(Letter::Go);
+        }
+        if s.atomic || !matches!(s.display, Show::Inline | Show::Block | Show::Contents) || (s.display == Show::Block && (st.inline || !top)) {
+            return Ok(Letter::Stop);
+        }
+        let Some(p) = &el.pseudo else { return Ok(Letter::Go) };
+        let text = generated::text(s.get("content").unwrap_or("normal"), s.quotes.as_deref(), p, &self.tree).map_err(|e| format!("{e}, on {}", describe(el)))?.unwrap_or_default();
+        Ok(match Self::seek_text(el as *const Element as usize, &text, &s, st) {
+            Letter::Go if s.display == Show::Block => Letter::Stop,
+            found => found,
+        })
+    }
+
+    /// A text in the search for a first letter, `key` its address.
+    fn seek_text(key: usize, text: &str, style: &Computed, st: &mut Seek) -> Letter {
+        let preserve = matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap);
+        let n = generated::letter_length(text, preserve, &mut st.punct);
+        if n > 0 {
+            st.inline = true;
+            if st.punct == generated::Punct::Started {
+                // Only punctuation so far: the letter is to come.
+                st.punct_at.get_or_insert_with(|| (key, text.to_string(), preserve));
+                return Letter::Go;
+            }
+            // Punctuation in a text before is its first letter alone.
+            return match st.punct_at.take() {
+                Some((k, t, p)) => Letter::At(k, generated::letter_length(&t, p, &mut generated::Punct::NotStarted)),
+                None => Letter::At(key, generated::letter_length(text, preserve, &mut generated::Punct::NotStarted)),
+            };
+        }
+        if st.punct == generated::Punct::Finished { Letter::Stop } else { Letter::Go }
+    }
+
+    /// An element in the search for a first letter, `s` its style.
+    fn seek_element(&self, el: &'d Element, s: &Rc<Computed>, st: &mut Seek, top: bool) -> Result<Letter, String> {
+        let pair = self.generated.boxes.get(&(el as *const Element));
+        if s.display == Show::None || matches!(s.get("position"), Some("absolute" | "fixed")) || s.get("float").is_some_and(|f| f != "none") {
+            return Ok(Letter::Go);
+        }
+        if s.display == Show::Contents {
+            return self.seek(&el.c, pair, s, st, top);
+        }
+        if el.t == "br" || s.atomic || REPLACED.contains(&el.t.as_str()) {
+            return Ok(Letter::Stop);
+        }
+        if s.display == Show::Inline {
+            st.inline = true;
+            return self.seek(&el.c, pair, s, st, false);
+        }
+        // A block: looked into while nothing inline came before it.
+        if s.display != Show::Block || st.inline || !top || el.t == "button" || self.generated.letters.contains_key(&(el as *const Element)) {
+            return Ok(Letter::Stop);
+        }
+        Ok(match self.seek(&el.c, pair, s, st, true)? {
+            Letter::Go => Letter::Stop,
+            found => found,
+        })
     }
 
     /// `nodes`, after the `::before` of `pair` and before its `::after`.
@@ -1040,7 +1204,7 @@ impl<'d> Builder<'d, '_> {
     fn children(&self, nodes: &'d [DomNode], parent: &Rc<Computed>, out: &mut Vec<Child<'d>>) -> Result<(), String> {
         for (slot, n) in nodes.iter().enumerate() {
             match n {
-                DomNode::Text(t) => out.push(Child::Text(Cow::Borrowed(t), parent.clone())),
+                DomNode::Text(t) => self.text_child(t.as_ptr() as usize, Cow::Borrowed(t), parent, out)?,
                 DomNode::Element(el) => {
                     let s = self.style(el, parent, slot)?;
                     match s.display {
@@ -1195,7 +1359,7 @@ impl<'d> Builder<'d, '_> {
             };
             p.atomic.is_none() && (p.br || flow && preserved)
         });
-        let (spans, span_decos, atomics, inlines) = spans(&pieces, &self.raised)?;
+        let (spans, span_decos, atomics, inlines, span_styles) = spans(&pieces, &self.raised)?;
         if !kept && spans.iter().all(|s| s.text.trim().is_empty() && s.before == 0.0 && s.after == 0.0 && s.atomic.is_none()) {
             return Ok(None);
         }
@@ -1212,7 +1376,7 @@ impl<'d> Builder<'d, '_> {
         let node = text_node(spans, inlines, block, first);
         let i = self.items.len();
         let taffy_node = self.taffy.new_leaf_with_context(Style::default(), Measure::Text(i)).map_err(|e| e.to_string())?;
-        self.items.push(Item::new(Kind::Text(node, decos), block.clone(), taffy_node));
+        self.items.push(Item::new(Kind::Text(node, decos, span_styles), block.clone(), taffy_node));
         // The boxes in the lines are drawn with the text.
         for (span, a) in atomics {
             self.atomics.push((i, span, a));
@@ -1467,7 +1631,7 @@ impl<'d> Builder<'d, '_> {
         }
         for c in self.items[i].children.clone() {
             let child = &self.items[c];
-            let Kind::Text(node, decos) = &child.kind else {
+            let Kind::Text(node, decos, _) = &child.kind else {
                 if matches!(child.style.get("position"), Some("absolute" | "fixed")) {
                     continue;
                 }
@@ -1543,7 +1707,7 @@ fn collect_style_elements(dom: &[DomNode], f: &mut dyn FnMut(&str)) {
 
 /// Spans, the boxed inline elements each is in, and the boxes standing in
 /// the line (span, item).
-type Spans = (Vec<display::Span>, Vec<Rc<Vec<usize>>>, Vec<(usize, usize)>, Vec<display::Inline>);
+type Spans = (Vec<display::Span>, Vec<Rc<Vec<usize>>>, Vec<(usize, usize)>, Vec<display::Inline>, Vec<Option<Rc<Computed>>>);
 
 /// Where inline element `e` is in `table`, added (after the element it
 /// is in) if it isn't yet.
@@ -1566,6 +1730,7 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
     let mut out: Vec<display::Span> = Vec::new();
     let mut decos: Vec<Rc<Vec<usize>>> = Vec::new();
     let mut boxes: Vec<Option<usize>> = Vec::new();
+    let mut styles: Vec<Option<Rc<Computed>>> = Vec::new();
     let mut inlines = Vec::new();
     let mut seen = HashMap::new();
     // Whether the text so far ends in collapsible space (or is empty).
@@ -1587,6 +1752,7 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
             });
             decos.push(p.decos.clone());
             boxes.push(Some(a));
+            styles.push(None);
             after_space &= p.marker;
             continue;
         }
@@ -1680,6 +1846,7 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
         });
         decos.push(p.decos.clone());
         boxes.push(None);
+        styles.push(Some(p.style.clone()));
     }
     // Space at the end of the run collapses away too.
     if let Some(last) = out.iter_mut().rev().find(|s| !s.text.is_empty()) {
@@ -1701,8 +1868,10 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
     decos.retain(|_| *k.next().unwrap());
     let mut k = keep.iter();
     boxes.retain(|_| *k.next().unwrap());
+    let mut k = keep.iter();
+    styles.retain(|_| *k.next().unwrap());
     let atomics = boxes.iter().enumerate().filter_map(|(span, a)| a.map(|a| (span, a))).collect();
-    Ok((out, decos, atomics, inlines))
+    Ok((out, decos, atomics, inlines, styles))
 }
 
 fn capitalize(s: &str) -> String {
@@ -1721,7 +1890,7 @@ fn capitalize(s: &str) -> String {
 
 /// How big a text item is, laid out as `known` and `available` allow.
 fn measure_text(text: &mut Text, item: &Item, known: Size<Option<f32>>, available: Size<AvailableSpace>) -> Size<f32> {
-    let Kind::Text(node, _) = &item.kind else { return Size::ZERO };
+    let Kind::Text(node, ..) = &item.kind else { return Size::ZERO };
     // At its narrowest, a box in the text is at its narrowest too.
     let narrowest;
     let node = if known.width.is_none() && available.width == AvailableSpace::MinContent && node.spans.iter().any(|s| s.atomic.is_some_and(|a| a.min_width < a.width)) {
@@ -1756,7 +1925,7 @@ fn measure_text(text: &mut Text, item: &Item, known: Size<Option<f32>>, availabl
 /// that isn't known, as Chromium has it for a box across the flow of the
 /// one it is in; within it, as long as the text needs (fit-content).
 fn measure_vertical(text: &mut Text, item: &Item, viewport: (f32, f32), known: Size<Option<f32>>, available: Size<AvailableSpace>, axis: taffy::RequestedAxis) -> Size<f32> {
-    let Kind::Text(node, _) = &item.kind else { return Size::ZERO };
+    let Kind::Text(node, ..) = &item.kind else { return Size::ZERO };
     let wraps = item.style.white_space.wraps();
     // Lengths of text are LayoutUnits, rounded up to 1/64 px. It shows
     // where the lines start at the bottom (sideways-lr, or turned).
@@ -1914,6 +2083,8 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
         lists: HashMap::new(),
         numbered: Vec::new(),
         svg_docs: HashMap::new(),
+        letters: RefCell::default(),
+        letter_text: RefCell::default(),
     };
     b.taffy.disable_rounding();
     MEMO.with(|m| m.borrow_mut().next_frame());
@@ -1972,7 +2143,7 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
         let min = if fluid(&b.items[a].style) { None } else { Some(lay_atomic(&mut b, text, a, AvailableSpace::MinContent, None)?.width) };
         let mut atomic = lay_atomic(&mut b, text, a, AvailableSpace::MaxContent, None)?;
         atomic.min_width = min.unwrap_or(0.0).min(atomic.width);
-        if let Kind::Text(node, _) = &mut b.items[t].kind {
+        if let Kind::Text(node, ..) = &mut b.items[t].kind {
             node.spans[span].atomic = Some(atomic);
         }
     }
@@ -1992,7 +2163,7 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
     for &k in order.iter().rev() {
         let (t, span, a) = b.atomics[k];
         let line = b.taffy.layout(b.items[t].node).map_err(|e| e.to_string())?.size.width;
-        let Kind::Text(node, _) = &b.items[t].kind else { continue };
+        let Kind::Text(node, ..) = &b.items[t].kind else { continue };
         let Some(was) = node.spans[span].atomic else { continue };
         let fluid = fluid(&b.items[a].style);
         if !fluid && was.width <= line + 0.01 {
@@ -2009,7 +2180,7 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
         let mut atomic = lay_atomic(&mut b, text, a, AvailableSpace::Definite(line), tall)?;
         atomic.min_width = was.min_width;
         if atomic != was {
-            if let Kind::Text(node, _) = &mut b.items[t].kind {
+            if let Kind::Text(node, ..) = &mut b.items[t].kind {
                 node.spans[span].atomic = Some(atomic);
             }
             b.taffy.mark_dirty(b.items[t].node).map_err(|e| e.to_string())?;
@@ -2030,7 +2201,7 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
                 Kind::Picture(_) => "img (svg)".to_string(),
                 Kind::Marker(_) => "marker".to_string(),
                 Kind::Canvas(..) => "canvas".to_string(),
-                Kind::Text(n, _) => format!("text {:?}", n.spans.iter().map(|s| s.text.as_str()).collect::<String>().chars().take(30).collect::<String>()),
+                Kind::Text(n, ..) => format!("text {:?}", n.spans.iter().map(|s| s.text.as_str()).collect::<String>().chars().take(30).collect::<String>()),
             };
             let s = &item.style;
             eprintln!(
@@ -2058,7 +2229,7 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
     let mut boxes = HashMap::new();
     for &(t, span, a) in &b.atomics {
         let lt = *b.taffy.layout(b.items[t].node).map_err(|e| e.to_string())?;
-        let Kind::Text(node, _) = &b.items[t].kind else { continue };
+        let Kind::Text(node, ..) = &b.items[t].kind else { continue };
         let area = vello::kurbo::Rect::new(lt.location.x as f64, lt.location.y as f64, (lt.location.x + lt.size.width) as f64, (lt.location.y + lt.size.height) as f64);
         let placed = paint::placed(&b.items[t].style, node, area);
         if let Some((_, r)) = text.boxes(&placed).into_iter().find(|(s, _)| *s == span) {
@@ -2290,7 +2461,7 @@ fn leaf(text: &mut Text, items: &[Item], viewport: (f32, f32), inputs: taffy::La
     // flex or grid line aligns by (not by its bottom edge).
     if let (Some(i), taffy::RunMode::PerformLayout) = (run, inputs.run_mode)
         && !items[i].style.writing.vertical()
-        && let Kind::Text(node, _) = &items[i].kind
+        && let Kind::Text(node, ..) = &items[i].kind
     {
         let placed = paint::placed(&items[i].style, node, vello::kurbo::Rect::new(0.0, 0.0, out.size.width as f64, out.size.height as f64));
         if let Some((first, last)) = text.baselines(&placed) {
@@ -2317,7 +2488,7 @@ fn baseline(b: &Builder, text: &mut Text, a: usize) -> Result<Option<f32>, Strin
     }
     fn find(b: &Builder, text: &mut Text, i: usize, last: bool) -> Result<Option<f64>, String> {
         let item = &b.items[i];
-        if let Kind::Text(node, _) = &item.kind {
+        if let Kind::Text(node, ..) = &item.kind {
             let l = b.taffy.layout(item.node).map_err(|e| e.to_string())?;
             let placed = paint::placed(&item.style, node, vello::kurbo::Rect::new(0.0, 0.0, l.size.width as f64, l.size.height as f64));
             return Ok(text.baselines(&placed).map(|(first, end)| if last { end } else { first }));
@@ -2688,6 +2859,47 @@ mod tests {
     }
 
     #[test]
+    fn first_letters() {
+        let spans = |css: &str, body: &str| -> Result<String, String> {
+            let mut text = Text::default();
+            let assets = Assets::new(PathBuf::from("/nonexistent"));
+            let json = format!(r##"[{{"t":"style","c":["{css}"]}},{body}]"##);
+            lower(&dom(&json), &mut text, &assets, &Styles::default(), 400.0, 200.0).map(|nodes| {
+                fn walk(nodes: &[Node], out: &mut Vec<String>) {
+                    for n in nodes {
+                        match n {
+                            Node::Group(g) => walk(&g.children, out),
+                            // Each span, red ones marked.
+                            Node::Text(t) => out.extend(t.spans.iter().map(|s| if s.color.as_deref() == Some("#ff0000ff") { format!("[{}]", s.text) } else { s.text.clone() })),
+                            _ => {}
+                        }
+                    }
+                }
+                let mut out = Vec::new();
+                walk(&nodes, &mut out);
+                out.join("|")
+            })
+        };
+        let red = "p::first-letter, div::first-letter, li::first-letter{color:red}";
+        // With the punctuation around it (the spaces before it collapse).
+        assert_eq!(spans(red, r##"{"t":"p","c":[" \u201cHi.\u201d there"]}"##).unwrap(), "[\u{201c}H]|i.\u{201d} there");
+        // Through a span, into the first block (not the second), in what ::before adds.
+        assert_eq!(spans(".o::first-letter{color:red}", r##"{"t":"div","a":{"className":"o"},"c":[{"t":"p","c":[{"t":"b","c":["ab"]}]},{"t":"p","c":["cd"]}]}"##).unwrap(), "[a]|b|cd");
+        assert_eq!(spans(&format!("{red} p::before{{content:'xy'}}"), r##"{"t":"p","c":["z"]}"##).unwrap(), "[x]|y|z");
+        // None in a flex box, after an inline-block or a line break, or
+        // past text before a block.
+        assert_eq!(spans(red, r##"{"t":"div","s":{"display":"flex"},"c":["ab"]}"##).unwrap(), "ab");
+        assert!(!spans(red, r##"{"t":"p","c":[{"t":"span","s":{"display":"inline-block"},"c":["x"]},"ab"]}"##).unwrap().contains('['));
+        assert!(!spans(red, r##"{"t":"p","c":[{"t":"br"},"ab"]}"##).unwrap().contains('['));
+        assert_eq!(spans(".o::first-letter{color:red}", r##"{"t":"div","a":{"className":"o"},"c":[" ",{"t":"span"}," ",{"t":"p","c":["b"]}]}"##).unwrap(), "b");
+        // Each list item's (after its marker).
+        assert_eq!(spans(red, r##"{"t":"ul","c":[{"t":"li","c":["ab"]},{"t":"li","c":["cd"]}]}"##).unwrap(), "\u{fffc}|[a]|b|\u{fffc}|[c]|d");
+        // What Chromium passes over there, and what stops.
+        assert_eq!(spans("p::first-letter{color:red;display:block;position:absolute}", r##"{"t":"p","c":["ab"]}"##).unwrap(), "[a]|b");
+        assert!(spans("p::first-letter{float:left}", r##"{"t":"p","c":["ab"]}"##).unwrap_err().contains("float"));
+    }
+
+    #[test]
     fn generated_content() {
         let all = |json: &str| {
             let mut text = Text::default();
@@ -2730,7 +2942,7 @@ mod tests {
         // What ngm can't draw stops.
         assert!(all(&sheet(".a::before{content:counter(x, hebrew)}", el)).unwrap_err().contains("hebrew"));
         assert!(all(&sheet(".a{counter-reset:var(--n)} .a::before{content:counter(x)}", el)).unwrap_err().contains("var(--n)"));
-        assert!(all(&sheet(".a::first-letter{color:red}", el)).unwrap_err().contains("::first-letter"));
+        assert!(all(&sheet(".a::first-line{color:red}", el)).unwrap_err().contains("::first-line"));
         assert!(all(&sheet(".a::before{content:'';float:left}", el)).unwrap_err().contains("float"));
         // ...but not what isn't a box.
         assert!(all(&sheet(".a::before{content:none;float:left}", el)).is_ok());
@@ -2803,7 +3015,7 @@ mod tests {
     #[test]
     fn whitespace_collapses() {
         let s = |t: &str| Piece::new(t.into(), Rc::new(Computed::root()), &Rc::default());
-        let (out, _, _, _) = spans(&[s("  a \n b "), s(" c  ")], &HashMap::new()).unwrap();
+        let (out, ..) = spans(&[s("  a \n b "), s(" c  ")], &HashMap::new()).unwrap();
         let texts: Vec<&str> = out.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(texts, ["a b ", "c"]);
     }

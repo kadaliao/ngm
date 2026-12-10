@@ -1897,7 +1897,7 @@ impl Lowering<'_, '_> {
             self.marker(item, m, (x, y), out);
             return Ok(());
         }
-        if let Kind::Text(node, decos) = &item.kind {
+        if let Kind::Text(node, decos, _) = &item.kind {
             let b = KRect::new(x, y, x + w, y + h);
             if item.style.writing.vertical() {
                 return self.vertical_text(item, node, b, out);
@@ -2334,7 +2334,7 @@ impl Lowering<'_, '_> {
         let item = &self.items[i];
         let l = *self.taffy.layout(item.node).map_err(|e| e.to_string())?;
         let ((x, y), w, h) = (self.location(i, &l), l.size.width as f64, l.size.height as f64);
-        if let Kind::Text(node, _) = &item.kind {
+        if let Kind::Text(node, ..) = &item.kind {
             let mut solid = node.clone();
             for s in solid.spans.iter_mut().filter(|s| !s.hidden) {
                 s.color = Some("#000000ff".into());
@@ -2546,6 +2546,43 @@ impl Lowering<'_, '_> {
         }
         let n = placed(s, node, b);
         if shadows {
+            // Each span's shadows are its own (in its color, by its
+            // font's size); where they are all the block's, its spans go
+            // together.
+            let styles = match &item.kind {
+                Kind::Text(_, _, styles) if styles.len() == n.spans.len() => &styles[..],
+                _ => &[],
+            };
+            let own = |st: &Computed| Rc::ptr_eq(&st.text_shadows, &s.text_shadows) && (st.color == s.color || st.text_shadows.iter().all(|sh| sh.color.is_some()));
+            if styles.iter().flatten().all(|st| st.text_shadows.is_empty() || own(st)) {
+                self.text_shadows(&n, s, out);
+            } else {
+                let mut groups: Vec<(&Rc<Computed>, Vec<usize>)> = Vec::new();
+                for (i, st) in styles.iter().enumerate() {
+                    let Some(st) = st.as_ref().filter(|st| !st.text_shadows.is_empty()) else { continue };
+                    match groups.iter_mut().find(|(g, _)| Rc::ptr_eq(&g.text_shadows, &st.text_shadows) && g.color == st.color && g.font_size == st.font_size) {
+                        Some((_, members)) => members.push(i),
+                        None => groups.push((st, vec![i])),
+                    }
+                }
+                for (st, members) in groups {
+                    let mut only = n.clone();
+                    for (_, span) in only.spans.iter_mut().enumerate().filter(|(i, _)| !members.contains(i)) {
+                        span.hidden = true;
+                        span.color = Some("#00000000".into());
+                        span.stroke = None;
+                        span.decorations.clear();
+                    }
+                    self.text_shadows(&only, st, out);
+                }
+            }
+        }
+        out.push(Node::Text(n));
+    }
+
+    /// The shadows of text `n` that `s` gives, under where it is drawn.
+    fn text_shadows(&self, n: &TextNode, s: &Computed, out: &mut Vec<Node>) {
+        {
             let u = s.units(self.viewport);
             for sh in s.text_shadows.iter().rev() {
                 let px = |l: &Length| l.px(&u, 0.0).unwrap_or(0.0) as f64;
@@ -2581,7 +2618,6 @@ impl Lowering<'_, '_> {
                 }
             }
         }
-        out.push(Node::Text(n));
     }
 
     fn outer_shadows(&self, s: &Computed, u: &Units, bx: KRect, r: &Radii, out: &mut Vec<Node>) {

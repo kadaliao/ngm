@@ -1,7 +1,7 @@
 //! Generated content: the boxes `::before` and `::after` add to an
 //! element when they are given `content`, the quotation marks in them
-//! (`<q>`'s too), and the elements `::first-line` and `::first-letter`
-//! rules style (which ngm can't draw yet).
+//! (`<q>`'s too), the `::first-letter` of an element a rule styles, and
+//! the elements `::first-line` rules style (which ngm can't draw yet).
 //!
 //! Before the page is laid out, each element's pseudo-elements are
 //! cascaded and those with `content` made into elements of their own
@@ -58,8 +58,12 @@ pub struct Generated {
     pub boxes: HashMap<*const Element, [Option<Element>; 2]>,
     /// The page's body's.
     pub body: [Option<Element>; 2],
-    /// Elements a `::first-line` or `::first-letter` rule styles, and which.
+    /// Elements a `::first-line` rule styles.
     pub firsts: HashMap<*const Element, &'static str>,
+    /// For each element a `::first-letter` rule styles, the element its
+    /// first letter goes in (tag `::first-letter`, no children: the
+    /// builder finds the letter as the page is laid out).
+    pub letters: HashMap<*const Element, Element>,
     /// For each list item, the counters its `::marker` reads (where they
     /// are counted).
     pub markers: HashMap<*const Element, Scope>,
@@ -293,14 +297,23 @@ impl Walk<'_, '_> {
                 Some(Value::String(l)) => Some(l.as_str()),
                 _ => lang,
             };
-            for (k, pe) in [PseudoElement::FirstLine, PseudoElement::FirstLetter].into_iter().enumerate() {
-                if self.firsts[k] && !self.styles.cascade_pseudo(self.tree, node, pe).is_empty() {
-                    self.out.firsts.insert(el as *const Element, ["::first-line", "::first-letter"][k]);
+            if self.firsts[0] && !self.styles.cascade_pseudo(self.tree, node, PseudoElement::FirstLine).is_empty() {
+                self.out.firsts.insert(el as *const Element, "::first-line");
+            }
+            let of = (self.describe)(el);
+            if self.firsts[1] {
+                // Only what Chromium applies to a first letter (its
+                // `valid_for_first_letter` properties): `display`,
+                // `position` and the like are passed over.
+                let decls: Vec<(String, String)> = self.styles.cascade_pseudo(self.tree, node, PseudoElement::FirstLetter).into_iter().filter(|(k, _)| for_first_letter(k)).collect();
+                if !decls.is_empty() {
+                    let pseudo = Pseudo { decls, origin: node, of: of.clone(), quotes: None, counters: None };
+                    let letter = Element { t: "::first-letter".into(), s: Map::new(), a: Map::new(), c: Vec::new(), v: None, pseudo: Some(Box::new(pseudo)) };
+                    self.out.letters.insert(el as *const Element, letter);
                 }
             }
             let boxes = !NO_BOXES.contains(&tag.as_str());
             let q = tag == "q";
-            let of = (self.describe)(el);
             let before = if boxes { self.make(node, &of, PseudoElement::Before, q, lang, id, shown)? } else { None };
             self.walk(&el.c, lang, id, shown)?;
             let after = if boxes { self.make(node, &of, PseudoElement::After, q, lang, id, shown)? } else { None };
@@ -433,6 +446,104 @@ impl Walk<'_, '_> {
         let pseudo = Pseudo { decls, origin: node, of: of.to_string(), quotes, counters };
         Ok(Some(Element { t: format!("::{}", name(pe)), s: Map::new(), a: Map::new(), c: Vec::new(), v: None, pseudo: Some(Box::new(pseudo)) }))
     }
+}
+
+/// How far a first letter has got through the punctuation before it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Punct {
+    NotStarted,
+    Started,
+    Finished,
+}
+
+/// How many bytes of `text` its first letter takes, as Blink counts them
+/// (`FirstLetterLength`): the spaces before it (which the line's start
+/// collapses), punctuation before it with spaces between, a letter (a
+/// character and what combines with it), and punctuation after it other
+/// than opening brackets and dashes. 0 for none: only spaces, or a space
+/// where the letter would be. `state` carries punctuation seen in text
+/// before (a text that is only punctuation leaves it `Started`).
+pub fn letter_length(text: &str, preserve_breaks: bool, state: &mut Punct) -> usize {
+    use icu_properties::{CodePointMapData, props::GeneralCategory as G};
+    let gc = |c: char| CodePointMapData::<G>::new().get(c);
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let at = |i: usize| chars.get(i).map_or(text.len(), |c| c.0);
+    let space = |c: char| {
+        let any = c.is_ascii_whitespace() || (!c.is_ascii() && c.is_whitespace());
+        (if preserve_breaks { any && !matches!(c, '\n' | '\r') } else { any }) || c == '\u{a0}'
+    };
+    let preceding = |c: char| matches!(gc(c), G::ConnectorPunctuation | G::DashPunctuation | G::OpenPunctuation | G::ClosePunctuation | G::InitialPunctuation | G::FinalPunctuation | G::OtherPunctuation);
+    let following = |c: char| matches!(gc(c), G::ConnectorPunctuation | G::ClosePunctuation | G::InitialPunctuation | G::FinalPunctuation | G::OtherPunctuation);
+    let typographic_space = |c: char| gc(c) == G::SpaceSeparator && c != '\u{3000}';
+    // A character and what goes with it: combining marks, a joiner and
+    // what it joins, an emoji's skin tone.
+    let cluster = |mut i: usize| {
+        i += 1;
+        while let Some(&(_, c)) = chars.get(i) {
+            if matches!(gc(c), G::NonspacingMark | G::SpacingMark | G::EnclosingMark) || ('\u{1f3fb}'..='\u{1f3ff}').contains(&c) {
+                i += 1;
+            } else if c == '\u{200d}' {
+                i += 2;
+            } else {
+                break;
+            }
+        }
+        i.min(chars.len())
+    };
+    if chars.is_empty() {
+        return 0;
+    }
+    let mut i = 0;
+    if *state == Punct::NotStarted {
+        while i < chars.len() && space(chars[i].1) {
+            i += 1;
+        }
+        if i == chars.len() {
+            return 0;
+        }
+    }
+    while i < chars.len() && (preceding(chars[i].1) || (*state == Punct::Started && typographic_space(chars[i].1))) {
+        i = cluster(i);
+        *state = Punct::Started;
+    }
+    if i == chars.len() && *state == Punct::Started {
+        return text.len();
+    }
+    *state = Punct::Finished;
+    if space(chars[i].1) || matches!(chars[i].1, '\n' | '\r') {
+        return 0;
+    }
+    i = cluster(i);
+    let mut j = i;
+    while j < chars.len() {
+        let c = chars[j].1;
+        if typographic_space(c) && !matches!(c, ' ' | '\u{a0}' | '\u{1361}' | '\u{10100}' | '\u{10101}' | '\u{1039f}' | '\u{1091f}') {
+            j = cluster(j);
+        } else if following(c) {
+            j = cluster(j);
+            i = j;
+        } else {
+            break;
+        }
+    }
+    at(i)
+}
+
+/// Whether Chromium applies property `name` (camelCase) to a
+/// `::first-letter`: fonts, colors, backgrounds, borders, margins,
+/// padding, decorations, text spacing and shadows, `float`, `opacity`,
+/// `vertical-align`, `initial-letter`; and custom properties.
+fn for_first_letter(name: &str) -> bool {
+    const PREFIXES: &[&str] = &["font", "background", "border", "margin", "padding", "textDecoration", "textUnderline", "webkitBorder", "--"];
+    const OTHERS: &[&str] = &[
+        "color", "webkitFontSmoothing", "boxShadow", "float", "cssFloat", "initialLetter", "letterSpacing", "lineHeight", "opacity",
+        "textJustify", "textShadow", "textTransform", "verticalAlign", "visibility", "wordSpacing",
+    ];
+    // Of the paddings, Chromium has the physical ones only.
+    if name.starts_with("padding") {
+        return matches!(name, "padding" | "paddingTop" | "paddingRight" | "paddingBottom" | "paddingLeft");
+    }
+    PREFIXES.iter().any(|p| name.starts_with(p)) || OTHERS.contains(&name)
 }
 
 /// A piece of a `content` value.
@@ -729,6 +840,29 @@ fn quote_pairs(v: &str) -> Result<Vec<(String, String)>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_letters() {
+        let len = |t: &str| letter_length(t, false, &mut Punct::NotStarted);
+        assert_eq!(len("Hello"), 1);
+        // Spaces before it, quotes and dots around it.
+        assert_eq!(len("  “Hi"), "  “H".len());
+        assert_eq!(len("\"A.\" said"), 4);
+        // Not an opening bracket or a dash after it; a combining mark is part of it.
+        assert_eq!(len("A(b)"), 1);
+        assert_eq!(len("A-b"), 1);
+        assert_eq!(len("e\u{301}x"), 3);
+        // None: only spaces, a space after punctuation, nothing at all.
+        assert_eq!(len("   "), 0);
+        assert_eq!(len("( x"), 3);
+        assert_eq!(len("(\tx"), 0);
+        assert_eq!(len(""), 0);
+        // Punctuation alone carries on into the next text.
+        let mut state = Punct::NotStarted;
+        assert_eq!(letter_length("“", false, &mut state), "“".len());
+        assert_eq!(state, Punct::Started);
+        assert_eq!(letter_length("Ab", false, &mut state), 1);
+    }
 
     #[test]
     fn content_parts() {
