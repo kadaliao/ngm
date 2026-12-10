@@ -12,6 +12,7 @@
 pub mod css;
 mod generated;
 mod list;
+mod marker;
 mod paint;
 pub mod select;
 pub mod sheet;

@@ -35,6 +35,7 @@ import { Stacked } from "./Stacked";
 import { CanvasStroke } from "./CanvasStroke";
 import { Counters } from "./Counters";
 import { Inner } from "./Inner";
+import { Markers } from "./Markers";
 import { Decorations } from "./Decorations";
 import { Compositing } from "./Compositing";
 import { Dense } from "./Dense";
@@ -84,6 +85,7 @@ export const Root = () => (
     <Composition id="CanvasStroke" component={CanvasStroke} durationInFrames={30} fps={30} width={1280} height={720} />
     <Composition id="Counters" component={Counters} durationInFrames={30} fps={30} width={1280} height={720} />
     <Composition id="Inner" component={Inner} durationInFrames={30} fps={30} width={1280} height={720} />
+    <Composition id="Markers" component={Markers} durationInFrames={30} fps={30} width={1280} height={720} />
     <Composition id="Decorations" component={Decorations} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Typography" component={Typography} durationInFrames={90} fps={30} width={1920} height={1080} />
   </>

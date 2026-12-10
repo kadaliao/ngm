@@ -157,6 +157,11 @@ pixel. The current difference for each is in
   clip paths, masks, `<use>`, `<symbol>` and `<image>`; what `url(#id)`
   and `<use>` name can be in another `<svg>` of the page (a hidden one
   of defs too), as in Chromium.
+- Markers (arrowheads, dots at vertices) on paths, lines, polylines and
+  polygons: turned with the path (`orient="auto"`,
+  `auto-start-reverse`, an angle), scaled by the stroke or in user
+  units, cut to their box or not, `context-fill` and `context-stroke`
+  (in what a `<use>` draws too), `paint-order: markers`.
 - Text with `<tspan>`s, each placed (`x`, `y`, `dx`, `dy`: lines,
   superscripts) or not, `text-anchor` and `dominant-baseline`, with its
   font's features (`tabular-nums`…) and variation settings.
@@ -234,8 +239,9 @@ core API and doesn't follow it further. None is drawn wrong instead.
 **SVG**
 
 - `<textPath>`, each character placed on its own (`x="1 2 3"`, `rotate`),
-  `textLength`, `<foreignObject>`, markers,
-  a stroke or text filled with a `<pattern>`, SVG's own animations
+  `textLength`, `<foreignObject>`,
+  a stroke or text filled with a `<pattern>`, `context-fill` or
+  `context-stroke` taken from a gradient or pattern, SVG's own animations
   (`<animate>`).
 - Filter primitives ngm doesn't draw (lighting, displacement, an
   `feFuncA` that makes the transparent visible) or combines differently
@@ -290,7 +296,7 @@ core API and doesn't follow it further. None is drawn wrong instead.
 | `::before`, `::after`, list markers | [`Generated.tsx`](../bench/remotion/src/Generated.tsx), [`Lists.tsx`](../bench/remotion/src/Lists.tsx), [`Counters.tsx`](../bench/remotion/src/Counters.tsx) |
 | The composition's own layout | [`Stage.tsx`](../bench/remotion/src/Stage.tsx) |
 | Pictures, SVG files as backgrounds | [`Pictures.tsx`](../bench/remotion/src/Pictures.tsx), [`Patterns.tsx`](../bench/remotion/src/Patterns.tsx) |
-| Inline SVG, patterns, noise, SVG filters on boxes | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx), [`Tiles.tsx`](../bench/remotion/src/Tiles.tsx), [`Grain.tsx`](../bench/remotion/src/Grain.tsx), [`Filtered.tsx`](../bench/remotion/src/Filtered.tsx), [`Transfers.tsx`](../bench/remotion/src/Transfers.tsx), [`Morphology.tsx`](../bench/remotion/src/Morphology.tsx), [`Tspans.tsx`](../bench/remotion/src/Tspans.tsx), [`Chains.tsx`](../bench/remotion/src/Chains.tsx), [`Stacked.tsx`](../bench/remotion/src/Stacked.tsx), [`Inner.tsx`](../bench/remotion/src/Inner.tsx) |
+| Inline SVG, patterns, noise, SVG filters on boxes | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx), [`Tiles.tsx`](../bench/remotion/src/Tiles.tsx), [`Grain.tsx`](../bench/remotion/src/Grain.tsx), [`Filtered.tsx`](../bench/remotion/src/Filtered.tsx), [`Transfers.tsx`](../bench/remotion/src/Transfers.tsx), [`Morphology.tsx`](../bench/remotion/src/Morphology.tsx), [`Tspans.tsx`](../bench/remotion/src/Tspans.tsx), [`Chains.tsx`](../bench/remotion/src/Chains.tsx), [`Stacked.tsx`](../bench/remotion/src/Stacked.tsx), [`Inner.tsx`](../bench/remotion/src/Inner.tsx), [`Markers.tsx`](../bench/remotion/src/Markers.tsx) |
 | Canvas | [`Canvas.tsx`](../bench/remotion/src/Canvas.tsx), [`CanvasText.tsx`](../bench/remotion/src/CanvasText.tsx), [`CanvasImages.tsx`](../bench/remotion/src/CanvasImages.tsx), [`CanvasFilters.tsx`](../bench/remotion/src/CanvasFilters.tsx), [`CanvasShadows.tsx`](../bench/remotion/src/CanvasShadows.tsx), [`CanvasPatterns.tsx`](../bench/remotion/src/CanvasPatterns.tsx), [`CanvasStroke.tsx`](../bench/remotion/src/CanvasStroke.tsx) |
 | Video, sound, video frames on a canvas | [`bench/media`](../bench/media) (`./make-assets.sh` makes its files) |
 | Data, `fetch`, `calculateMetadata`, charts | [`bench/data`](../bench/data) |

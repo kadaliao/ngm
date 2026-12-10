@@ -122,7 +122,7 @@ nothing in a video.
 | Form controls; a `<button>` with no background or border of its own | a `<div>` styled as the control, or the button with its own background or border |
 | `font-family: -apple-system` alone | `system-ui` (headless Chromium doesn't know `-apple-system` either) |
 | `counter-reset` of `list-item`, counter styles beyond decimal, roman, alpha and greek, `::first-letter`, `::first-line`, `hyphens: auto` | a counter of your own, the number as text, a `<span>` around the letter |
-| SVG `<textPath>`, a position for each character (`x="1 2 3"`, `rotate`), `textLength`, `<foreignObject>`, markers, `<animate>` | a `<tspan>` (or `<text>`) for each piece, HTML placed over the `<svg>`, arrowheads as `<path>`s, attributes from the frame |
+| SVG `<textPath>`, a position for each character (`x="1 2 3"`, `rotate`), `textLength`, `<foreignObject>`, `<animate>`; `context-fill` from a gradient | a `<tspan>` (or `<text>`) for each piece, HTML placed over the `<svg>`, attributes from the frame; the marker's own gradient |
 | SVG filters with lighting or displacement; `filter: url(#a) blur(2px)` on an element inside an `<svg>` | blurs, `feDropShadow`, `feColorMatrix`, `feComponentTransfer`, `feMorphology`, `feTurbulence`; one filter on the element and the other on a wrapper |
 | Canvas `strokeText` after `setLineDash`, `getImageData`, `toDataURL` | a solid stroke, or text in HTML with `-webkit-text-stroke`; values kept in the code instead of read back |
 | WebGL, three.js, Lottie | not in ngm: tell the user; such a video needs a renderer with a browser, such as Remotion |

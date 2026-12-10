@@ -248,6 +248,7 @@ way are fine; update the table.
 | CanvasStroke | bench/remotion | 0 | 0.63 | 0.63 |
 | Counters | bench/remotion | 0 | 0.24 | 0.24 |
 | Inner | bench/remotion | 0 | 0.16 | 0.16 |
+| Markers | bench/remotion | 0 | 0.19 | 0.20 |
 
 By default the largest are Dense and Cards: a filter over the whole
 frame folded into the colors, gradients from samples, the whole frame
@@ -909,7 +910,7 @@ machine are noise: look at `uptime` first.
   from where its start goes, along how its position grows there
   (`Lower::paint`). Drawn from the ends mapped, Pictures' logo was up to
   25/255 off toward its corners.
-  What svg.rs doesn't draw (`<textPath>`, `<foreignObject>`, markers,
+  What svg.rs doesn't draw (`<textPath>`, `<foreignObject>`,
   `<animate>`, clipping with text) stops the render;
   what Chromium doesn't draw either (`<defs>`, `<title>`, unknown
   elements) is passed over.
@@ -924,6 +925,30 @@ machine are noise: look at `uptime` first.
   Dashes start where SVG says a shape's path starts: a rounded rect's on
   its top edge after the corner (kurbo's starts a corner earlier, so its
   path is written out), a circle's at three o'clock.
+- **Markers are placed as Blink places them** (`marker.rs`; `svg.rs`
+  `Lower::markers`), from its source (`SVGMarkerDataBuilder`) and
+  measured. One goes at every vertex of a path, line, polyline or
+  polygon (Chromium puts none on rects, circles or ellipses): the first a
+  start marker, the last an end marker, the rest mid markers, a `Z` a
+  vertex where its subpath began. Path data is read as Blink normalizes
+  it for them: an arc is one piece with its tangents at its ends (kurbo
+  draws it in several, whose joints would be vertices). With
+  `orient="auto"` a marker points the way out at a subpath's start, the
+  way in at its end and halfway between elsewhere, a closed subpath's
+  first and last bisected with its closing side; a piece of no length
+  points along x. The content is placed so its reference point (refX,
+  refY through the viewBox's fit) is on the vertex, turned, scaled by
+  the stroke's width (with no stroke too; not in `userSpaceOnUse`), and
+  cut to markerWidth by markerHeight (3 unless given: the box, not the
+  viewBox) unless its overflow is `visible` (`auto` cuts too); with a
+  box of no area the viewBox isn't fitted. It inherits from the
+  `<marker>`, not the shape, and `context-fill` and `context-stroke` in
+  it are the shape's paints (in what a `<use>` draws, the `<use>`'s;
+  elsewhere none; a gradient or pattern there stops the render).
+  `marker` is CSS's shorthand only: as an attribute it is nothing. A
+  marker from an `<svg>` that isn't shown, or on a shape that isn't
+  visible, isn't drawn. Markers go after the stroke, or where
+  `paint-order` puts them, inside the shape's opacity, clip and filter.
 - **Numbers in an SVG are read as CSS reads them, exponents too**
   (`svg.rs` `number`): JavaScript writes `Math.sin(Math.PI) * r` as
   `1.2246467991473532e-16`, and a transform holding it stopped the

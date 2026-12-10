@@ -11,7 +11,7 @@ use vello::kurbo::{Affine, BezPath, Circle, Ellipse, Line, ParamCurveArclen, Poi
 use std::cell::{Cell, RefCell};
 
 use super::css::{self, Rgba};
-use super::{DomNode, Element};
+use super::{marker, DomNode, Element};
 use crate::display::{Clip, Effect, Group, Morph, Node, Paint, Span, Style, TextNode, TextStroke, Transfer};
 use crate::noise::{Made, Picture, Turbulence};
 use crate::text::Text;
@@ -152,6 +152,11 @@ struct Paints {
     miter: f64,
     /// `paint-order` puts the stroke under the fill.
     stroke_first: bool,
+    /// Where `paint-order` puts the markers: before the fill and stroke
+    /// (0), between them (1) or after (2).
+    markers_at: usize,
+    /// marker-start, marker-mid and marker-end: what each names.
+    markers: [Option<String>; 3],
     /// `visibility` (inherited; a child can show itself again).
     visible: bool,
     color: Rgba,
@@ -181,6 +186,31 @@ pub fn path_data(d: &str) -> BezPath {
         .unwrap_or_default()
 }
 
+/// `paint-order`: whether the stroke goes under the fill, and where the
+/// markers go among the two (0 before, 1 between, 2 after). None for a
+/// value Chromium drops.
+fn paint_order(v: &str) -> Option<(bool, usize)> {
+    let words: Vec<&str> = v.split_whitespace().collect();
+    if words == ["normal"] {
+        return Some((false, 2));
+    }
+    let known = ["fill", "stroke", "markers"];
+    if words.is_empty() || words.len() > 3 || words.iter().any(|w| !known.contains(w)) || (1..words.len()).any(|i| words[..i].contains(&words[i])) {
+        return None;
+    }
+    // What isn't named follows, in the usual order.
+    let order: Vec<&str> = words.iter().copied().chain(known.into_iter().filter(|k| !words.contains(k))).collect();
+    let at = |w: &str| order.iter().position(|x| *x == w).unwrap();
+    Some((at("stroke") < at("fill"), at("markers")))
+}
+
+/// A `<path>`'s data: its `d`, or CSS's `d: path("…")`.
+fn d_of(el: &Element) -> Option<String> {
+    let d = prop(el, "d")?;
+    let inner = d.trim().strip_prefix("path(").and_then(|r| r.strip_suffix(')')).map(|r| r.trim().trim_matches(|c| c == '"' || c == '\'').to_string());
+    Some(inner.unwrap_or(d))
+}
+
 /// `fillRule` as SVG writes it: `fill-rule`.
 fn kebab(name: &str) -> String {
     name.chars().flat_map(|c| if c.is_ascii_uppercase() { vec!['-', c.to_ascii_lowercase()] } else { vec![c] }).collect()
@@ -190,7 +220,7 @@ fn kebab(name: &str) -> String {
 const INHERITED: &[&str] = &[
     "fill", "stroke", "strokeWidth", "fillOpacity", "strokeOpacity", "strokeLinecap", "strokeLinejoin", "strokeDasharray",
     "strokeDashoffset", "strokeMiterlimit", "fillRule", "paintOrder", "color", "visibility", "clipRule", "textAnchor",
-    "dominantBaseline",
+    "dominantBaseline", "marker", "markerStart", "markerMid", "markerEnd",
 ];
 
 /// The element's property: from its style (style sheets and inline, as
@@ -453,8 +483,11 @@ struct Lower<'e, 't> {
     /// The `<svg>`'s painting properties: where a `<mask>`'s content
     /// inherits from.
     root: Paints,
-    /// How many `<use>`s deep drawing is.
+    /// How many `<use>`s and markers deep drawing is.
     depth: Cell<u32>,
+    /// What `context-fill` and `context-stroke` are: the fill and stroke
+    /// of the shape a marker is drawn on, or of the `<use>` drawing.
+    context: RefCell<Option<(Option<String>, Option<String>)>>,
     /// The `<svg>`'s own box, in its user units: its bounding box for what
     /// is in bounding-box units on it (a filter, clip path or mask). Taken
     /// by the first element drawn, which is the `<svg>`.
@@ -718,7 +751,6 @@ impl<'e> Lower<'e, '_> {
         self.draw(el, inherited, viewport, out).map_err(|e| if e.contains(", on <") { e } else { format!("{e}, on {}", super::describe(el)) })
     }
 
-    /// `el`'s painting properties, inheriting the rest.
     /// What `id` names: the first element of that id in the page (in
     /// this `<svg>`, or another), else in this one.
     fn find(&self, id: &str) -> Found<'e> {
@@ -745,6 +777,24 @@ impl<'e> Lower<'e, '_> {
         el.attr("id").and_then(|id| self.defs.by_id.get(&id)).is_some_and(|(found, home)| std::ptr::eq(*found, el) && matches!(home, Home::Hidden))
     }
 
+    /// A fill or stroke as given: `context-fill` and `context-stroke` are
+    /// what the shape a marker is on, or the `<use>` drawing, has (none
+    /// outside them).
+    fn context_paint(&self, v: String) -> Result<String, String> {
+        let which = match v.trim() {
+            "context-fill" => 0,
+            "context-stroke" => 1,
+            _ => return Ok(v),
+        };
+        let given = self.context.borrow().as_ref().and_then(|c| if which == 0 { c.0.clone() } else { c.1.clone() });
+        match given {
+            Some(g) if g.trim().starts_with("url(") => Err(format!("ngm can't paint {} with a gradient or pattern yet", v.trim())),
+            Some(g) => Ok(g),
+            None => Ok("none".into()),
+        }
+    }
+
+    /// `el`'s painting properties, inheriting the rest.
     fn paints(&self, el: &Element, inherited: &Paints, viewport: (f64, f64)) -> Result<Paints, String> {
         let mut p = inherited.clone();
         if let Some(v) = prop(el, "visibility") {
@@ -754,10 +804,10 @@ impl<'e> Lower<'e, '_> {
             p.color = v;
         }
         if let Some(v) = prop(el, "fill") {
-            p.fill = Some(if v.trim() == "initial" { "black".into() } else { v });
+            p.fill = Some(if v.trim() == "initial" { "black".into() } else { self.context_paint(v)? });
         }
         if let Some(v) = prop(el, "stroke") {
-            p.stroke = Some(if v.trim() == "initial" { "none".into() } else { v });
+            p.stroke = Some(if v.trim() == "initial" { "none".into() } else { self.context_paint(v)? });
         }
         // Percentages of the viewport's diagonal over √2.
         let diagonal = viewport.0.hypot(viewport.1) / 2f64.sqrt();
@@ -808,9 +858,23 @@ impl<'e> Lower<'e, '_> {
         if let Some(v) = prop(el, "strokeMiterlimit").and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| *v >= 1.0) {
             p.miter = v;
         }
-        if let Some(v) = prop(el, "paintOrder") {
-            let order: Vec<&str> = v.split_whitespace().filter(|w| *w != "markers").collect();
-            p.stroke_first = order.first() == Some(&"stroke");
+        if let Some((stroke_first, markers_at)) = prop(el, "paintOrder").as_deref().and_then(paint_order) {
+            (p.stroke_first, p.markers_at) = (stroke_first, markers_at);
+        }
+        // Markers: the `marker` shorthand is CSS's alone (as an attribute
+        // it is nothing), so it is under what the style gives each, over
+        // what an attribute gives.
+        let shorthand = el.s.get("marker").and_then(Value::as_str).filter(|v| !matches!(v.trim(), "inherit" | "unset" | "revert" | "revert-layer"));
+        for (i, key) in ["markerStart", "markerMid", "markerEnd"].into_iter().enumerate() {
+            let styled = el.s.get(key).and_then(Value::as_str).map(str::to_string);
+            let v = match (styled, shorthand) {
+                (Some(v), _) => Some(v),
+                (None, Some(m)) => Some(m.to_string()),
+                (None, None) => el.attr(key),
+            };
+            if let Some(v) = v.filter(|v| !matches!(v.trim(), "inherit" | "unset" | "revert" | "revert-layer")) {
+                p.markers[i] = Some(v.trim().to_string()).filter(|v| v.starts_with("url("));
+            }
         }
         if let Some(v) = prop(el, "textAnchor") {
             p.anchor = v.trim().to_string();
@@ -1084,11 +1148,6 @@ impl<'e> Lower<'e, '_> {
         }
         // What changes the picture and isn't done: an error, not a picture
         // without it.
-        for key in ["markerStart", "markerMid", "markerEnd", "marker"] {
-            if let Some(v) = prop(el, key).filter(|v| v.trim() != "none") {
-                return Err(format!("ngm can't do {}=\"{v}\" yet", kebab(key)));
-            }
-        }
         if let Some(v) = prop(el, "shapeRendering").filter(|v| matches!(v.trim(), "crispEdges" | "optimizeSpeed")) {
             return Err(format!("ngm can't do shape-rendering=\"{v}\" (drawing without anti-aliasing) yet"));
         }
@@ -1112,16 +1171,14 @@ impl<'e> Lower<'e, '_> {
             }
             bounds = Some(path.bounding_box());
             // A pattern fills the shape with copies of its tile, not a paint.
-            let mut tiled = None;
+            let mut fills = Vec::new();
             if let Some(pattern) = p.fill.as_deref().and_then(|f| self.pattern_named(f)) {
                 if p.visible {
-                    tiled = self.pattern(pattern, &path, &p, viewport)?;
+                    fills.extend(self.pattern(pattern, &path, &p, viewport)?);
                 }
                 p.fill = None;
             }
-            if !p.stroke_first {
-                children.extend(tiled.take());
-            }
+            let mut strokes = Vec::new();
             let (mut style, space) = self.style(&p, path.bounding_box())?;
             // `pathLength`: dashes are in units of which the path is that many long.
             let k = dash_scale(el, &path);
@@ -1130,22 +1187,40 @@ impl<'e> Lower<'e, '_> {
                 style.dash = style.dash.map(|d| d.iter().map(|x| x * k).collect::<Vec<f64>>()).filter(|d| d.iter().any(|x| *x > 0.0));
             }
             if p.visible && (style.fill.is_some() || style.stroke.is_some()) {
-                if (p.stroke_first || space.is_some()) && style.fill.is_some() && style.stroke.is_some() {
-                    let stroke = Node::Path { d: path.to_svg(), style: Style { fill: None, ..style.clone() } };
-                    let fill = fill_in(&path, Style { stroke: None, ..style }, space);
-                    // paint-order: the stroke, then the fill over it.
-                    if p.stroke_first {
-                        children.push(stroke);
-                        children.extend(fill);
-                    } else {
-                        children.extend(fill);
-                        children.push(stroke);
+                // One draw for both, unless something goes between them
+                // or the fill is in a space of its own.
+                let apart = p.stroke_first || space.is_some() || p.markers_at == 1;
+                match (style.fill.is_some(), style.stroke.is_some()) {
+                    (true, true) if apart => {
+                        strokes.push(Node::Path { d: path.to_svg(), style: Style { fill: None, ..style.clone() } });
+                        fills.extend(fill_in(&path, Style { stroke: None, ..style }, space));
                     }
-                } else {
-                    children.extend(fill_in(&path, style, space));
+                    (_, false) | (true, true) => fills.extend(fill_in(&path, style, space)),
+                    (false, true) => strokes.extend(fill_in(&path, style, space)),
                 }
             }
-            children.extend(tiled);
+            // Chromium draws markers on these shapes only.
+            let markers = if p.visible && matches!(el.t.as_str(), "path" | "line" | "polyline" | "polygon") && p.markers.iter().any(Option::is_some) {
+                let segs = match el.t.as_str() {
+                    "path" => marker::segments(&d_of(el).unwrap_or_default()),
+                    _ => marker::of_path(&path),
+                };
+                self.markers(&segs, &p, viewport)?
+            } else {
+                Vec::new()
+            };
+            // paint-order.
+            let (first, second) = if p.stroke_first { (strokes, fills) } else { (fills, strokes) };
+            let mut parts = [first, second];
+            for (i, part) in parts.iter_mut().enumerate() {
+                if p.markers_at == i {
+                    children.extend(markers.iter().cloned());
+                }
+                children.append(part);
+            }
+            if p.markers_at == 2 {
+                children.extend(markers);
+            }
         } else if el.t == "text" {
             bounds = self.text(el, &p, viewport, &mut children)?;
         } else if el.t == "image" {
@@ -1248,13 +1323,7 @@ impl<'e> Lower<'e, '_> {
     fn shape(&self, el: &Element, viewport: (f64, f64)) -> Result<Option<BezPath>, String> {
         let (vw, vh) = viewport;
         Ok(match el.t.as_str() {
-            "path" => prop(el, "d")
-                .map(|d| {
-                    // CSS's `d: path("…")`.
-                    let inner = d.trim().strip_prefix("path(").and_then(|r| r.strip_suffix(')')).map(|r| r.trim().trim_matches(|c| c == '"' || c == '\'').to_string());
-                    path_data(inner.as_deref().unwrap_or(&d))
-                })
-                .filter(|p| !p.elements().is_empty()),
+            "path" => d_of(el).map(|d| path_data(&d)).filter(|p| !p.elements().is_empty()),
             "rect" => {
                 let (x, y, w, h) = (self.len(el, "x", vw)?, self.len(el, "y", vh)?, self.len(el, "width", vw)?, self.len(el, "height", vh)?);
                 // rx and ry: each the other when one is missing ("auto").
@@ -1928,6 +1997,114 @@ impl<'e> Lower<'e, '_> {
     /// A `<use>`: what it names, drawn where it is (moved by x and y),
     /// inheriting from it; a `<symbol>` as a nested viewport as big as the
     /// `<use>` says.
+    /// The markers of a shape whose pieces are `segs` and whose painting
+    /// properties are `p`, in its space. Each is its `<marker>`'s content,
+    /// placed so its reference point is on the vertex, turned as it says
+    /// (`orient`), scaled by the stroke's width unless it is in user units,
+    /// and cut to its box (markerWidth by markerHeight) unless its
+    /// overflow is visible; the content inherits from the marker, and
+    /// `context-fill` and `context-stroke` in it are the shape's.
+    fn markers(&self, segs: &[marker::Seg], p: &Paints, viewport: (f64, f64)) -> Result<Vec<Node>, String> {
+        let mut out = Vec::new();
+        // Each <marker> drawn once, then placed at its vertices.
+        let mut drawn: Vec<(usize, Option<(Vec<Node>, Affine, Option<Rect>, Point)>)> = Vec::new();
+        for at in marker::positions(segs) {
+            let i = match at.kind {
+                marker::Kind::Start => 0,
+                marker::Kind::Mid => 1,
+                marker::Kind::End => 2,
+            };
+            let Some(value) = &p.markers[i] else { continue };
+            let Some(el) = self.marker_named(value) else { continue };
+            // Its content, viewBox and box, once.
+            let made = match drawn.iter().position(|(k, _)| *k == i) {
+                Some(j) => &drawn[j].1,
+                None => {
+                    let made = self.marker_content(el, p, viewport)?;
+                    drawn.push((i, made));
+                    &drawn.last().unwrap().1
+                }
+            };
+            let Some((content, fitted, cut, reference)) = made else { continue };
+            let angle = match el.attr("orient").as_deref().map(str::trim) {
+                Some("auto") => at.angle,
+                Some("auto-start-reverse") if at.kind == marker::Kind::Start => at.angle + 180.0,
+                Some("auto-start-reverse") => at.angle,
+                Some(v) => degrees(v).unwrap_or(0.0),
+                None => 0.0,
+            };
+            let scale = if el.attr("markerUnits").is_some_and(|u| u.trim() == "userSpaceOnUse") { 1.0 } else { p.stroke_width };
+            let place = Affine::translate(at.at.to_vec2()) * Affine::rotate(angle.to_radians()) * Affine::scale(scale) * Affine::translate(-reference.to_vec2());
+            let mut inner = content.clone();
+            if *fitted != Affine::IDENTITY {
+                inner = vec![Node::Group(Group { matrix: Some(fitted.as_coeffs()), ..plain(inner) })];
+            }
+            if let Some(r) = cut {
+                let clip = Clip { x: r.x0, y: r.y0, width: r.width(), height: r.height(), radii: [0.0; 4], exclude: false, path: None, even_odd: false };
+                inner = vec![Node::Group(Group { clip: Some(clip), ..plain(inner) })];
+            }
+            out.push(Node::Group(Group { matrix: Some(place.as_coeffs()), ..plain(inner) }));
+        }
+        Ok(out)
+    }
+
+    /// The `<marker>` a marker property names; None for nothing, or one
+    /// in an `<svg>` that isn't shown (measured: Chromium draws none).
+    fn marker_named(&self, value: &str) -> Option<&'e Element> {
+        let id = value.trim().strip_prefix("url(")?.split_once(')')?.0;
+        let id = id.trim().trim_matches(|c| c == '"' || c == '\'').strip_prefix('#')?;
+        match self.find(id) {
+            Found::Own(el) | Found::Shown(el) => Some(el).filter(|e| e.t == "marker"),
+            Found::Hidden(_) | Found::Nothing => None,
+        }
+    }
+
+    /// A `<marker>`'s content as drawn on a shape painted with `p`; how
+    /// its viewBox fits in its box; its box, when it cuts to it; and where
+    /// its reference point is, fitted. None when it draws nothing.
+    #[allow(clippy::type_complexity)]
+    fn marker_content(&self, el: &Element, p: &Paints, viewport: (f64, f64)) -> Result<Option<(Vec<Node>, Affine, Option<Rect>, Point)>, String> {
+        let (vw, vh) = viewport;
+        let size = |k: &str, basis: f64| -> Result<f64, String> { Ok(if prop(el, k).is_some() { self.len(el, k, basis)?.max(0.0) } else { 3.0 }) };
+        let (w, h) = (size("markerWidth", vw)?, size("markerHeight", vh)?);
+        // A viewBox of no area draws nothing.
+        let boxed = view_box(el).filter(|v| v.2 >= 0.0 && v.3 >= 0.0);
+        if boxed.is_some_and(|v| v.2 == 0.0 || v.3 == 0.0) {
+            return Ok(None);
+        }
+        // With a box of no area, the viewBox isn't fitted (Chromium's).
+        let fitted = if w > 0.0 && h > 0.0 { fit(el, w, h) } else { Affine::IDENTITY };
+        let visible = prop(el, "overflowX").or_else(|| prop(el, "overflow")).is_some_and(|v| v.split_whitespace().next() == Some("visible"));
+        let cut = (!visible).then(|| Rect::new(0.0, 0.0, w, h));
+        if cut.is_some_and(|r| r.area() <= 0.0) {
+            return Ok(None);
+        }
+        let reference = fitted * Point::new(self.len(el, "refX", vw)?, self.len(el, "refY", vh)?);
+        if self.depth.get() > 16 {
+            return Err(format!("<marker> #{} draws itself", el.attr("id").unwrap_or_default()));
+        }
+        self.depth.set(self.depth.get() + 1);
+        let outer_context = self.context.replace(Some((p.fill.clone(), p.stroke.clone())));
+        let content = (|| -> Result<Vec<Node>, String> {
+            let inherited = self.paints(el, &self.base_of(el, viewport)?, viewport)?;
+            let inner_viewport = boxed.map_or((w, h), |v| (v.2, v.3));
+            let mut content = Vec::new();
+            for c in &el.c {
+                if let DomNode::Element(c) = c {
+                    self.element(c, &inherited, inner_viewport, &mut content)?;
+                }
+            }
+            Ok(content)
+        })();
+        *self.context.borrow_mut() = outer_context;
+        self.depth.set(self.depth.get() - 1);
+        let content = content.map_err(|e| format!("{e}, in <marker> #{}", el.attr("id").unwrap_or_default()))?;
+        if content.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some((content, fitted, cut, reference)))
+    }
+
     fn used(&self, el: &Element, p: &Paints, viewport: (f64, f64), out: &mut Vec<Node>) -> Result<(), String> {
         let (vw, vh) = viewport;
         let Some(id) = href(el) else {
@@ -1959,6 +2136,8 @@ impl<'e> Lower<'e, '_> {
             return Err(format!("<use> of #{id} refers to itself"));
         }
         self.depth.set(self.depth.get() + 1);
+        // What it draws takes context-fill and context-stroke from it.
+        let outer_context = self.context.replace(Some((p.fill.clone(), p.stroke.clone())));
         let drawn = (|| -> Result<Vec<Node>, String> {
             let mut inner = Vec::new();
             if target.t == "symbol" {
@@ -1981,6 +2160,7 @@ impl<'e> Lower<'e, '_> {
             Ok(inner)
         })();
         self.depth.set(self.depth.get() - 1);
+        *self.context.borrow_mut() = outer_context;
         let inner = drawn?;
         let (x, y) = (self.len(el, "x", vw)?, self.len(el, "y", vh)?);
         if !inner.is_empty() {
@@ -2540,7 +2720,7 @@ pub fn filter_on_box(filter: &Element, shown: bool, own: Rect, drawn: &[Node], c
     let p = initial(color);
     let viewport = (units.viewport.0 as f64, units.viewport.1 as f64);
     let none = Defs::default();
-    let l = Lower { gradients: HashMap::new(), ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), outer: Cell::new(None), unstyled: Cell::new(!shown), last_linear: Cell::new(None), defs: &none, svg: std::ptr::null() };
+    let l = Lower { gradients: HashMap::new(), ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), context: RefCell::new(None), outer: Cell::new(None), unstyled: Cell::new(!shown), last_linear: Cell::new(None), defs: &none, svg: std::ptr::null() };
     let out = l.filter(&format!("url(#{id})"), &p, viewport, own, drawn)?;
     Ok((out, l.last_linear.get()))
 }
@@ -2560,6 +2740,8 @@ fn initial(color: Rgba) -> Paints {
         even_odd: false,
         miter: 4.0,
         stroke_first: false,
+        markers_at: 2,
+        markers: [None, None, None],
         visible: true,
         color,
         anchor: "start".into(),
@@ -2583,7 +2765,7 @@ pub fn lower(el: &Element, b: Rect, color: Rgba, style: &super::style::HashMap<S
     let viewport = view_box(el).map_or((b.width(), b.height()), |v| (v.2, v.3));
     let fitted = fit(el, b.width(), b.height());
     let outer = (fitted.determinant().abs() > 1e-12).then(|| fitted.inverse().transform_rect_bbox(Rect::new(0.0, 0.0, b.width(), b.height())));
-    let l = Lower { gradients, ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), outer: Cell::new(outer), unstyled: Cell::new(false), last_linear: Cell::new(None), defs, svg: el };
+    let l = Lower { gradients, ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), context: RefCell::new(None), outer: Cell::new(outer), unstyled: Cell::new(false), last_linear: Cell::new(None), defs, svg: el };
     let mut out = Vec::new();
     l.element(&root, &p, viewport, &mut out)?;
     let place = Affine::translate((b.x0, b.y0)) * fitted;
@@ -3036,6 +3218,55 @@ mod tests {
         defs.by_id.insert("s".into(), (classed, Home::Hidden));
         let e = lower(&el, Rect::new(0.0, 0.0, 100.0, 100.0), [0.0, 0.0, 0.0, 1.0], &Default::default(), UNITS, &mut Text::default(), &defs).unwrap_err();
         assert!(e.contains("classes"), "{e}");
+    }
+
+    #[test]
+    fn markers_go_on_the_vertices() {
+        fn walk(n: &Node, matrices: &mut Vec<[f64; 6]>, fills: &mut Vec<String>) {
+            match n {
+                Node::Group(g) => {
+                    matrices.extend(g.matrix);
+                    g.children.iter().for_each(|c| walk(c, matrices, fills));
+                }
+                Node::Path { style, .. } => fills.extend(match &style.fill {
+                    Some(Paint::Color(c)) => Some(c.clone()),
+                    _ => None,
+                }),
+                _ => {}
+            }
+        }
+        let m = r##"{"t":"marker","a":{"id":"m","viewBox":"0 0 10 10","refX":10,"refY":5,"markerWidth":6,"markerHeight":6,"orient":"auto-start-reverse"},"c":[{"t":"path","a":{"d":"M0 0L10 5L0 10z","fill":"context-stroke"}}]}"##;
+        let with = |shape: &str| -> Result<(Vec<[f64; 6]>, Vec<String>), String> {
+            let nodes = draw(&format!(r##"{{"t":"svg","c":[{m},{shape}]}}"##))?;
+            let (mut matrices, mut fills) = (Vec::new(), Vec::new());
+            nodes.iter().for_each(|n| walk(n, &mut matrices, &mut fills));
+            Ok((matrices, fills))
+        };
+        let near = |a: [f64; 6], b: [f64; 6]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9);
+        // Both ends of a line, scaled by its stroke, the start turned back,
+        // the reference point on the vertex, in the stroke's color.
+        let (matrices, fills) = with(r##"{"t":"path","a":{"d":"M10 10L50 10","fill":"none","stroke":"#00f","strokeWidth":2,"markerStart":"url(#m)","markerEnd":"url(#m)"}}"##).unwrap();
+        let placed: Vec<[f64; 6]> = matrices.iter().copied().filter(|k| k[0].abs() == 2.0).collect();
+        assert!(placed.len() == 2 && near(placed[0], [-2.0, 0.0, 0.0, -2.0, 22.0, 16.0]) && near(placed[1], [2.0, 0.0, 0.0, 2.0, 38.0, 4.0]), "{matrices:?}");
+        assert!(matrices.iter().any(|k| near(*k, [0.6, 0.0, 0.0, 0.6, 0.0, 0.0])), "{matrices:?}");
+        assert_eq!(fills, ["#0000ffff", "#0000ffff"]);
+        // CSS's shorthand gives all three; as an attribute it is nothing,
+        // and Chromium puts none on a rect or circle.
+        assert_eq!(with(r##"{"t":"polyline","a":{"points":"0 0 10 0 10 10","fill":"none","stroke":"red"},"s":{"marker":"url(#m)"}}"##).unwrap().1.len(), 3);
+        assert!(with(r##"{"t":"polyline","a":{"points":"0 0 10 0 10 10","fill":"none","stroke":"red","marker":"url(#m)"}}"##).unwrap().1.is_empty());
+        assert_eq!(with(r##"{"t":"rect","a":{"width":10,"height":10,"stroke":"red","markerStart":"url(#m)"}}"##).unwrap().1.len(), 1);
+        // Painted first with paint-order: markers.
+        let nodes = draw(&format!(r##"{{"t":"svg","c":[{m},{{"t":"line","a":{{"x2":10,"stroke":"red","markerEnd":"url(#m)","paintOrder":"markers"}}}}]}}"##)).unwrap();
+        let Node::Group(root) = &nodes[0] else { panic!() };
+        assert!(matches!(root.children[..], [Node::Group(_), Node::Path { .. }]), "{root:?}");
+        assert_eq!(paint_order("stroke markers"), Some((true, 1)));
+        assert_eq!(paint_order("markers stroke fill"), Some((true, 0)));
+        assert_eq!(paint_order("fill fill"), None);
+        // context-fill in what a <use> draws is the <use>'s; a gradient there stops.
+        let nodes = draw(r##"{"t":"svg","c":[{"t":"g","a":{"id":"c"},"c":[{"t":"rect","a":{"width":4,"height":4,"fill":"context-fill"}}]},{"t":"use","a":{"href":"#c","fill":"#f00"}}]}"##).unwrap();
+        assert!(format!("{nodes:?}").contains("#ff0000ff"));
+        let e = with(r##"{"t":"path","a":{"d":"M0 0L9 9","stroke":"url(#g)","markerEnd":"url(#m)"}}"##).unwrap_err();
+        assert!(e.contains("context-stroke"), "{e}");
     }
 
     #[test]
