@@ -1186,6 +1186,8 @@ impl<'e> Lower<'e, '_> {
         let (vw, vh) = viewport;
         let mut children = Vec::new();
         let mut bounds = None;
+        // Its stroke's bounds, tight (a CSS shape's box by default).
+        let mut stroke_box = None;
         if let Some(path) = self.shape(el, viewport)? {
             // Lines have no inside to fill.
             if el.t == "line" {
@@ -1202,6 +1204,10 @@ impl<'e> Lower<'e, '_> {
             }
             let mut strokes = Vec::new();
             let (mut style, space) = self.style(&p, path.bounding_box())?;
+            if style.stroke.is_some() && style.stroke_width > 0.0 && prop(el, "clipPath").is_some_and(|v| !v.trim().starts_with("url(") && v.trim() != "none") {
+                let outline = vello::kurbo::stroke(path.iter(), &crate::render::stroke_of(&style), &vello::kurbo::StrokeOpts::default(), 0.01);
+                stroke_box = Some(outline.bounding_box().union(path.bounding_box()));
+            }
             // A non-scaling stroke is stroked in the <svg>'s space: the path
             // taken there, stroked, and brought back.
             let stroked = |style: Style| -> Result<Vec<Node>, String> {
@@ -1336,7 +1342,7 @@ impl<'e> Lower<'e, '_> {
             }
         }
         if let Some(v) = clip {
-            match self.clip(&v, viewport, own)? {
+            match self.clip(&v, viewport, own, stroke_box.unwrap_or(own))? {
                 Some(Masked::Nothing) => return Ok(()),
                 // A clip path isolates what blends in it (measured; a clip
                 // of the page doesn't).
@@ -1660,7 +1666,28 @@ impl<'e> Lower<'e, '_> {
     /// clip-path: a `<clipPath>`'s shapes, in the element's space (`own` its
     /// box). One shape is a clip; more, a mask of them all, which covers
     /// their union whatever their directions.
-    fn clip(&self, value: &str, viewport: (f64, f64), own: Rect) -> Result<Option<Masked>, String> {
+    /// A CSS shape (`inset()`, `circle()`…) is in a box of the element:
+    /// its stroke's bounds (`stroke`) unless it names another, as Blink
+    /// has it (`fill-box`, `content-box` and `padding-box` its own box;
+    /// `view-box` the viewport).
+    fn clip(&self, value: &str, viewport: (f64, f64), own: Rect, stroke: Rect) -> Result<Option<Masked>, String> {
+        let v = value.trim();
+        if !v.starts_with("url(") {
+            let words = css::split(v, ' ');
+            let mut reference = stroke;
+            let mut rest = Vec::new();
+            for w in words {
+                match w {
+                    "fill-box" | "content-box" | "padding-box" => reference = own,
+                    "stroke-box" | "border-box" | "margin-box" => reference = stroke,
+                    "view-box" => reference = Rect::new(0.0, 0.0, viewport.0, viewport.1),
+                    w => rest.push(w),
+                }
+            }
+            let shape = if rest.is_empty() { "border-box".to_string() } else { rest.join(" ") };
+            let clip = super::paint::clip_path(&shape, &self.units, [reference; 4], &[(0.0, 0.0); 4]).map_err(|e| e.replace(&format!(": {shape}"), &format!(": {v}")))?;
+            return Ok(clip.map(Masked::Clip));
+        }
         let Some(target) = self.named(value, "clipPath", "clip-path")? else { return Ok(None) };
         if prop(target, "clipPath").is_some_and(|v| v.trim() != "none") {
             return Err("ngm can't do a <clipPath> clipped by another yet".into());
@@ -3032,6 +3059,15 @@ mod tests {
     const UNITS: css::Units = css::Units { font_size: 10.0, root_font_size: 16.0, viewport: (100.0, 100.0) };
 
     /// The first group with effects, and the clip of the group around it.
+    /// The first group with a clip.
+    fn clipped(nodes: &[Node]) -> Option<(&Group, ())> {
+        nodes.iter().find_map(|n| match n {
+            Node::Group(g) if g.clip.is_some() => Some((g, ())),
+            Node::Group(g) => clipped(&g.children),
+            _ => None,
+        })
+    }
+
     fn effects(nodes: &[Node]) -> Option<(&Group, Option<&Clip>)> {
         fn walk<'a>(nodes: &'a [Node], clip: Option<&'a Clip>) -> Option<(&'a Group, Option<&'a Clip>)> {
             nodes.iter().find_map(|n| match n {
@@ -3233,7 +3269,7 @@ mod tests {
         for (json, says) in [
             (r##"{"t":"svg","c":[{"t":"foreignObject"}]}"##, "<foreignObject>"),
             (r##"{"t":"svg","c":[{"t":"text","a":{"x":"1 2 3"},"s":{"ngm:font":{"family":"Arial","size":10,"weight":400}},"c":["Hi"]}]}"##, "each character"),
-            (r##"{"t":"svg","c":[{"t":"rect","a":{"width":5,"height":5,"clipPath":"circle(50%)"}}]}"##, "clip-path"),
+            (r##"{"t":"svg","c":[{"t":"rect","a":{"width":5,"height":5,"clipPath":"wobble(50%)"}}]}"##, "clip-path"),
             (r##"{"t":"svg","c":[{"t":"filter","a":{"id":"f"},"c":[{"t":"feDisplacementMap"}]},{"t":"rect","a":{"width":5,"height":5,"filter":"url(#f)"}}]}"##, "filter #f: <feDisplacementMap>"),
             (r##"{"t":"svg","c":[{"t":"filter","a":{"id":"f"},"c":[{"t":"feDiffuseLighting","a":{"in":"SourceAlpha"},"c":[{"t":"feDistantLight"}]}]},{"t":"rect","a":{"width":5,"height":5,"filter":"url(#f)"}}]}"##, "light the element's own picture"),
             (r##"{"t":"svg","c":[{"t":"filter","a":{"id":"f"},"c":[{"t":"feBlend","a":{"in":"SourceGraphic","mode":"screen"}}]},{"t":"rect","a":{"width":5,"height":5,"filter":"url(#f)"}}]}"##, "mode=\"screen\""),
@@ -3361,6 +3397,21 @@ mod tests {
         let nodes = draw(&format!(r##"{{"t":"svg","c":[{{"t":"filter","a":{{"id":"f","colorInterpolationFilters":"sRGB"}},"c":[{primitives}]}},{{"t":"rect","a":{{"width":10,"height":10,"fill":"#f2f2f2","opacity":0.8,"filter":"url(#f)"}}}}]}}"##)).unwrap();
         let e = &effects(&nodes).unwrap().0.effects;
         assert!(matches!(&e[..], [Effect::Shadow { x: 5.0, hard: true, source: false, .. }, Effect::Shadow { x: -5.0, morph: Some(_), source: true, .. }]), "{e:?}");
+    }
+
+    #[test]
+    fn css_shapes_clip_svg_elements() {
+        // In the stroke's bounds unless another box is named.
+        let clip = |style: &str| {
+            let nodes = draw(&format!(r##"{{"t":"svg","c":[{{"t":"rect","a":{{"x":10,"y":10,"width":100,"height":50,"stroke":"red","strokeWidth":10}},"s":{{"clipPath":"{style}"}}}}]}}"##)).unwrap();
+            let (g, _) = clipped(&nodes).unwrap();
+            let c = g.clip.clone().unwrap();
+            let b = crate::display::path(c.path.as_deref().unwrap()).unwrap().bounds;
+            (b.x0, b.y0, b.x1, b.y1)
+        };
+        assert_eq!(clip("inset(0 50% 0 0)"), (5.0, 5.0, 60.0, 65.0));
+        assert_eq!(clip("inset(0 50% 0 0) fill-box"), (10.0, 10.0, 60.0, 60.0));
+        assert_eq!(clip("inset(10px) view-box"), (10.0, 10.0, 90.0, 90.0));
     }
 
     #[test]

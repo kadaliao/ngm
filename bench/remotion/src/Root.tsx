@@ -41,6 +41,7 @@ import { Lighting } from "./Lighting";
 import { Displaced } from "./Displaced";
 import { Unscaled } from "./Unscaled";
 import { Blended } from "./Blended";
+import { Shaped } from "./Shaped";
 import { Decorations } from "./Decorations";
 import { Compositing } from "./Compositing";
 import { Dense } from "./Dense";
@@ -96,6 +97,7 @@ export const Root = () => (
     <Composition id="Displaced" component={Displaced} durationInFrames={30} fps={30} width={1280} height={940} />
     <Composition id="Unscaled" component={Unscaled} durationInFrames={30} fps={30} width={1280} height={520} />
     <Composition id="Blended" component={Blended} durationInFrames={30} fps={30} width={1240} height={460} />
+    <Composition id="Shaped" component={Shaped} durationInFrames={30} fps={30} width={1240} height={460} />
     <Composition id="Decorations" component={Decorations} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Typography" component={Typography} durationInFrames={90} fps={30} width={1920} height={1080} />
   </>

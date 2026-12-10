@@ -159,7 +159,8 @@ pixel. The current difference for each is in
   themselves), `vector-effect="non-scaling-stroke"`; `paint-order`;
   `mix-blend-mode` and `isolation` on the elements in it.
 - Linear and radial gradients (with focal points), `<pattern>` fills,
-  clip paths, masks, `<use>`, `<symbol>` and `<image>`; what `url(#id)`
+  clip paths (a `<clipPath>`, or a CSS shape such as `inset()` in the
+  element's stroke, fill or view box), masks, `<use>`, `<symbol>` and `<image>`; what `url(#id)`
   and `<use>` name can be in another `<svg>` of the page (a hidden one
   of defs too), as in Chromium.
 - Markers (arrowheads, dots at vertices) on paths, lines, polylines and

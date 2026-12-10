@@ -254,6 +254,7 @@ way are fine; update the table.
 | Displaced | bench/remotion | 0 | 0.51 | 0.49 |
 | Unscaled | bench/remotion | 0 | 0.19 | 0.19 |
 | Blended | bench/remotion | 0 | 0.29 | 0.01 |
+| Shaped | bench/remotion | 0 | 0.11 | 0.11 |
 
 By default the largest are Dense and Cards: a filter over the whole
 frame folded into the colors, gradients from samples, the whole frame
@@ -986,6 +987,14 @@ machine are noise: look at `uptime` first.
   and brought back. A CSS transform on the `<svg>` or a box around it
   still scales the stroke. A map's borders and rivers are drawn so, a
   hair wide at any zoom. Kept only in an `<svg>` that has one.
+- **A CSS shape as an SVG element's clip-path, measured**
+  (`Lower::clip`, `paint::clip_path`): `inset()`, `circle()` and the
+  rest are in the element's stroke box by default (Blink's
+  `ReferenceBoxForEffects`: border and margin boxes are the stroke box,
+  content and padding the fill box, `view-box` the viewport), the
+  stroke's tight bounds (a miter's tip too, kurbo's stroked outline),
+  and turn with the element. A line drawn on by `inset(0 X% 0 0)` keeps
+  its stroke's edges at X = 0.
 - **`mix-blend-mode` in an SVG, measured**: an element blends with what
   is under it in the `<svg>` and, the `<svg>` not being isolated, with
   the page under that; a group with a clip path isolates (measured; a

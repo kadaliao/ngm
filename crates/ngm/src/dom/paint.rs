@@ -542,7 +542,7 @@ fn hex(c: Rgba) -> String {
 /// `clip-path` as a clip in the box's own coordinates; None for `none`.
 /// `boxes`: the margin, border, padding and content boxes, `r` the border
 /// radii.
-fn clip_path(v: &str, u: &Units, boxes: [KRect; 4], r: &Radii) -> Result<Option<Clip>, String> {
+pub(super) fn clip_path(v: &str, u: &Units, boxes: [KRect; 4], r: &Radii) -> Result<Option<Clip>, String> {
     if v == "none" {
         return Ok(None);
     }

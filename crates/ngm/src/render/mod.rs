@@ -1304,7 +1304,7 @@ impl Painter {
 
 /// How a style's stroke is drawn: butt caps and miter joins unless it
 /// says (SVG's defaults; kurbo's are round).
-fn stroke_of(style: &Style) -> Stroke {
+pub(crate) fn stroke_of(style: &Style) -> Stroke {
     let mut s = Stroke::new(style.stroke_width);
     s = s.with_caps(match style.cap.as_deref() {
         Some("round") => Cap::Round,
