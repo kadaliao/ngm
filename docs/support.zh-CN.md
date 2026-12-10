@@ -26,6 +26,7 @@
 - 颜色：颜色名、十六进制、`rgb()`、`hsl()`、`oklch()`、`color-mix()` 等；`calc()`、`min()`、`max()`、`clamp()`；自定义属性和 `var()`。
 - 长度单位：`px`、`em`、`rem`、`%`、视口单位（`vw`、`vh`、`vmin`、`vmax`，以及带 `s`、`l`、`d` 前缀的写法）、`pt`、`pc`、`in`、`cm`、`mm`、`Q`，还有跟字体走的 `ch` 和 `ex`，数值和 Chromium 量出来的一致。其余单位（`lh`、`cap`、`ic`、`cqw` 等）会让渲染停下。
 - Chromium 会丢弃的 CSS（拼错的值、不认识的函数），ngm 也同样丢弃；Chromium 接受哪些值，是拿 Chromium 本身核对过的。
+- CSS 动画（`@keyframes`、`animation`），按视频的时钟走：元素所在 `<Sequence>` 开始以来的秒数。支持缓动函数（`steps()`、`linear()`，也可以写在每个关键帧里）、延迟、次数、方向、填充模式和 `paused`；数值按 CSS 的规则插值（长度、颜色、transform、滤镜、阴影、`clip-path` 等），`<svg>` 里和 `::before`、`::after` 上也一样。`animation-timeline`、`replace` 以外的 `animation-composition` 会让渲染停下，`<html>`、`<body>` 上的动画和当图片用的 SVG 文件里的动画也会。
 
 ## 布局
 
@@ -114,7 +115,6 @@
 
 - 浮动、多栏布局、`subgrid`、`masonry`。
 - 断词连字符（在软连字符处断行、`hyphens: auto`）；`min-` 和 `max-` 尺寸里的 `min-content` 等关键字。
-- CSS 动画（`@keyframes`）：它按时钟走，不按帧走。
 - `content` 里的图片，`::first-line`，浮动的 `::first-letter`（首字下沉），`initial-letter`；其他计数样式（armenian、cjk……）的列表标记和计数器，图片形式的列表标记；对 list-item 计数器用 `counter-reset` 等（给列表项重新编号）。
 - `preserve-3d` 里互相穿插的盒子；透视中跑到观察者身后的盒子。
 - 更多竖排情形：竖排文字里的盒子、flex 或 grid，多行 `vertical-lr`，`text-combine-upright`。

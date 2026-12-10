@@ -679,10 +679,55 @@ fn expand(name: &str, value: &str, out: &mut HashMap<String, String>) {
         _ if name.starts_with("webkitMask") && !name.starts_with("webkitMaskBox") && !name.starts_with("webkitMaskPosition") => {
             set(&format!("mask{}", &name["webkitMask".len()..]), value)
         }
+        "animation" | "webkitAnimation" => {
+            let wide = WIDE.contains(&value.trim());
+            let layers: Vec<[String; 8]> = if wide { Vec::new() } else { css::split(value, ',').into_iter().map(animation_layer).collect() };
+            for (i, key) in ANIMATION.iter().enumerate() {
+                if wide {
+                    set(key, value.trim());
+                } else {
+                    set(key, &layers.iter().map(|l| l[i].as_str()).collect::<Vec<_>>().join(", "));
+                }
+            }
+        }
+        _ if name.starts_with("webkitAnimation") => set(&format!("animation{}", &name["webkitAnimation".len()..]), value),
         // Prefixed names that are the same property.
         _ if WEBKIT_ALIASES.contains(&name) => expand(&format!("{}{}", name[6..7].to_lowercase(), &name[7..]), value, out),
         _ => set(name, value),
     }
+}
+
+/// The longhands of `animation`, in the order `animation_layer` gives them.
+const ANIMATION: [&str; 8] = [
+    "animationName", "animationDuration", "animationTimingFunction", "animationDelay", "animationIterationCount",
+    "animationDirection", "animationFillMode", "animationPlayState",
+];
+
+/// One layer of `animation` as its longhands' values: a keyword goes to
+/// the first longhand it can be (`none` a fill mode before a name), the
+/// first time to the duration and the second to the delay, what is left
+/// to the name.
+fn animation_layer(layer: &str) -> [String; 8] {
+    let mut v: [Option<String>; 8] = Default::default();
+    let time = |w: &str| w.strip_suffix("ms").or_else(|| w.strip_suffix('s')).is_some_and(|n| n.parse::<f64>().is_ok());
+    for w in css::split(layer.trim(), ' ') {
+        let lw = w.to_ascii_lowercase();
+        let slot = match lw.as_str() {
+            "linear" | "ease" | "ease-in" | "ease-out" | "ease-in-out" | "step-start" | "step-end" if v[2].is_none() => 2,
+            _ if (lw.starts_with("cubic-bezier(") || lw.starts_with("steps(") || lw.starts_with("linear(")) && v[2].is_none() => 2,
+            "infinite" if v[4].is_none() => 4,
+            "normal" | "reverse" | "alternate" | "alternate-reverse" if v[5].is_none() => 5,
+            "forwards" | "backwards" | "both" | "none" if v[6].is_none() => 6,
+            "running" | "paused" if v[7].is_none() => 7,
+            "auto" if v[1].is_none() => 1,
+            _ if time(&lw) => if v[1].is_none() { 1 } else { 3 },
+            _ if lw.parse::<f64>().is_ok() && v[4].is_none() => 4,
+            _ => 0,
+        };
+        v[slot] = Some(w.to_string());
+    }
+    let defaults = ["none", "0s", "ease", "0s", "1", "normal", "none", "running"];
+    std::array::from_fn(|i| v[i].clone().unwrap_or_else(|| defaults[i].to_string()))
 }
 
 /// The values every property takes.
@@ -1908,6 +1953,13 @@ impl Computed {
 
     pub fn get(&self, key: &str) -> Option<&str> {
         self.decls.get(key).map(String::as_str)
+    }
+
+    /// `v` with its `var()`s filled in from the custom properties here;
+    /// None where one is missing and has no fallback.
+    pub fn substituted(&self, v: &str) -> Option<String> {
+        let lookup = |name: &str| -> Option<String> { self.vars.get(name).cloned().or_else(|| self.registry.get(name).and_then(|r| r.initial.clone())) };
+        substitute(v, &lookup, 0)
     }
 
     /// The OpenType features the text is to be shaped with, in parley's

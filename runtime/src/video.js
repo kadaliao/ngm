@@ -17,6 +17,16 @@ function useTimeline() {
   return timeline;
 }
 
+/**
+ * Where CSS animations under it start their clock: an element of no box,
+ * which host.js leaves out of the page, stamping its time (the frame its
+ * children see, in seconds) on the elements in it.
+ */
+export const CLOCK = "ngm:clock";
+
+/** `element`, on the clock of `timeline`. */
+export const clocked = (timeline, element) => h(CLOCK, { time: timeline.frame / timeline.config.fps }, element);
+
 /** The current frame, counted from the start of the enclosing Sequence. */
 export const useCurrentFrame = () => useTimeline().frame;
 
@@ -129,7 +139,7 @@ function useTimed(timing, size, who) {
   if (!timeline) throw new Error(`${who} with timing props works only inside a composition`);
   const inner = timed(timeline, timing, size, who);
   if (!inner) return null;
-  return inner === timeline ? same : (element) => h(TimelineContext.Provider, { value: inner }, element);
+  return inner === timeline ? same : (element) => h(TimelineContext.Provider, { value: inner }, clocked(inner, element));
 }
 
 const same = (element) => element;
@@ -218,7 +228,8 @@ export function Freeze({ frame, active = true, children }) {
   const on = typeof active === "function" ? active(timeline.frame) : active;
   if (!on) return children;
   if (typeof frame !== "number" || !Number.isFinite(frame)) throw new Error(`<Freeze>: frame must be a number, not ${String(frame)}`);
-  return h(TimelineContext.Provider, { value: { ...timeline, frame: held(timeline, frame) } }, children);
+  const value = { ...timeline, frame: held(timeline, frame) };
+  return h(TimelineContext.Provider, { value }, clocked(value, children));
 }
 
 // ---------------------------------------------------------------- media

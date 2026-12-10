@@ -99,7 +99,7 @@ fn file_element(n: roxmltree::Node, sheets: &mut Vec<String>) -> Element {
             c.push(DomNode::Text(text.to_string()));
         }
     }
-    Element { t, s, a, c, v: None, pseudo: None }
+    Element { t, s, a, c, v: None, k: None, pseudo: None }
 }
 
 impl File {

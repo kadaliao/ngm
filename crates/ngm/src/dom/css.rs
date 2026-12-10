@@ -594,6 +594,12 @@ fn color_mix(args: &str) -> Option<Rgba> {
 }
 
 fn oklab_to_rgb(l: f32, a: f32, b: f32) -> [f32; 3] {
+    oklab_to_extended(l, a, b).map(|v| v.clamp(0.0, 1.0))
+}
+
+/// Oklab to sRGB, channels outside sRGB's gamut left beyond 0 and 1 (the
+/// curve carried on linearly below 0, as it goes back).
+fn oklab_to_extended(l: f32, a: f32, b: f32) -> [f32; 3] {
     let l_ = l + 0.396_337_78 * a + 0.215_803_76 * b;
     let m_ = l - 0.105_561_346 * a - 0.063_854_17 * b;
     let s_ = l - 0.089_484_18 * a - 1.291_485_5 * b;
@@ -601,7 +607,7 @@ fn oklab_to_rgb(l: f32, a: f32, b: f32) -> [f32; 3] {
     let r = 4.076_741_7 * l3 - 3.307_711_6 * m3 + 0.230_969_94 * s3;
     let g = -1.268_438 * l3 + 2.609_757_4 * m3 - 0.341_319_38 * s3;
     let bl = -0.004_196_086_3 * l3 - 0.703_418_6 * m3 + 1.707_614_7 * s3;
-    [linear_to_srgb(r).clamp(0.0, 1.0), linear_to_srgb(g).clamp(0.0, 1.0), linear_to_srgb(bl).clamp(0.0, 1.0)]
+    [linear_to_srgb(r), linear_to_srgb(g), linear_to_srgb(bl)]
 }
 
 /// Function arguments: comma or space separated, alpha after `/` or as the
@@ -613,6 +619,17 @@ fn color_args(args: &str) -> Vec<&str> {
 /// A CSS color: hex, rgb(), rgba(), hsl(), hsla(), oklch(), oklab(), a
 /// name, or transparent. `currentcolor` is the caller's to resolve.
 pub fn color(s: &str) -> Option<Rgba> {
+    color_in(s, true)
+}
+
+/// As `color`, but an `oklch()` or `oklab()` outside sRGB keeps channels
+/// beyond 0 and 1, to be mixed before it is clipped as CSS mixes it.
+pub fn color_unclipped(s: &str) -> Option<Rgba> {
+    color_in(s, false)
+}
+
+fn color_in(s: &str, clip: bool) -> Option<Rgba> {
+    let ok = |l, a, b| if clip { oklab_to_rgb(l, a, b) } else { oklab_to_extended(l, a, b) };
     let s = s.trim();
     let lower = s.to_ascii_lowercase();
     if let Some(hex) = lower.strip_prefix('#') {
@@ -647,11 +664,11 @@ pub fn color(s: &str) -> Option<Rgba> {
                 let l = channel(a[0], 1.0)?;
                 let c = channel(a[1], 0.4)?;
                 let h = angle(a[2]).map(|r| r as f32).or_else(|| number(a[2]).map(f32::to_radians))?;
-                let [r, g, b] = oklab_to_rgb(l, c * h.cos(), c * h.sin());
+                let [r, g, b] = ok(l, c * h.cos(), c * h.sin());
                 Some([r, g, b, alpha(3)?])
             }
             "oklab" if a.len() >= 3 => {
-                let [r, g, b] = oklab_to_rgb(channel(a[0], 1.0)?, channel(a[1], 0.4)?, channel(a[2], 0.4)?);
+                let [r, g, b] = ok(channel(a[0], 1.0)?, channel(a[1], 0.4)?, channel(a[2], 0.4)?);
                 Some([r, g, b, alpha(3)?])
             }
             _ => None,

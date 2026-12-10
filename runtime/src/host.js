@@ -7,6 +7,7 @@ import { createContext } from "react";
 import Reconciler from "react-reconciler";
 import { CanvasElement, ImageElement } from "./canvas.js";
 import { Element, body, head, roots } from "./element.js";
+import { CLOCK } from "./video.js";
 import { DefaultEventPriority, LegacyRoot } from "react-reconciler/constants";
 
 const remove = (list, item) => {
@@ -158,6 +159,14 @@ function serializeNode(node, out) {
   if (node.hidden) return;
   if (node.text !== undefined) {
     if (node.text !== "") out.push(String(node.text));
+    return;
+  }
+  // A sequence's clock: no element, its time on the elements in it that
+  // a clock inside hasn't stamped.
+  if (node.type === CLOCK) {
+    const start = out.length;
+    for (const child of node.children) serializeNode(child, out);
+    for (let i = start; i < out.length; i++) if (typeof out[i] === "object" && out[i].k === undefined) out[i].k = node.props.time;
     return;
   }
   const props = node.props;

@@ -56,9 +56,7 @@ is for people changing it.
   3. CSS that changes the frame and that ngm can't draw stops the
      render, naming the property, the value and the element. So do
      elements Chromium draws with the system's look (an unstyled
-     `<button>`, form controls) and CSS animations, which move on a
-     clock from page load: in a browser the element moves, if not with
-     the frame; in ngm it wouldn't move at all.
+     `<button>`, form controls).
 - macOS on Apple silicon only, for now.
 
 ## Layout
@@ -87,6 +85,8 @@ crates/ngm/src/
     mod.rs           lowering the serialized React tree to boxes; <video>,
                      media cues
     sheet.rs select.rs  style sheets, selectors, the cascade
+    animate.rs       CSS animations on the video's clock: timing,
+                     easing, values blended
     generated.rs     ::before and ::after as elements, content, quotes
     list.rs          list markers: counter styles, bullet geometry
     style.rs         computed style; UA defaults; font-family mapping;
@@ -200,18 +200,18 @@ way are fine; update the table.
 
 | Composition | Project | Frame | Mean diff | `--exact` |
 |---|---|---|---|---|
-| Features | bench/remotion | 60 | 0.27 | 0.18 |
-| Cards | bench/remotion | 30 | 1.01 | 0.41 |
-| Dense | bench/remotion | 30 | 1.34 | 0.92 |
-| Showcase | bench/tailwind (v4) | 60 | 0.59 | 0.45 |
-| Showcase | bench/tailwind3 | 60 | 0.58 | 0.44 |
+| Features | bench/remotion | 60 | 0.26 | 0.17 |
+| Cards | bench/remotion | 30 | 1.01 | 0.40 |
+| Dense | bench/remotion | 30 | 1.07 | 0.57 |
+| Showcase | bench/tailwind (v4) | 60 | 0.58 | 0.42 |
+| Showcase | bench/tailwind3 | 60 | 0.57 | 0.41 |
 | Type | bench/fonts | 60 | 0.27 | 0.27 |
 | Media | bench/media | 60 | 0.49 | 0.49 |
 | Chart | bench/data | 80 | 0.05 | 0.05 |
 | Families | bench/data | 0 | 0.23 | 0.23 |
 | Compositing | bench/remotion | 30 | 0.35 | 0.18 |
 | Positioning | bench/remotion | 30 | 0.15 | 0.04 |
-| Clipping | bench/remotion | 30 | 0.21 | 0.07 |
+| Clipping | bench/remotion | 30 | 0.19 | 0.06 |
 | Typography | bench/remotion | 60 | 0.54 | 0.43 |
 | Transforms | bench/remotion | 60 | 0.21 | 0.10 |
 | Borders | bench/remotion | 0 | 0.49 | 0.49 |
@@ -256,13 +256,13 @@ way are fine; update the table.
 | Unscaled | bench/remotion | 0 | 0.19 | 0.19 |
 | Blended | bench/remotion | 0 | 0.29 | 0.01 |
 | Shaped | bench/remotion | 0 | 0.11 | 0.11 |
+| Animations | bench/remotion | 15 | 0.06 | 0.06 |
 
-By default the largest are Dense and Cards: a filter over the whole
-frame folded into the colors, gradients from samples, the whole frame
-dithered and (Dense) box shadows worked out per pixel, each about a
-level off. With `--exact`,
-Dense's shadows, Fallback (Chalkduster's chalk texture made bold,
-emoji), Decorations and Perspective.
+By default the largest are Motifs, Dense and Cards: a filter over the
+whole frame folded into the colors, gradients from samples, the whole
+frame dithered and (Dense) box shadows worked out per pixel, each about
+a level off. With `--exact`, Motifs, Fallback (Chalkduster's chalk
+texture made bold, emoji), Decorations, Tiles and CanvasStroke.
 
 ### Measuring something new
 
@@ -402,6 +402,31 @@ machine are noise: look at `uptime` first.
   in the fallback font without a word. One that can't be had stops the
   frame. Anything else added there (a `<div>`, a `<script>`) is an
   error: it isn't part of what is drawn.
+- **CSS animations run on the video's clock** (`dom/animate.rs`;
+  `video.js` `clocked`, `host.js`). Where a timeline starts (a
+  `<Sequence>`, `<Freeze>`, the composition), what it holds is wrapped
+  in an `ngm:clock` element, which `serializeNode` leaves out, stamping
+  its time (the frame its children see over the fps, in seconds) as `k`
+  on the elements in it that a clock inside hasn't stamped; an
+  element's clock is the nearest `k` up the tree (`Tree::clock`), a
+  pseudo-element's its element's. Each animation's progress is the Web
+  Animations model's (phases, fill, iterations, direction; `paused`
+  holds the time at 0, so a negative delay is a moment in it, which is
+  how they were checked against Chromium, whose clock starts with the
+  page), each keyframe interval eased by its own
+  `animation-timing-function` or else the animation's. Values are
+  blended as CSS blends them: numbers, lengths, percentages and colors
+  in place in values of one shape (a length of 0 takes the other's
+  unit, different units meet in `calc()`), transform lists function by
+  function where they match and as decomposed 2D matrices where they
+  don't, filters and shadows as lists padded with their identities,
+  anything else switching halfway. What comes out goes into the cascade
+  after the author's declarations and before `!important` ones
+  (`Styles::cascade_split`), so the rest of ngm sees declarations and
+  checks them as any others. An animation used to stop the render, and
+  Tailwind's `animate-spin` on a loader was among the first things an
+  agent's video ran into. 24 cases against Chromium, each paused at a
+  delay that follows the frame: within 0.6/255 each (Animations).
 - **React 19's reconciler has no synchronous legacy roots.** A state set in
   a promise callback goes to the scheduler, which runs on `setTimeout`.
   `host.js` `flush()` runs the timers that are due before a waiting frame
@@ -939,8 +964,8 @@ machine are noise: look at `uptime` first.
   in a copy of the SVG that svg.rs reads, the style before the attribute
   (a presentation attribute is the weakest author style). Without it a
   Tailwind `fill-sky-500` or `rotate-45` on a `<path>` did nothing, and
-  `animate-spin` on one wasn't caught. CSS animations there are checked
-  as anywhere else. A CSS transform on an element in an SVG is about
+  `animate-spin` on one wasn't caught. CSS animations there run as
+  anywhere else. A CSS transform on an element in an SVG is about
   `transform-origin`, 0 0 unless given (Chromium's sheet), in the view box
   or, with `transform-box: fill-box`, the element's bounding box; the
   `translate`, `rotate` and `scale` properties go before `transform`.
@@ -965,6 +990,10 @@ machine are noise: look at `uptime` first.
   itself (`pathLength={1} strokeDasharray={1} strokeDashoffset={1 - t}`):
   9 of 24 videos written by an AI in December 2026 had it, and until then
   it was passed over without a word, the line drawn whole or dotted.
+  A dash covering a whole closed path (a circle whose dash is its
+  circumference or more, as a line drawn on starts and ends) had a chord
+  across it, also until December 2026: kurbo's `dash` closes the path
+  before its last segment (`closed_in_order`, vendor/README.md).
   Dashes start where SVG says a shape's path starts: a rounded rect's on
   its top edge after the corner (kurbo's starts a corner earlier, so its
   path is written out), a circle's at three o'clock.
@@ -1403,9 +1432,12 @@ machine are noise: look at `uptime` first.
   and no blur pass. Blurred in a layer, each shadow was its box drawn
   into the effects atlas, blurred there and drawn back as a picture: in
   Dense, 24 cards' shadows were most of the effects work and a quarter
-  of the page's. The approximation is a level or two lighter or darker
-  in the shadow (Dense 1.00 to 1.27/255); corners of different radii
-  still go through the effects pass.
+  of the page's. Vello's `std_dev` there is Raph Levien's σ, of
+  exp(−(x/σ)²): the standard deviation times √2. Given the standard
+  deviation, as until December 2026, every such shadow was √2 too tight
+  (a glow 15 levels short at 2σ out; Dense 1.34, now 1.07). The
+  approximation is still a level or so off in places; corners of
+  different radii go through the effects pass.
 - **A layer that is only a blur, or only a shadow, is drawn smaller**
   (`effects::prescale`: at half size from a σ of 12px, a quarter from
   24): an inset shadow, a text shadow, a box shadow whose corners

@@ -13,7 +13,7 @@ import { jsx, jsxs } from "react/jsx-runtime";
 import { createRoot, serialize } from "./host.js";
 import { newFrame } from "./canvas.js";
 import { flat } from "./draw.js";
-import { TimelineContext, setInputProps, pendingRenders } from "./video.js";
+import { TimelineContext, clocked, setInputProps, pendingRenders } from "./video.js";
 import * as video from "./video.js";
 import { loadFontFile, googleFont, getAvailableFonts } from "./fonts.js";
 
@@ -181,7 +181,7 @@ globalThis.__ngm_frame = (i) => {
   // As Remotion's own: the composition's children are flex items in a
   // column as big as the video (a root with `flex: 1` fills it).
   const stage = { position: "relative", width: c.width, height: c.height, overflow: "hidden", display: "flex", flexDirection: "column" };
-  root.render(h(TimelineContext.Provider, { value: timeline }, h("div", { style: stage }, h(c.component, c.props))));
+  root.render(h(TimelineContext.Provider, { value: timeline }, clocked(timeline, h("div", { style: stage }, h(c.component, c.props)))));
   return settled();
 };
 

@@ -53,9 +53,9 @@ pub struct Sheet {
     pub properties: Vec<(String, Registered)>,
     /// The declarations of each @font-face.
     pub font_faces: Vec<Vec<Decl>>,
-    /// The names @keyframes rules give: an animation of any other name
-    /// does nothing.
-    pub keyframes: Vec<String>,
+    /// The @keyframes rules, by name, in order: the last of a name is
+    /// the one that counts.
+    pub keyframes: Vec<(String, Arc<super::animate::Keyframes>)>,
     /// Which pseudo-elements its rules style (for `::before` and
     /// `::after`, only those giving `content`: without it there is no box).
     pseudo: [bool; 5],
@@ -257,6 +257,44 @@ fn declaration(s: &str) -> Option<Decl> {
     Some(Decl { name: property_name(name), value: if custom { value.to_string() } else { collapse(value) }, important })
 }
 
+/// The body of a `@keyframes` rule: each keyframe at each of its
+/// offsets, with its declarations (not important ones, which a keyframe
+/// ignores) and its `animation-timing-function`. A keyframe whose
+/// selector isn't read is dropped, as CSS has it.
+fn keyframes(body: &str) -> super::animate::Keyframes {
+    let mut frames = Vec::new();
+    for piece in pieces(body) {
+        let Piece::Block(selector, inside) = piece else { continue };
+        let offsets: Option<Vec<f64>> = selector
+            .split(',')
+            .map(|s| match s.trim().to_ascii_lowercase().as_str() {
+                "from" => Some(0.0),
+                "to" => Some(1.0),
+                s => s.strip_suffix('%').and_then(|n| n.trim().parse::<f64>().ok()).filter(|p| (0.0..=100.0).contains(p)).map(|p| p / 100.0),
+            })
+            .collect();
+        let Some(offsets) = offsets else { continue };
+        let mut decls = Vec::new();
+        let mut easing = None;
+        for p in pieces(inside) {
+            let Piece::Statement(st) = p else { continue };
+            let Some(d) = declaration(st) else { continue };
+            if d.important {
+                continue;
+            }
+            match d.name.as_str() {
+                "animationTimingFunction" | "webkitAnimationTimingFunction" => easing = Some(d.value),
+                n if n.starts_with("animation") || n.starts_with("webkitAnimation") || n.starts_with("transition") => {}
+                _ => decls.push((d.name, d.value)),
+            }
+        }
+        for offset in offsets {
+            frames.push(super::animate::Keyframe { offset, decls: decls.clone(), easing: easing.clone() });
+        }
+    }
+    super::animate::Keyframes { frames }
+}
+
 /// Runs of white space as one space, except inside strings.
 fn collapse(v: &str) -> String {
     let mut out = String::with_capacity(v.len());
@@ -423,9 +461,12 @@ impl Reader<'_, '_> {
                 self.sheet.font_faces.push(decls);
             }
             ("import", None) => self.import(rest, layer),
-            ("keyframes" | "-webkit-keyframes", Some(_)) => self.sheet.keyframes.push(rest.trim_matches(|c| c == '"' || c == '\'').to_string()),
-            // Bodies that apply to no element of a frame: animations run
-            // on the frame number, not a clock; containers aren't queried.
+            ("keyframes" | "-webkit-keyframes", Some(body)) => {
+                let name = rest.trim_matches(|c| c == '"' || c == '\'').to_string();
+                self.sheet.keyframes.push((name, Arc::new(keyframes(body))));
+            }
+            // Bodies that apply to no element of a frame: containers
+            // aren't queried.
             _ => {}
         }
     }
@@ -854,7 +895,17 @@ impl Styles {
 
     /// Whether a @keyframes rule gives this name.
     pub fn has_keyframes(&self, name: &str) -> bool {
-        self.sheets.iter().any(|s| s.keyframes.iter().any(|k| k == name))
+        self.sheets.iter().any(|s| s.keyframes.iter().any(|(k, _)| k == name))
+    }
+
+    /// Whether any sheet has a @keyframes rule.
+    pub fn animates(&self) -> bool {
+        self.sheets.iter().any(|s| !s.keyframes.is_empty())
+    }
+
+    /// The @keyframes rule of this name that counts: the last.
+    pub fn keyframes(&self, name: &str) -> Option<Arc<super::animate::Keyframes>> {
+        self.sheets.iter().flat_map(|s| s.keyframes.iter()).filter(|(k, _)| k == name).last().map(|(_, f)| f.clone())
     }
 
     /// These sheets and then `more`.
@@ -878,17 +929,24 @@ impl Styles {
     /// The declarations that apply to `node`, weakest first; `inline` (the
     /// style attribute) goes between the normal and the important ones.
     pub fn cascade(&self, tree: &Tree, node: usize, inline: Vec<(String, String)>) -> Vec<(String, String)> {
+        self.cascade_of(tree, node, None, inline).0
+    }
+
+    /// `cascade`, and where its important declarations start (animations
+    /// go between the others and those).
+    pub fn cascade_split(&self, tree: &Tree, node: usize, inline: Vec<(String, String)>) -> (Vec<(String, String)>, usize) {
         self.cascade_of(tree, node, None, inline)
     }
 
     /// The declarations that apply to pseudo-element `pe` of `node`.
     pub fn cascade_pseudo(&self, tree: &Tree, node: usize, pe: PseudoElement) -> Vec<(String, String)> {
-        self.cascade_of(tree, node, Some(pe), Vec::new())
+        self.cascade_of(tree, node, Some(pe), Vec::new()).0
     }
 
-    fn cascade_of(&self, tree: &Tree, node: usize, pe: Option<PseudoElement>, inline: Vec<(String, String)>) -> Vec<(String, String)> {
+    fn cascade_of(&self, tree: &Tree, node: usize, pe: Option<PseudoElement>, inline: Vec<(String, String)>) -> (Vec<(String, String)>, usize) {
         if self.sheets.is_empty() {
-            return inline;
+            let n = inline.len();
+            return (inline, n);
         }
         let n = &tree.nodes[node];
         // (important, layer, specificity, order), declarations.
@@ -917,7 +975,8 @@ impl Styles {
             consider(Some(&sheet.others));
         }
         if matched.is_empty() {
-            return inline;
+            let n = inline.len();
+            return (inline, n);
         }
         // Normal declarations: layers in order, then unlayered.
         let layer_normal = |rank: Option<u32>| rank.map_or(u32::MAX, |r| r);
@@ -938,8 +997,9 @@ impl Styles {
         important.sort_by_key(|(l, s, o, _)| (*l, *s, *o));
         let mut out: Vec<(String, String)> = normal.iter().map(|(_, _, _, d)| (d.name.clone(), d.value.clone())).collect();
         out.extend(inline);
+        let split = out.len();
         out.extend(important.iter().map(|(_, _, _, d)| (d.name.clone(), d.value.clone())));
-        out
+        (out, split)
     }
 }
 

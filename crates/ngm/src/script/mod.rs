@@ -1283,6 +1283,44 @@ mod tests {
     }
 
     #[test]
+    fn sequences_stamp_their_clock() {
+        // CSS animations run on the seconds of the innermost sequence: the
+        // runtime stamps them on the elements each one holds.
+        let dir = temp("clock");
+        let path = write(
+            &dir,
+            "K.tsx",
+            r##"import { AbsoluteFill, Composition, Freeze, Sequence, registerRoot } from "remotion";
+            const C = () => <AbsoluteFill>
+              <i>root</i>
+              <Sequence from={15} layout="none"><b>seq</b><Sequence from={15} layout="none"><u>inner</u></Sequence></Sequence>
+              <Freeze frame={3}><s>held</s></Freeze>
+            </AbsoluteFill>;
+            registerRoot(() => <Composition id="K" component={C} width={640} height={360} fps={30} durationInFrames={60} />);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(Some("K"), None).unwrap();
+        let Frame::Dom(dom) = instance.frame(45).unwrap() else { panic!() };
+        let tree = serde_json::to_value(&dom).unwrap();
+        fn clock(v: &serde_json::Value, tag: &str, above: Option<f64>) -> Option<f64> {
+            match v {
+                serde_json::Value::Array(a) => a.iter().find_map(|v| clock(v, tag, above)),
+                serde_json::Value::Object(o) => {
+                    let k = o.get("k").and_then(|k| k.as_f64()).or(above);
+                    if o.get("t").and_then(|t| t.as_str()) == Some(tag) {
+                        return k;
+                    }
+                    o.get("c").and_then(|c| clock(c, tag, k))
+                }
+                _ => None,
+            }
+        }
+        let at = |tag| clock(&tree, tag, None).map(|k| (k * 1000.0).round() / 1000.0);
+        assert_eq!((at("i"), at("b"), at("u"), at("s")), (Some(1.5), Some(1.0), Some(0.5), Some(0.1)), "{tree}");
+    }
+
+    #[test]
     fn timing_props_place_children_in_time() {
         // Each child's frame (or its config's length or width) at frame 37,
         // and what a created component is given, as Remotion's render

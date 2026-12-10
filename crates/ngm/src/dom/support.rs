@@ -29,7 +29,8 @@ const INERT: &[&str] = &[
     "webkitUserDrag", "webkitUserModify", "webkitUserSelect", "overflowAnchor", "overlay", "forcedColorAdjust",
     "printColorAdjust", "webkitPrintColorAdjust", "speak", "speakAs", "dynamicRangeLimit", "frameSizing",
     // Transitions run between changes on a clock; a frame is drawn as
-    // they end. (Animations are checked below.)
+    // they end. Animations run on the video's (`animate`), which reads
+    // these and stops on timelines and compositions it doesn't do.
     "transition", "transitionBehavior", "transitionDelay", "transitionDuration", "transitionProperty",
     "transitionTimingFunction", "animationComposition", "animationDelay", "animationDirection", "animationDuration",
     "animationFillMode", "animationIterationCount", "animationPlayState", "animationRange", "animationRangeEnd",
@@ -90,7 +91,6 @@ const INERT: &[&str] = &[
 /// Not done yet: the values that look the same as leaving it out, and
 /// what to do instead.
 const NOT_DONE: &[(&str, &[&str], &str)] = &[
-    ("animationName", &["none"], "CSS animations run on a clock, not the frame; animate with useCurrentFrame() and interpolate()"),
     ("backgroundBlendMode", &["normal"], ""),
     ("baselineSource", &["auto"], ""),
     ("borderImage", &["none"], ""),
@@ -197,9 +197,7 @@ pub fn kebab(name: &str) -> String {
 }
 
 /// What the check needs to know of where a declaration is.
-pub struct Context<'a> {
-    /// Whether a @keyframes rule gives the name.
-    pub keyframes: &'a dyn Fn(&str) -> bool,
+pub struct Context {
     /// The element is html or body, where color-scheme picks the page's
     /// own colors.
     pub page: bool,
@@ -208,8 +206,6 @@ pub struct Context<'a> {
     /// container.
     pub fixed: (bool, bool),
 }
-
-const ANIMATION: &str = "CSS animations run on a clock, not the frame; animate with useCurrentFrame() and interpolate()";
 
 /// Whether ngm can draw `name: value` as Chromium would; the error if
 /// not. The value is one Chromium takes (`valid`): what it drops never
@@ -223,7 +219,7 @@ pub fn check_kept(name: &str, value: &str, cx: &Context) -> Result<(), String> {
     thread_local! {
         static PASSED: RefCell<(usize, HashMap<String, HashSet<String>>)> = RefCell::default();
     }
-    let contextual = matches!(name, "animation" | "webkitAnimation" | "animationName" | "webkitAnimationName" | "colorScheme" | "contain" | "containerType" | "container");
+    let contextual = matches!(name, "colorScheme" | "contain" | "containerType" | "container");
     if contextual {
         return check(name, value, cx);
     }
@@ -288,11 +284,6 @@ pub fn check(name: &str, value: &str, cx: &Context) -> Result<(), String> {
             } else {
                 cant("")
             }
-        }
-        // An animation with no @keyframes of its name does nothing.
-        "animation" | "webkitAnimation" | "animationName" | "webkitAnimationName" => {
-            let running = super::css::split(value, ',').iter().flat_map(|l| super::css::split(l, ' ')).any(|w| (cx.keyframes)(w.trim_matches(|c| c == '"' || c == '\'')));
-            if running { cant(ANIMATION) } else { Ok(()) }
         }
         // On the page, dark (with no light to pick instead) changes the
         // text's and the page's own colors; elsewhere only form controls
@@ -1254,8 +1245,8 @@ pub fn area_cells(row: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
-    fn base() -> Context<'static> {
-        Context { keyframes: &|n| n == "spin", page: false, fixed: (false, false) }
+    fn base() -> Context {
+        Context { page: false, fixed: (false, false) }
     }
 
     #[test]
@@ -1284,11 +1275,8 @@ mod tests {
         assert!(check("display", "table-cell", &cx).is_err());
         // Read; what vertical text can't have yet the builder stops on.
         assert!(check("writingMode", "vertical-rl", &cx).is_ok());
-        assert!(check("animation", "none", &cx).is_ok());
-        assert!(check("animation", "0.3s ease-in 2 reverse", &cx).is_ok());
-        assert!(check("animation", "spin 1s linear infinite", &cx).is_err());
-        // No @keyframes of the name: nothing moves.
-        assert!(check("animation", "fade 1s", &cx).is_ok());
+        // Animations run on the video's clock (`animate`).
+        assert!(check("animationName", "spin", &cx).is_ok());
         assert!(check("colorScheme", "dark", &cx).is_ok());
         let page = Context { page: true, ..cx };
         assert!(check("colorScheme", "light dark", &page).is_ok());

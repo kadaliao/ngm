@@ -788,7 +788,10 @@ impl Painter {
                     let color = display::color(c)?;
                     let color = color.with_alpha(color.components[3] * style.opacity.clamp(0.0, 1.0) as f32);
                     let reach = 3.0 * style.blur;
-                    scene.draw_blurred_rounded_rect_in(&rect.inflate(reach, reach), transform, rect, color, radius, style.blur, false);
+                    // Vello's "std_dev" is Raph Levien's σ, of exp(-(x/σ)²):
+                    // the standard deviation times √2.
+                    let sigma = style.blur * std::f64::consts::SQRT_2;
+                    scene.draw_blurred_rounded_rect_in(&rect.inflate(reach, reach), transform, rect, color, radius, sigma, false);
                     return Ok(());
                 }
                 if let Some([tl, tr, br, bl]) = radii.filter(|r| r.iter().any(|v| *v > 0.0)) {

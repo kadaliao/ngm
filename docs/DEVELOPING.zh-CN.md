@@ -20,7 +20,7 @@
 - **界线在哪：页面在 Chromium 里画出来的东西，这一帧会不会缺掉或画错？** 只有会，ngm 才停下。所以：
   1. Chromium 丢弃的 CSS（拼错的值、它不认识的属性、它解析不了的选择器），ngm 同样丢弃：这条声明作废，层叠回落到它之前的值。绝不报错：Chromium 照常画出来的，ngm 也必须能渲染。ngm 靠对照 Chromium 核对过的规则（`CSS.supports`、`dom/css-data.mjs`）区分写错和没实现；分不清的算没实现。
   2. 不改变画面的 CSS 放行：`cursor`、`user-select`、`transition`（它只在两帧之间样式变化时起作用，而 Remotion 的文档说明它在渲染中本来就不可用）。
-  3. 会改变画面、而 ngm 画不了的 CSS，渲染会停下并报错，指出属性、值和元素。用系统外观绘制的元素（没加样式的 `<button>`、表单控件）和 CSS 动画也一样：CSS 动画按页面加载后的时钟走，在浏览器里元素会动，只是不跟帧同步；在 ngm 里它根本不会动。
+  3. 会改变画面、而 ngm 画不了的 CSS，渲染会停下并报错，指出属性、值和元素。用系统外观绘制的元素（没加样式的 `<button>`、表单控件）也一样。
 - 目前只支持 Apple 芯片的 macOS。
 
 ## 代码结构
@@ -47,6 +47,7 @@ crates/ngm/src/
   dom/               浏览器那部分
     mod.rs           把序列化后的 React 树降为盒子；<video>、媒体提示
     sheet.rs select.rs  样式表、选择器、层叠
+    animate.rs       按视频时钟跑的 CSS 动画：时间、缓动、数值插值
     generated.rs     作为元素的 ::before 和 ::after、content、引号
     list.rs          列表标记：计数器样式、项目符号的几何
     style.rs         计算样式；UA 默认值；font-family 映射；

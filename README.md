@@ -187,7 +187,7 @@ the value and the element, so the agent can fix it on its own.
 
 - **macOS on Apple silicon only**, and **H.264 MP4** (with AAC sound) only.
 - Not drawn yet, so the render stops with an error: floats, multi-column
-  layout, hyphenation, CSS animations (`@keyframes`), `subgrid`; reading a canvas's pixels back; WebGL and three.js, Lottie.
+  layout, hyphenation, `subgrid`; reading a canvas's pixels back; WebGL and three.js, Lottie.
 - ngm keeps Remotion's core API, not the rest of Remotion: of the
   `@remotion/*` packages it has `@remotion/transitions`,
   `@remotion/google-fonts` and `@remotion/fonts` (its own versions, see

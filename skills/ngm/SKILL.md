@@ -19,6 +19,13 @@ are installed, what they teach (`Interactive`, timing props,
 `@remotion/transitions`) renders too; Remotion's other packages don't (see
 below). A Remotion project renders as it is when it keeps to that.
 
+CSS animations (`@keyframes`, `animation`, Tailwind's `animate-spin` and
+the like) run on the video's clock: an animation's time is the seconds
+since the start of the `<Sequence>` it is in (the video's start outside
+one), so it moves the same in every render. They suit what depends only
+on time (a loader turning, a badge pulsing, an entrance); a value that
+depends on anything else is `interpolate()`'s.
+
 A new video needs no project: one `.tsx` file is enough (React is built
 in), and `public/` beside it holds its files.
 
@@ -115,7 +122,6 @@ nothing in a video.
 
 | Stops the render | Write |
 |---|---|
-| CSS animations (`@keyframes`, `animation`) | values from `useCurrentFrame()` through `interpolate()` or `spring()`, which Remotion needs too |
 | `@remotion/*` packages other than `transitions`, `google-fonts` and `fonts` (`paths`, `shapes`, `noise`, `media-utils`, `motion-blur`, `three`, `lottie`…) | the SVG or the arithmetic in the project's own code (next section) |
 | `getBoundingClientRect`, `offsetWidth`, `getBBox`, `getTotalLength` | sizes from constants and `useVideoConfig()`; flex or grid to place things |
 | Floats, multi-column layout, `subgrid` | flex or grid |

@@ -193,6 +193,11 @@ And for text drawn as Chromium draws it on macOS:
   taken in the picture's pixels, about its bottom corner, so a slant
   moved it sideways and a quarter turn turned it the wrong way
   (`vello/src/scene.rs`).
+- A dashed stroke's path is put in order after kurbo's `dash`
+  (`closed_in_order`): kurbo 0.13.1, where one dash covers a whole
+  closed subpath (a circle with `stroke-dasharray` its circumference or
+  more), puts the `ClosePath` before the last segment, which drew a
+  chord across the circle (`vello/src/scene.rs`).
 
 ## parley_engine 0.14.0
 

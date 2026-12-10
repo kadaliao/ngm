@@ -43,6 +43,15 @@ pixel. The current difference for each is in
 - CSS that Chromium drops (a misspelled value, an unknown function) is
   dropped the same way; which values Chromium takes is checked against
   Chromium itself.
+- CSS animations (`@keyframes`, `animation`), on the video's clock: the
+  seconds since the start of the `<Sequence>` an element is in. Timing
+  functions (`steps()`, `linear()`, per keyframe too), delays, counts,
+  directions, fill modes, `paused`; values interpolated as CSS has it
+  (lengths, colors, transforms, filters, shadows, `clip-path`…), and in
+  `<svg>` and on `::before` and `::after` too. `animation-timeline` and
+  `animation-composition` other than `replace` stop the render, as do
+  animations on `<html>` or `<body>` and in an SVG file used as a
+  picture.
 
 ## Layout
 
@@ -227,7 +236,6 @@ core API and doesn't follow it further. None is drawn wrong instead.
 - Floats, multi-column layout, `subgrid`, `masonry`.
 - Hyphenation (a line broken at a soft hyphen, `hyphens: auto`);
   `min-content` and other keywords in `min-` and `max-` sizes.
-- CSS animations (`@keyframes`): they run on a clock, not on the frame.
 - Pictures in `content`, `::first-line`, a floated `::first-letter` (a
   drop cap), `initial-letter`; list markers
   and counters in other counter styles (armenian, cjk…), list markers

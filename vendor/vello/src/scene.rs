@@ -510,12 +510,13 @@ impl Scene {
             // `dash` twice when `bump_estimate` is enabled because it internally allocates.
             // Bump estimation will move to resolve time rather than scene construction time,
             // so we can revert this back to not collecting when that happens.
-            let dashed = peniko::kurbo::dash(
+            let mut dashed = peniko::kurbo::dash(
                 shape.path_elements(SHAPE_TOLERANCE),
                 style.dash_offset,
                 &style.dash_pattern,
             )
             .collect::<Vec<_>>();
+            closed_in_order(&mut dashed);
             #[cfg(feature = "bump_estimate")]
             self.estimator
                 .count_path(dashed.iter().copied(), &t, Some(style));
@@ -1272,6 +1273,20 @@ impl ColorStopsSource for ColorStopsConverter<'_> {
                 color: DynamicColor::from_alpha_color(color),
                 offset: item.offset,
             });
+        }
+    }
+}
+
+/// kurbo 0.13's `dash`, where one dash covers a whole closed subpath,
+/// stashes its `ClosePath` before the subpath's last segment: the path is
+/// closed from the end of the one before (a chord across a circle) and
+/// the last segment drawn after. Nothing else puts a segment straight
+/// after a `ClosePath`, so each such pair is put back in order.
+fn closed_in_order(path: &mut [peniko::kurbo::PathEl]) {
+    use peniko::kurbo::PathEl;
+    for i in 1..path.len() {
+        if path[i - 1] == PathEl::ClosePath && !matches!(path[i], PathEl::MoveTo(_) | PathEl::ClosePath) {
+            path.swap(i - 1, i);
         }
     }
 }

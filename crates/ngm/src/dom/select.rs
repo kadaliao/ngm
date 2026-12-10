@@ -52,6 +52,19 @@ impl<'d> Tree<'d> {
         t
     }
 
+    /// The seconds CSS animations on `node` are at: its innermost
+    /// sequence's, stamped on it or on what it is in (`Element::k`).
+    pub fn clock(&self, node: usize) -> f64 {
+        let mut at = Some(node);
+        while let Some(n) = at {
+            if let Some(k) = self.nodes[n].el.and_then(|e| e.k) {
+                return k;
+            }
+            at = self.nodes[n].parent;
+        }
+        0.0
+    }
+
     fn add_children(&mut self, dom: &'d [DomNode], parent: usize) {
         let mut prev: Option<usize> = None;
         for n in dom {

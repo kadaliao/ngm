@@ -9,6 +9,7 @@
 //! `<style>` elements) are cascaded onto the elements first, so class names
 //! work as in a page.
 
+mod animate;
 pub mod css;
 mod generated;
 mod list;
@@ -85,6 +86,10 @@ pub struct Element {
     /// A canvas's bitmap: `{w, h, n}`, its size and the nodes drawn on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub v: Option<Value>,
+    /// The clock CSS animations here and below run on: the seconds of the
+    /// innermost sequence it is in, where that changes (`animate`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub k: Option<f64>,
     /// For a `::before` or `::after`, made by `generated`: its style and
     /// where it comes from.
     #[serde(skip)]
@@ -606,6 +611,8 @@ impl<'d> Builder<'d, '_> {
         let mut own = Vec::new();
         if let Some(p) = &el.pseudo {
             own.extend(p.decls.iter().cloned());
+            let at = own.len();
+            self.animate(el, &mut own, at, &el.t, parent, Some(p.origin), &self.tree, &self.styles)?;
             let style = Computed::of(parent, &el.t, &own, self.viewport);
             // With no content, no box: nothing to check (a first letter's
             // is the letter).
@@ -674,12 +681,22 @@ impl<'d> Builder<'d, '_> {
             }
         }
         let inline = style::declarations(&el.s);
-        match self.tree.of(el) {
-            Some(node) if !self.styles.is_empty() => own.extend(self.styles.cascade(&self.tree, node, inline)),
-            _ => own.extend(inline),
-        }
+        let node = self.tree.of(el);
+        let important = match node {
+            Some(node) if !self.styles.is_empty() => {
+                let before = own.len();
+                let (cascaded, split) = self.styles.cascade_split(&self.tree, node, inline);
+                own.extend(cascaded);
+                before + split
+            }
+            _ => {
+                own.extend(inline);
+                own.len()
+            }
+        };
         // A link is one with somewhere to go.
         let tag = if el.t == "a" && el.attr("href").is_none() { "span" } else { el.t.as_str() };
+        self.animate(el, &mut own, important, tag, parent, node, &self.tree, &self.styles)?;
         let key = (MEMO.with(|m| m.borrow().place(parent)), slot);
         if let Some(style) = MEMO.with(|m| m.borrow_mut().find(key, tag, &own, self.viewport, parent)) {
             // Its declarations passed with this parent; what the element
@@ -837,6 +854,24 @@ impl<'d> Builder<'d, '_> {
         n
     }
 
+    /// `own` (an element's declarations, its important ones from
+    /// `important` on) with what its CSS animations set at its clock put
+    /// in before those: the cascade's animation origin.
+    #[allow(clippy::too_many_arguments)]
+    fn animate(&self, el: &Element, own: &mut Vec<(String, String)>, important: usize, tag: &str, parent: &Computed, node: Option<usize>, tree: &Tree, styles: &Styles) -> Result<(), String> {
+        if !styles.animates() || !own.iter().any(|(k, _)| k.starts_with("animation") || k.starts_with("webkitAnimation")) {
+            return Ok(());
+        }
+        let base = Computed::of(parent, tag, own, self.viewport);
+        if base.display == Show::None {
+            return Ok(());
+        }
+        let time = node.map_or(0.0, |n| tree.clock(n));
+        let moving = animate::animated(&base, parent, time, &|n| styles.keyframes(n), self.viewport).map_err(|e| format!("{e}, on {}", describe(el)))?;
+        own.splice(important..important, moving);
+        Ok(())
+    }
+
     fn svg_styled(&self, el: &Element, parent: &Computed) -> Result<Element, String> {
         self.svg_cascade(el, parent, &self.tree, &self.styles, false)
     }
@@ -849,27 +884,42 @@ impl<'d> Builder<'d, '_> {
         // passes on as it is) under the names React gives them
         // (`floodOpacity`), which are what svg.rs reads.
         let a = el.a.iter().map(|(k, v)| (if k.contains('-') && !k.starts_with("data-") && !k.starts_with("aria-") { svg::camel(k) } else { k.clone() }, v.clone()));
-        let mut out = Element { t: el.t.clone(), s: el.s.clone(), a: a.collect(), c: Vec::with_capacity(el.c.len()), v: None, pseudo: None };
+        let mut out = Element { t: el.t.clone(), s: el.s.clone(), a: a.collect(), c: Vec::with_capacity(el.c.len()), v: None, k: el.k, pseudo: None };
         for c in &el.c {
             out.c.push(match c {
                 DomNode::Element(child) => {
                     let inline = style::declarations(&child.s);
                     let mut own = presentation(child);
-                    match tree.of(child) {
-                        Some(node) if !styles.is_empty() => own.extend(styles.cascade(tree, node, inline)),
-                        _ => own.extend(inline),
-                    }
+                    let node = tree.of(child);
+                    let important = match node {
+                        Some(node) if !styles.is_empty() => {
+                            let before = own.len();
+                            let (cascaded, split) = styles.cascade_split(tree, node, inline);
+                            own.extend(cascaded);
+                            before + split
+                        }
+                        _ => {
+                            own.extend(inline);
+                            own.len()
+                        }
+                    };
                     // No HTML defaults: an <a> in an SVG isn't a link's color.
-                    let computed = Computed::of(parent, &format!("svg:{}", child.t), &own, self.viewport);
+                    let tag = format!("svg:{}", child.t);
+                    if picture {
+                        // A picture's clock would be its own document's.
+                        if styles.animates() && own.iter().any(|(k, v)| k.starts_with("animation") && v != "none") {
+                            let base = Computed::of(parent, &tag, &own, self.viewport);
+                            if base.get("animationName").is_some_and(|n| css::split(n, ',').iter().any(|n| styles.has_keyframes(n.trim()))) {
+                                return Err(format!("ngm can't run CSS animations in an SVG picture yet; put the SVG in the page, on {}", describe(child)));
+                            }
+                        }
+                    } else {
+                        self.animate(child, &mut own, important, &tag, parent, node, tree, styles)?;
+                    }
+                    let computed = Computed::of(parent, &tag, &own, self.viewport);
                     if computed.display != Show::None {
                         if picture && matches!(child.t.as_str(), "text" | "tspan" | "textPath") {
                             return Err(format!("ngm can't draw text in an SVG picture yet (Chromium draws it without the page's fonts); outline it, or put the SVG in the page"));
-                        }
-                        let cx = support::Context { keyframes: &|n| styles.has_keyframes(n), page: false, fixed: (false, false) };
-                        for key in ["animation", "webkitAnimation", "animationName", "webkitAnimationName"] {
-                            if let Some(v) = computed.decls.get(key) {
-                                support::check(key, v, &cx).map_err(|e| format!("{e}, on {}", describe(child)))?;
-                            }
                         }
                     }
                     let mut styled = self.svg_cascade(child, &computed, tree, styles, picture)?;
@@ -956,7 +1006,7 @@ impl<'d> Builder<'d, '_> {
             None => own.extend(inline),
         }
         let root_style = Computed::of(&base, "svg:svg", &own, self.viewport);
-        let cx = support::Context { keyframes: &|n| styles.has_keyframes(n), page: false, fixed: (false, false) };
+        let cx = support::Context { page: false, fixed: (false, false) };
         for key in ["animation", "webkitAnimation", "animationName", "webkitAnimationName"] {
             if let Some(v) = root_style.decls.get(key) {
                 support::check(key, v, &cx)?;
@@ -1005,7 +1055,7 @@ impl<'d> Builder<'d, '_> {
         // What isn't shown can't be drawn wrong.
         if style.display != Show::None {
             self.element_checked(el, &style, own)?;
-            let cx = support::Context { keyframes: &|n| self.styles.has_keyframes(n), page: false, fixed: fixed_size(&style, parent) };
+            let cx = support::Context { page: false, fixed: fixed_size(&style, parent) };
             // In order only to name the first that stops, the same one
             // every time.
             if style.decls.iter().any(|(k, v)| support::check_kept(k, v, &cx).is_err()) {
@@ -2125,7 +2175,10 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
     // The page's html and body, for what they pass down.
     let page = |b: &Builder, own: &[(String, String)], tag: &str, parent: &Computed| -> Result<Computed, String> {
         let style = Computed::of(parent, tag, own, (width, height));
-        let cx = support::Context { keyframes: &|n| b.styles.has_keyframes(n), page: true, fixed: fixed_size(&style, parent) };
+        if style.get("animationName").is_some_and(|n| css::split(n, ',').iter().any(|n| b.styles.has_keyframes(n.trim()))) {
+            return Err(format!("ngm can't run CSS animations on <{tag}> yet; put them on an element in the composition"));
+        }
+        let cx = support::Context { page: true, fixed: fixed_size(&style, parent) };
         for (k, v) in &style.decls {
             support::check(k, v, &cx).map_err(|e| format!("{e}, on <{tag}>"))?;
         }
@@ -3321,6 +3374,41 @@ mod tests {
             let got = red(&lowered(&json));
             assert!(got.is_some_and(|(w, h)| (w - size.0).abs() < 0.01 && (h - size.1).abs() < 0.01), "{container} {style}: {got:?}");
         }
+    }
+
+    #[test]
+    fn css_animations_run_on_the_stamped_clock() {
+        // An element's clock is the nearest time stamped on it or above it
+        // (a sequence's); the animated value goes between the author's
+        // declarations and the important ones.
+        fn red(nodes: &[Node]) -> Option<f64> {
+            nodes.iter().find_map(|n| match n {
+                Node::Group(g) => red(&g.children),
+                Node::Rect { width, style, .. } if matches!(&style.fill, Some(display::Paint::Color(c)) if c == "#ff0000ff") => Some(*width),
+                _ => None,
+            })
+        }
+        let sheet = r##"{"t":"style","c":["@keyframes w { from { width: 0 } to { width: 100px } } .i { width: 7px !important }"]}"##;
+        let bar = r##"{"t":"div","s":{"height":10,"width":3,"background":"#f00","animation":"w 2s linear CLASS"}}"##;
+        for (outer, inner, extra, width) in [
+            ("", "", "", 0.0),
+            (r##","k":1"##, "", "", 50.0),
+            (r##","k":1"##, r##","k":1.5"##, "", 75.0),
+            // Not started yet, and no backwards fill: the author's width.
+            (r##","k":1"##, "", "1.5s", 3.0),
+            (r##","k":1"##, "", "1.5s backwards", 0.0),
+            (r##","k":3"##, "", "", 3.0),
+            (r##","k":3"##, "", "forwards", 100.0),
+            (r##","k":3"##, "", "infinite alternate", 50.0),
+            // Paused: the time is 0, a negative delay a moment in it.
+            (r##","k":3"##, "", "-0.5s paused", 25.0),
+        ] {
+            let inner_bar = format!(r##"{{"t":"div"{inner},"c":[{}]}}"##, bar.replace("CLASS", extra));
+            let json = format!(r##"[{sheet},{{"t":"div"{outer},"c":[{inner_bar}]}}]"##);
+            assert_eq!(red(&lowered(&json)), Some(width), "{outer} {inner} {extra}");
+        }
+        let important = format!(r##"[{sheet},{{"t":"div","k":1,"a":{{"className":"i"}},"s":{{"height":10,"background":"#f00","animation":"w 2s linear"}}}}]"##);
+        assert_eq!(red(&lowered(&important)), Some(7.0));
     }
 
     #[test]

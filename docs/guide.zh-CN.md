@@ -18,6 +18,7 @@
 - [视频和声音](#视频和声音)
 - [数据 fetch 与计时器](#数据-fetch-与计时器)
 - [数字和日期](#数字和日期)
+- [CSS 动画](#css-动画)
 - [ref 和 effect](#ref-和-effect)
 - [遇到不支持的内容时](#遇到不支持的内容时)
 - [绘图 API ngm/draw](#绘图-api-ngmdraw)
@@ -279,6 +280,21 @@ continue，超过 30 秒或已经没有可执行的东西时，渲染会停下�
 
 共 78 个区域设置：英语、德语、法语、西班牙语、意大利语、葡萄牙语、荷兰语、北欧诸语言、波兰语、捷克语、匈牙利语、罗马尼亚语、希腊语、俄语、乌克兰语、土耳其语、希伯来语、日语、中文、韩语、印尼语、马来语、越南语、印地语和阿拉伯语（拉丁数字），以及泰语的数字，并包括它们的常见地区。用到不支持的区域设置、选项或时区时，渲染会停下并说明原因，不会换一种写法把数字写出来。
 
+## CSS 动画
+
+`@keyframes` 和 `animation` 按视频的时钟走。动画的时间是元素所在 `<Sequence>` 开始以来的秒数，不在任何 `<Sequence>` 里时从视频开头算：30 fps 下第 45 帧就是动画开始后 1.5 秒，每次渲染、预览里都一样。所以 Tailwind 的 `animate-spin` 会转，用 `<Sequence from>` 就能让动画晚些开始：
+
+```tsx
+<Loader2 className="animate-spin" />    {/* 从第 0 帧开始转 */}
+<Sequence from={30} layout="none">
+  <Badge className="animate-pulse" />  {/* 第 30 帧开始闪 */}
+</Sequence>
+```
+
+浏览器里关于时间的写法都有（延迟、次数、`alternate`、填充模式、`steps()` 和 `linear()`、每个关键帧各自的缓动），数值也按 CSS 的规则插值。`paused` 会把动画停在它的延迟处，配上 `animation-delay: -0.4s` 就是动画开始后 0.4 秒那一刻；`<Freeze>` 会和帧一起把它定住。只跟时间有关的东西用 CSS 动画；跟别的东西有关的值（props、数据、其他元素）用 `interpolate()`。
+
+`transition` 在视频里不起作用：它在样式改变时才起作用，而样式是在帧与帧之间改变的。`animation-timeline`（滚动和视图时间线）和 `element.animate()` 会让渲染停下。
+
 ## ref 和 effect
 
 元素的 ref 就是一个元素，和在网页里一样：effect 在它上面设的东西（`ref.current.style.filter
@@ -302,8 +318,7 @@ ngm 宁可停下来，也不交出一个和 Remotion 不一样的视频。判断
   ngm can't do `float: left` yet (use flex or grid), on <div class="card">
   ```
 
-  CSS 动画（`@keyframes`，它按时钟走，而不是按帧走）和 Chromium 用系统外观绘制的元素（表单控件、自己没设背景或边框的
-  `<button>`）也一样。
+  Chromium 用系统外观绘制的元素（表单控件、自己没设背景或边框的 `<button>`）也一样。
 - 拿不到的字体、读不了的图片或视频、一直没有 continue 的 `delayRender()`、抛出异常的组件：都会让渲染停下并报错，说明是什么、在哪里，并对应到你的源码。
 
 ## 绘图 API ngm/draw

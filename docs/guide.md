@@ -23,6 +23,7 @@ doesn't follow Remotion beyond it.
 - [Video and sound](#video-and-sound)
 - [Data, timers and fetch](#data-timers-and-fetch)
 - [Numbers and dates](#numbers-and-dates)
+- [CSS animations](#css-animations)
 - [Refs and effects](#refs-and-effects)
 - [When something isn't supported](#when-something-isnt-supported)
 - [The drawing API: ngm/draw](#the-drawing-api-ngmdraw)
@@ -378,6 +379,33 @@ Vietnamese, Hindi and Arabic (Latin digits), and Thai numbers, with their
 common regions. A locale, option or time zone that isn't there stops the
 render and says so, rather than writing the number some other way.
 
+## CSS animations
+
+`@keyframes` and `animation` run on the video's clock. An animation's time
+is the seconds since the start of the `<Sequence>` its element is in, or
+of the video outside one: at 30 fps, frame 45 is 1.5 s into it, in every
+render and in the preview. So Tailwind's `animate-spin` turns, and a
+`<Sequence from>` starts an animation later:
+
+```tsx
+<Loader2 className="animate-spin" />    {/* turning from frame 0 */}
+<Sequence from={30} layout="none">
+  <Badge className="animate-pulse" />  {/* pulsing from frame 30 */}
+</Sequence>
+```
+
+Everything a browser has of the timing is there (delays, counts,
+`alternate`, fill modes, `steps()` and `linear()`, a timing function per
+keyframe), and values are interpolated as CSS interpolates them. `paused`
+holds an animation at its delay, so `animation-delay: -0.4s` with it
+shows the moment 0.4 s in; `<Freeze>` holds it with the frame. Use them
+for what depends only on time; a value that depends on anything else
+(the props, data, another element) is `interpolate()`'s.
+
+`transition` does nothing in a video: it acts when a style changes,
+between frames. `animation-timeline` (scroll and view timelines) and
+`element.animate()` stop the render.
+
 ## Refs and effects
 
 A ref to an element is an element, as on a page: what an effect sets on it
@@ -407,8 +435,7 @@ The rule is: **would Remotion's Chromium draw this frame differently?**
   ngm can't do `float: left` yet (use flex or grid), on <div class="card">
   ```
 
-  So do CSS animations (`@keyframes`, which run on a clock, not the frame)
-  and elements Chromium draws with the system's look (form controls, a
+  So do elements Chromium draws with the system's look (form controls, a
   `<button>` with no background or border of its own).
 - A font that can't be had, a picture or video that can't be read, a
   `delayRender()` never continued, a component that throws: each stops the
