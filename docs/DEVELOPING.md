@@ -77,7 +77,8 @@ crates/ngm/src/
                      toLocaleString, from intl.data's locale tables
     intl-data.mjs    writes intl.data from Remotion's Chromium and checks
                      intl.js against it (node intl-data.mjs)
-    runtime.js       BUILT from runtime/ (committed; do not edit by hand)
+    runtime.js       BUILT from runtime/ (committed; do not edit by hand);
+                     build.rs compiles it to QuickJS bytecode
     npm.rs           package resolution (exports, browser, module, main),
                      CommonJS detection, path cleaning
     styles.rs        CSS imports, remote sheets
@@ -1736,7 +1737,10 @@ machine are noise: look at `uptime` first.
   next, has a renderer made while the code loads again (`gpu::ready`),
   and draws with the instance that gave the metadata (it made three a
   save): a save is redrawn in 0.1 s of work, not 0.16 to 0.18, and the
-  page asks every 200 ms whether the code changed (500 before).
+  page asks every 200 ms whether the code changed (500 before). The
+  runtime is compiled to QuickJS's bytecode when ngm is built
+  (`build.rs`, `RUNTIME_BYTECODE`): an instance loads it in 1 to 2 ms,
+  where parsing it took 12 to 17.
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma

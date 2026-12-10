@@ -38,6 +38,12 @@ use crate::display::{Meta, Node};
 use crate::dom::DomNode;
 
 const RUNTIME: &str = include_str!("runtime.js");
+
+/// RUNTIME as this QuickJS's bytecode (build.rs). QuickJS reads it in
+/// place, so it is aligned as its words are.
+#[repr(C, align(8))]
+struct Aligned<T: ?Sized>(T);
+static RUNTIME_BYTECODE: &Aligned<[u8]> = &Aligned(*include_bytes!(concat!(env!("OUT_DIR"), "/runtime.qjsbc")));
 const REACT_EXPORTS: &str = include_str!("react-exports.txt");
 
 /// What "ngm" (and "remotion") export.
@@ -547,6 +553,14 @@ impl Resolver for Modules {
 
 impl Loader for Modules {
     fn load<'js>(&mut self, ctx: &Ctx<'js>, name: &str, _attributes: Option<ImportAttributes<'js>>) -> rquickjs::Result<Module<'js, Declared>> {
+        if name == "ngm:runtime" {
+            // SAFETY: build.rs wrote these bytes with the QuickJS linked
+            // here, from the runtime.js above; they live for the process.
+            match unsafe { Module::load(ctx.clone(), &RUNTIME_BYTECODE.0) } {
+                Ok(m) => return Ok(m),
+                Err(_) => drop(ctx.catch()),
+            }
+        }
         let source = match builtin(name) {
             // Remotion's VERSION, where the project has one.
             Some(s) if name == "ngm" => match self.script.remotion_version() {

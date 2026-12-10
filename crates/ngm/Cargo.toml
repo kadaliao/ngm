@@ -45,3 +45,4 @@ icu_properties = "2.4"
 
 [build-dependencies]
 cc = "1"
+rquickjs = { version = "0.15.0", features = ["loader"] }
