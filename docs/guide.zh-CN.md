@@ -180,6 +180,9 @@ npx skills add kadaliao/ngm     # 装给 Claude Code、Codex、Cursor 等
 - **转场**：`<TransitionSeries.Transition motionBlur>` 和上表以外的转场效果会让渲染停下并报错。自己写的
   presentation（`{ component, props }`）和在 Remotion 里一样用。
 
+给编辑器和 `tsc` 用的类型：把 [`types/ngm.d.ts`](../types/ngm.d.ts) 复制到项目里，它声明了 `"ngm"` 和
+`"ngm/draw"`（还要装 React 的类型：`npm i -D @types/react`）。Remotion 项目里用 `remotion` 包自带的类型就行。
+
 ## 源文件 npm 包与样式
 
 **TypeScript 和 JSX** 在加载文件时编译（[oxc](https://oxc.rs)）。导入路径按 TypeScript

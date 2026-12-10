@@ -232,6 +232,11 @@ What these take, as Remotion documents them:
   presentations other than those listed stop the render. A presentation of
   your own (`{ component, props }`) works as in Remotion.
 
+For your editor and `tsc`, copy [`types/ngm.d.ts`](../types/ngm.d.ts) into
+the project: it declares `"ngm"` and `"ngm/draw"` (with React's types,
+`npm i -D @types/react`). In a Remotion project the `remotion` package's
+own types serve.
+
 ## Files, packages and styles
 
 **TypeScript and JSX** are compiled when a file is loaded
@@ -412,7 +417,7 @@ The rule is: **would Remotion's Chromium draw this frame differently?**
 ## The drawing API: ngm/draw
 
 For when there is no layout to do, `"ngm/draw"` is a function from time to
-shapes (`types/ngm.d.ts` declares it):
+shapes (`types/ngm.d.ts` declares it too):
 
 ```ts
 import { composition, group, rect, shadow, spring, text } from "ngm/draw";
