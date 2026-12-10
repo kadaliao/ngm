@@ -466,7 +466,9 @@ machine are noise: look at `uptime` first.
   from the file the index has it from. QuickJS loads what it is given,
   and lucide's index is 3,700 modules, loaded by every instance (the
   metadata's, then each drawing thread's): a still of bench/tailwind
-  took 0.9 s, 0.7 of it that; now 0.2. A name the index gets only
+  took 0.9 s, 0.7 of it that; now 0.13. Only the files of the names
+  imported are looked for: finding all 3,700 took 0.1 s. A name the
+  index gets only
   through `export *`, a default or namespace import, a package with
   side effects or one that is CommonJS load the index as written.
 - **Remotion's chrome-headless-shell has no `--screenshot`.** To look at

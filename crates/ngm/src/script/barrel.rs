@@ -34,7 +34,9 @@ enum Source {
     Namespace,
 }
 
-/// An index's re-exports: each name it exports, from which file.
+/// An index's re-exports: each name it exports, from which module (as
+/// the index names it: resolved only for the names imported, as lucide's
+/// names 3,700 files, and finding each took 0.1 s).
 type Index = HashMap<String, (String, Source)>;
 
 fn is_identifier(name: &str) -> bool {
@@ -67,22 +69,14 @@ fn read_index(file: &Path) -> Option<Index> {
     if !parsed.diagnostics.errors().next().is_none() {
         return None;
     }
-    let base = file.to_string_lossy();
-    // Each specifier the index names, as a file, or None where it isn't one.
-    let mut files: HashMap<String, Option<String>> = HashMap::new();
-    let mut resolve = |spec: &str| -> Option<String> {
-        files
-            .entry(spec.to_string())
-            .or_insert_with(|| super::resolve_name(&base, spec, npm::Kind::Import).ok().filter(|f| f.starts_with('/')))
-            .clone()
-    };
+    let spec = |s: &oxc::str::JSStr| s.as_str().map(str::to_string);
     let mut out = Index::new();
     let mut imported: HashMap<String, (String, Source)> = HashMap::new();
     let mut local_exports: Vec<(String, String)> = Vec::new();
     for stmt in &parsed.program.body {
         match stmt {
             Statement::ExportFromDeclaration(d) if !d.export_kind.is_type() && d.with_clause.is_none() => {
-                let Some(from) = d.source.value.as_str().and_then(&mut resolve) else { continue };
+                let Some(from) = spec(&d.source.value) else { continue };
                 for s in &d.specifiers {
                     if !s.export_kind.is_type() {
                         out.insert(s.exported.name().to_string(), (from.clone(), Source::Name(s.local.name().to_string())));
@@ -90,12 +84,12 @@ fn read_index(file: &Path) -> Option<Index> {
                 }
             }
             Statement::ExportAllDeclaration(d) if !d.export_kind.is_type() && d.with_clause.is_none() => {
-                if let (Some(name), Some(from)) = (&d.exported, d.source.value.as_str().and_then(&mut resolve)) {
+                if let (Some(name), Some(from)) = (&d.exported, spec(&d.source.value)) {
                     out.insert(name.name().to_string(), (from, Source::Namespace));
                 }
             }
             Statement::ImportDeclaration(d) if !d.import_kind.is_type() && d.with_clause.is_none() && d.phase.is_none() => {
-                let Some(from) = d.source.value.as_str().and_then(&mut resolve) else { continue };
+                let Some(from) = spec(&d.source.value) else { continue };
                 for s in d.specifiers.iter().flatten() {
                     match s {
                         ImportDeclarationSpecifier::ImportSpecifier(s) if !s.import_kind.is_type() => {
@@ -140,6 +134,11 @@ fn read_index(file: &Path) -> Option<Index> {
     (!out.is_empty()).then_some(out)
 }
 
+/// The file the index `file` names as `spec`, if it is one.
+fn resolved(file: &str, spec: &str) -> Option<String> {
+    super::resolve_name(file, spec, npm::Kind::Import).ok().filter(|f| f.starts_with('/'))
+}
+
 /// Points each import in `program` (the file `path`, compiled) of names
 /// from an index at a module of only those names.
 pub fn narrow<'a>(path: &Path, allocator: &'a Allocator, program: &mut Program<'a>) {
@@ -167,7 +166,7 @@ pub fn narrow<'a>(path: &Path, allocator: &'a Allocator, program: &mut Program<'
             continue;
         }
         let Some(index) = index(Path::new(&file)) else { continue };
-        if !names.iter().all(|n| index.contains_key(n)) {
+        if !names.iter().all(|n| index.get(n).is_some_and(|(spec, _)| resolved(&file, spec).is_some())) {
             continue;
         }
         names.sort();
@@ -185,8 +184,9 @@ pub fn module(name: &str) -> Result<String, String> {
     let index = index(Path::new(file)).ok_or_else(|| format!("{file}: no longer an index of re-exports"))?;
     let mut out = String::new();
     for name in names.split(',') {
-        let (from, source) = index.get(name).ok_or_else(|| format!("{file}: exports no {name}"))?;
-        let from = serde_json::to_string(from).unwrap();
+        let (spec, source) = index.get(name).ok_or_else(|| format!("{file}: exports no {name}"))?;
+        let from = resolved(file, spec).ok_or_else(|| format!("{file}: {spec} is no longer there"))?;
+        let from = serde_json::to_string(&from).unwrap();
         match source {
             Source::Name(n) => out += &format!("export {{ {n} as {name} }} from {from};\n"),
             Source::Namespace => out += &format!("export * as {name} from {from};\n"),
