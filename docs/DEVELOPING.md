@@ -242,6 +242,7 @@ way are fine; update the table.
 | Filtered | bench/remotion | 0 | 0.37 | 0.36 |
 | Transfers | bench/remotion | 0 | 0.34 | 0.34 |
 | Morphology | bench/remotion | 0 | 0.22 | 0.22 |
+| Tspans | bench/remotion | 0 | 0.17 | 0.17 |
 
 By default the largest are Dense and Cards: a filter over the whole
 frame folded into the colors, gradients from samples, the whole frame
@@ -1087,12 +1088,23 @@ machine are noise: look at `uptime` first.
   bounds, its clip's, to draw it). A coastline or a pattern's copies
   are megabytes of numbers, the same in every frame, so data of a
   kilobyte or more is kept as read, by its hash, on each thread.
-- **SVG text is one line of spans** (`svg.rs`, `Lower::text`): the
+- **SVG text is lines of spans placed as SVG 2 places characters**
+  (`svg.rs`, `Lower::text`, `Piece`): the
   `<text>`'s own text and its `<tspan>`s' (each with its font from the
   cascade, which `svg_styled` puts in `ngm:font`, and its fill and
   stroke), white space collapsed across them, laid out by parley like
-  any text, then moved so its baseline is at x and y (`text-anchor`:
-  the line's start, middle or end there). Font presentation attributes
+  any text, then moved so its baseline is at x and y. A `<tspan>`'s x,
+  y, dx and dy go to its first character, and the text from there is a
+  piece laid out on its own (an inner `<tspan>`'s over an outer one's
+  where they place the same character; one with no character places
+  nothing): x and y put it there, dx and dy move it from where the text
+  before ended, and what follows it, after the `<tspan>` too, follows on
+  from it (`E = mc<tspan dy="-14">2</tspan>`, then text after it stays
+  raised, as in Chromium). A chunk runs from a piece placed by x or y to
+  the next, and `text-anchor` (of the element its first character is in)
+  moves each chunk on its own: the lines a `<tspan x dy>` each makes are
+  each centered. Kerning across pieces is lost, as nowhere it shows.
+  Font presentation attributes
   (`fontSize={12}`, as d3's axes set on a `<g>`) are declarations of the
   lowest rank, px when a number. A span has its font's features and
   variation settings as text in the page does (`tabular-nums` on a
@@ -1100,9 +1112,9 @@ machine are noise: look at `uptime` first.
   Chromium with the text's own font, its ascent A and descent D rounded:
   `central` (A − D) / 2 down, `middle` half the x-height, `hanging`
   0.8 A, `mathematical` A / 2, `text-before-edge` A, `text-after-edge`
-  and `ideographic` −D. A tspan placed on its own (x, y, dx, dy,
-  rotate), per-character positions, `textLength`, `<textPath>`,
-  gradients on text, decorations and vertical writing stop the render.
+  and `ideographic` −D. Per-character positions (`x="1 2 3"`),
+  `rotate`, `textLength`, `<textPath>`, gradients on text, decorations
+  and vertical writing stop the render.
 - **Glyphs go where Skia puts them** (`text.rs`, `draw`), in the page's
   pixels: on quarter pixels along the line (halves up: a stem at
   x + 0.125 is drawn at x + 0.25), the baseline on whole pixels (halves
@@ -1512,8 +1524,8 @@ machine are noise: look at `uptime` first.
 
 ## Not done yet
 
-Likely next, in that order: a `<tspan>` placed on its own, an SVG filter chained
-with others (`filter: url(#a) blur(2px)`), then the rest below.
+Likely next, in that order: an SVG filter chained with others
+(`filter: url(#a) blur(2px)`), then the rest below.
 
 - SVG filters: more than one shadow or glow under one picture (Figma's
   stacked shadows), inner shadows (`arithmetic`), `feTurbulence`'s noise

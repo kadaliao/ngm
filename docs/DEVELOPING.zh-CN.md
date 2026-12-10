@@ -255,7 +255,7 @@ python3 bench/compare.py Showcase --project bench/tailwind --frames 60
 
 ## 还没做的
 
-接下来按顺序大概是：单独定位的 `<tspan>`，和其他滤镜串在一起的 SVG 滤镜（`filter: url(#a) blur(2px)`），然后是下面其余各项。
+接下来按顺序大概是：和其他滤镜串在一起的 SVG 滤镜（`filter: url(#a) blur(2px)`），然后是下面其余各项。
 
 - SVG 滤镜：同一图片下多个阴影或发光（Figma 的叠加阴影）、内阴影（`arithmetic`）、`feTurbulence` 的噪声再做模糊、位移，或和元素自己的画面合在一起（置换贴图、按元素形状裁出的噪声）、光照、置换、normal 以外的混合、子区域、单独的 `feOffset`、让透明处变得可见的 `feFuncA`；页面元素上和其他滤镜串在一起的 SVG 滤镜（`filter: url(#a) blur(2px)`）；两个方向模糊量不同的模糊（`stdDeviation="2 6"`）用作阴影的模糊，或用在旋转了非 90 度整数倍的盒子上；横竖缩放比例不同的盒子上的阴影或发光。都会让渲染停下并报错。
 - 画布上：`strokeText`；字号或字重相对画布元素而定的字体（`em`、`%`、`larger`、`bolder`），或带 small-caps、stretch、从右到左的文字；画在画布上的 SVG 图片或 ImageBitmap（`drawImage`）、SVG 滤镜（`url()`）、`isPointInPath`，以及 `clip()` 内的 `source-in`、`source-out` 或 `destination-atop`：都会让渲染停下并报错。读回像素做不到。Chromium 的解码缓存会跨帧保留图片的上传结果（`canvas.js` `uploadFor`）；ngm 每帧都会忘掉，所以在 Chromium 里复用前面帧上传结果的那次绘制，在 ngm 里会按该帧第一次绘制它来画。

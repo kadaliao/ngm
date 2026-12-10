@@ -546,6 +546,38 @@ fn position(el: &Element, name: &str, basis: f64, u: &css::Units) -> Result<f64,
     }
 }
 
+/// A run of a `<text>`'s spans laid out together: its first character
+/// is placed by the attributes a `<text>` or `<tspan>` gives it (x and y
+/// where it is, dx and dy moving it from where it would be), the rest
+/// follow on from it.
+struct Piece {
+    spans: Vec<Span>,
+    x: Option<f64>,
+    y: Option<f64>,
+    dx: f64,
+    dy: f64,
+    /// The text-anchor of the element its first character is in.
+    anchor: String,
+}
+
+impl Piece {
+    fn empty(&self) -> bool {
+        self.spans.iter().all(|s| s.text.is_empty())
+    }
+}
+
+/// Where a `<tspan>` places its first character: x, y, dx and dy, each
+/// None if not given.
+fn placement(el: &Element, viewport: (f64, f64), u: &css::Units) -> Result<[Option<f64>; 4], String> {
+    let mut out = [None; 4];
+    for (i, (name, basis)) in [("x", viewport.0), ("y", viewport.1), ("dx", viewport.0), ("dy", viewport.1)].into_iter().enumerate() {
+        if prop(el, name).is_some() {
+            out[i] = Some(position(el, name, basis, u)?);
+        }
+    }
+    Ok(out)
+}
+
 impl<'e> Lower<'e, '_> {
     /// Property `name` of `el` as a length, a percentage of `basis`; 0 if
     /// not given or not a length (as Chromium reads a bad attribute).
@@ -799,26 +831,24 @@ impl<'e> Lower<'e, '_> {
         let font = Font::of(el)?;
         let u = css::Units { font_size: font.size, ..self.units };
         let (vw, vh) = viewport;
-        let x = position(el, "x", vw, &u)? + position(el, "dx", vw, &u)?;
-        let y = position(el, "y", vh, &u)? + position(el, "dy", vh, &u)?;
-        let mut spans = Vec::new();
+        let x = position(el, "x", vw, &u)?;
+        let y = position(el, "y", vh, &u)?;
+        let (dx, dy) = (position(el, "dx", vw, &u)?, position(el, "dy", vh, &u)?);
+        let mut pieces = vec![Piece { spans: Vec::new(), x: Some(x), y: Some(y), dx, dy, anchor: p.anchor.clone() }];
         let mut space = true;
-        self.spans(el, p, &font, viewport, &mut spans, &mut space)?;
+        self.spans(el, p, &font, viewport, &mut pieces, &mut space)?;
+        pieces.retain(|piece| !piece.empty());
         // White space at the end goes too.
-        if let Some(last) = spans.iter_mut().rev().find(|s| !s.text.is_empty())
+        if let Some(last) = pieces.last_mut().and_then(|piece| piece.spans.iter_mut().rev().find(|s| !s.text.is_empty()))
             && last.text.ends_with(' ')
         {
             last.text.pop();
         }
-        if spans.iter().all(|s| s.text.is_empty()) {
+        pieces.retain(|piece| !piece.empty());
+        if pieces.is_empty() {
             return Ok(None);
         }
-        let align = match p.anchor.as_str() {
-            "middle" => "center",
-            "end" => "right",
-            _ => "left",
-        };
-        let mut node = TextNode {
+        let node = TextNode {
             text: String::new(),
             stretch: Some(font.stretch),
             x: 0.0,
@@ -827,7 +857,7 @@ impl<'e> Lower<'e, '_> {
             weight: font.weight,
             font: Some(font.family.clone()),
             color: None,
-            align: Some(align.into()),
+            align: Some("left".into()),
             max_width: None,
             letter_spacing: font.letter_spacing,
             line_height: None,
@@ -835,7 +865,7 @@ impl<'e> Lower<'e, '_> {
             italic: font.italic,
             opacity: 1.0,
             blurred: false,
-            spans,
+            spans: Vec::new(),
             clamp: None,
             ellipsis: None,
             indent: None,
@@ -845,7 +875,6 @@ impl<'e> Lower<'e, '_> {
             words: false,
         };
         let mut text = self.text.borrow_mut();
-        let Some((first, _)) = text.baselines(&node) else { return Ok(None) };
         // dominant-baseline, from the text's own font, as Chromium places it
         // (measured): from its ascent and descent, rounded, and x-height.
         let shift = if matches!(p.baseline.as_str(), "middle" | "central" | "hanging" | "mathematical" | "text-before-edge" | "text-after-edge" | "ideographic") {
@@ -864,17 +893,51 @@ impl<'e> Lower<'e, '_> {
             // auto, alphabetic, and what Chromium drops.
             0.0
         };
-        node.x = x;
-        node.y = y + shift - first;
-        let bounds = text.bounds(&node);
-        out.push(Node::Text(node));
-        Ok(Some(bounds))
+        // Each piece where its attributes put it, or on from the one
+        // before; then each chunk (from a piece placed by x or y to the
+        // next) moved by its anchor, as SVG 2 lays text out.
+        let mut placed = Vec::new();
+        let (mut cx, mut cy) = (0.0, 0.0);
+        for piece in pieces {
+            let node = TextNode { spans: piece.spans, ..node.clone() };
+            let Some((first, _)) = text.baselines(&node) else { continue };
+            let advance = text.advance(&node);
+            let (px, py) = (piece.x.unwrap_or(cx) + piece.dx, piece.y.unwrap_or(cy) + piece.dy);
+            (cx, cy) = (px + advance, py);
+            let chunk = placed.is_empty() || piece.x.is_some() || piece.y.is_some();
+            placed.push((node, px, py - first, advance, chunk, piece.anchor));
+        }
+        let mut bounds: Option<Rect> = None;
+        let mut start = 0;
+        while start < placed.len() {
+            let end = (start + 1..placed.len()).find(|&i| placed[i].4).unwrap_or(placed.len());
+            let chunk = &mut placed[start..end];
+            let a = chunk.iter().map(|c| c.1.min(c.1 + c.3)).fold(f64::INFINITY, f64::min);
+            let b = chunk.iter().map(|c| c.1.max(c.1 + c.3)).fold(f64::NEG_INFINITY, f64::max);
+            let move_by = chunk[0].1
+                - match chunk[0].5.as_str() {
+                    "middle" => (a + b) / 2.0,
+                    "end" => b,
+                    _ => a,
+                };
+            for (node, px, top, ..) in chunk.iter_mut() {
+                node.x = *px + move_by;
+                node.y = *top + shift;
+                let r = text.bounds(node);
+                bounds = Some(bounds.map_or(r, |b| b.union(r)));
+            }
+            start = end;
+        }
+        for (node, ..) in placed {
+            out.push(Node::Text(node));
+        }
+        Ok(bounds)
     }
 
     /// The text in `el` (a `<text>`, or a `<tspan>` in one) as spans, white
     /// space collapsed across them as CSS does (`space`: what came before
     /// ended in one, or nothing did).
-    fn spans(&self, el: &Element, p: &Paints, font: &Font, viewport: (f64, f64), out: &mut Vec<Span>, space: &mut bool) -> Result<(), String> {
+    fn spans(&self, el: &Element, p: &Paints, font: &Font, viewport: (f64, f64), out: &mut Vec<Piece>, space: &mut bool) -> Result<(), String> {
         let style = self.span(p, font)?;
         for c in &el.c {
             match c {
@@ -897,7 +960,7 @@ impl<'e> Lower<'e, '_> {
                         "capitalize" => super::capitalize(&text),
                         _ => text,
                     };
-                    out.push(Span { text, ..style.clone() });
+                    out.last_mut().expect("a piece to start with").spans.push(Span { text, ..style.clone() });
                 }
                 DomNode::Element(c) => {
                     if prop(c, "display").as_deref() == Some("none") {
@@ -905,14 +968,45 @@ impl<'e> Lower<'e, '_> {
                     }
                     match c.t.as_str() {
                         "tspan" | "a" => {
-                            for key in ["x", "y", "dx", "dy", "rotate"] {
+                            let keys: &[&str] = if c.t == "a" { &["x", "y", "dx", "dy", "rotate"] } else { &["rotate", "textLength", "lengthAdjust"] };
+                            for &key in keys {
                                 if let Some(v) = c.attr(key) {
-                                    return Err(format!("ngm can't place a <{}> on its own ({key}=\"{v}\") yet, on {}", c.t, super::describe(c)));
+                                    return Err(format!("ngm can't place a <{}> on its own ({}=\"{v}\") yet, on {}", c.t, kebab(key), super::describe(c)));
                                 }
                             }
                             text_checks(c).map_err(|e| format!("{e}, on {}", super::describe(c)))?;
                             let inner = self.paints(c, p, viewport)?;
-                            self.spans(c, &inner, &Font::of(c)?, viewport, out, space)?;
+                            let font = Font::of(c)?;
+                            let u = css::Units { font_size: font.size, ..self.units };
+                            let [x, y, dx, dy] = placement(c, viewport, &u).map_err(|e| format!("{e}, on {}", super::describe(c)))?;
+                            let placed = x.is_some() || y.is_some() || dx.is_some() || dy.is_some();
+                            // Its attributes go to its first character: into
+                            // the piece that has none yet (an inner one's
+                            // over an outer one's), else a piece of its own.
+                            let last = out.last_mut().expect("a piece to start with");
+                            let before = (last.x, last.y, last.dx, last.dy, last.anchor.clone());
+                            let joined = placed && last.empty();
+                            if joined {
+                                last.x = x.or(last.x);
+                                last.y = y.or(last.y);
+                                last.dx = dx.unwrap_or(last.dx);
+                                last.dy = dy.unwrap_or(last.dy);
+                                last.anchor = inner.anchor.clone();
+                            } else if placed {
+                                out.push(Piece { spans: Vec::new(), x, y, dx: dx.unwrap_or(0.0), dy: dy.unwrap_or(0.0), anchor: inner.anchor.clone() });
+                            }
+                            let n = out.len();
+                            self.spans(c, &inner, &font, viewport, out, space)?;
+                            // With no character to place, they place nothing.
+                            if placed && out.len() == n && out[n - 1].empty() {
+                                if joined {
+                                    let last = &mut out[n - 1];
+                                    (last.x, last.y, last.dx, last.dy, last.anchor) = before;
+                                } else {
+                                    let gone = out.pop().unwrap();
+                                    out[n - 2].spans.extend(gone.spans);
+                                }
+                            }
                         }
                         "textPath" | "animate" | "animateTransform" | "animateMotion" | "set" => return Err(format!("ngm can't draw <{}> yet, on {}", c.t, super::describe(c))),
                         // <title>, <desc>, and what SVG doesn't know.
@@ -2699,10 +2793,11 @@ mod tests {
         let nodes = lower(&el, Rect::new(0.0, 0.0, 200.0, 100.0), [0.0, 0.0, 0.0, 1.0], &Default::default(), UNITS, &mut text, &Defs::default()).unwrap();
         let Node::Group(root) = &nodes[0] else { panic!() };
         let Node::Text(t) = &root.children[0] else { panic!("{:?}", root.children) };
-        assert_eq!(t.align.as_deref(), Some("center"));
         let texts: Vec<&str> = t.spans.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(texts, ["Hello ", "world"]);
         assert_eq!(t.spans[1].color.as_deref(), Some("#ff0000ff"));
+        // Centered: placed from its left, half its advance before x.
+        assert!((t.x + text.advance(t) / 2.0 - 100.0).abs() < 1e-6, "{}", t.x);
         let (baseline, _) = text.baselines(t).unwrap();
         assert!((baseline - 57.0).abs() < 1e-3, "{baseline}");
     }
@@ -2840,6 +2935,53 @@ mod tests {
         let m = Affine::new(g.matrix.unwrap());
         let p = m * Point::new(10.0, 10.0);
         assert!((p.x - 30.0).abs() < 1e-9 && (p.y - 10.0).abs() < 1e-9, "{p:?}");
+    }
+
+    #[test]
+    fn tspans_place_their_text() {
+        fn texts(nodes: &[Node], out: &mut Vec<TextNode>) {
+            for n in nodes {
+                match n {
+                    Node::Text(t) => out.push(t.clone()),
+                    Node::Group(g) => texts(&g.children, out),
+                    _ => {}
+                }
+            }
+        }
+        let font = r#""ngm:font":{"family":"Arial","size":20,"weight":400}"#;
+        let lines = |anchor: &str| {
+            let json = format!(
+                r##"{{"t":"svg","c":[{{"t":"text","a":{{"x":100,"y":20,"textAnchor":"{anchor}"}},"s":{{{font}}},"c":[
+                {{"t":"tspan","a":{{"x":100,"dy":24}},"s":{{{font}}},"c":["Wide line here"]}},
+                {{"t":"tspan","a":{{"x":100,"dy":24}},"s":{{{font}}},"c":["Hi"]}},
+                {{"t":"tspan","a":{{"x":300}},"s":{{{font}}}}},"!"]}}]}}"##
+            );
+            let mut out = Vec::new();
+            texts(&draw(&json).unwrap(), &mut out);
+            out
+        };
+        // A line each, 24 apart; the placed <tspan> with nothing in it
+        // places nothing, so "!" follows "Hi".
+        let start = lines("start");
+        assert_eq!(start.len(), 2);
+        assert!((start[1].y - start[0].y - 24.0).abs() < 1e-9);
+        assert_eq!((start[0].x, start[1].x), (100.0, 100.0));
+        assert_eq!(start[1].runs().iter().map(|s| s.text.as_str()).collect::<String>(), "Hi!");
+        // Centered, each line on its own: the wider starts further left.
+        let middle = lines("middle");
+        assert!(middle[0].x < middle[1].x && middle[1].x < 100.0);
+        // dx moves what follows too; y with no x starts where it was.
+        let json = format!(
+            r##"{{"t":"svg","c":[{{"t":"text","a":{{"x":10,"y":40}},"s":{{{font}}},"c":["A",{{"t":"tspan","a":{{"dx":30,"dy":-5}},"s":{{{font}}},"c":["B"]}},"C"]}}]}}"##
+        );
+        let mut out = Vec::new();
+        texts(&draw(&json).unwrap(), &mut out);
+        assert_eq!(out.len(), 2);
+        assert!(out[1].x > out[0].x + 30.0 && (out[0].y - out[1].y - 5.0).abs() < 1e-9);
+        assert_eq!(out[1].runs().iter().map(|s| s.text.as_str()).collect::<String>(), "BC");
+        // Each character placed on its own still stops.
+        let json = format!(r##"{{"t":"svg","c":[{{"t":"text","s":{{{font}}},"c":[{{"t":"tspan","a":{{"x":"1 2"}},"s":{{{font}}},"c":["ab"]}}]}}]}}"##);
+        assert!(draw(&json).unwrap_err().contains("each character"));
     }
 
     #[test]

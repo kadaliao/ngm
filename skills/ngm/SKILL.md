@@ -122,7 +122,7 @@ nothing in a video.
 | Form controls; a `<button>` with no background or border of its own | a `<div>` styled as the control, or the button with its own background or border |
 | `font-family: -apple-system` alone | `system-ui` (headless Chromium doesn't know `-apple-system` either) |
 | CSS counters, `::first-letter`, `::first-line`, `hyphens: auto` | the number as text, a `<span>` around the letter |
-| SVG `<textPath>`, a `<tspan>` with its own `x` or `y`, `<foreignObject>`, markers, `<animate>` | a `<text>` for each line, HTML placed over the `<svg>`, arrowheads as `<path>`s, attributes from the frame |
+| SVG `<textPath>`, a position for each character (`x="1 2 3"`, `rotate`), `textLength`, `<foreignObject>`, markers, `<animate>` | a `<tspan>` (or `<text>`) for each piece, HTML placed over the `<svg>`, arrowheads as `<path>`s, attributes from the frame |
 | SVG filters with lighting or displacement; `filter: url(#a) blur(2px)` | blurs, `feDropShadow`, `feColorMatrix`, `feComponentTransfer`, `feMorphology`, `feTurbulence`; one filter on the element and the other on a wrapper |
 | Canvas `strokeText`, `getImageData`, `toDataURL` | text as paths or in HTML; values kept in the code instead of read back |
 | WebGL, three.js, Lottie | not in ngm: tell the user; such a video needs a renderer with a browser, such as Remotion |

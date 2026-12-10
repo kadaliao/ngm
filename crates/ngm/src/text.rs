@@ -1319,6 +1319,12 @@ impl Text {
     }
 
     /// The box the text covers, in its parent's units.
+    /// How far the text advances along its line, white space at its end
+    /// too: where text after it would start.
+    pub fn advance(&mut self, node: &TextNode) -> f64 {
+        self.layout(node).full_width() as f64
+    }
+
     pub fn bounds(&mut self, node: &TextNode) -> Rect {
         let (x, y, w, h) = self.origin(node);
         Rect::new(x, y, x + w, y + h)
