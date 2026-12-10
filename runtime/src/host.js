@@ -5,8 +5,8 @@
 
 import { createContext } from "react";
 import Reconciler from "react-reconciler";
-import { CanvasElement, ImageElement } from "./canvas.js";
-import { Element, Root, SheetElement, TextNode, body, changed, deliverResizes, head, laidOut, roots } from "./element.js";
+import { CanvasElement, ImageElement, SvgImageElement } from "./canvas.js";
+import { Element, Root, SheetElement, TextNode, body, changed, deliverResizes, head, laidOut, roots, unmet } from "./element.js";
 import { CLOCK } from "./video.js";
 import { DefaultEventPriority, LegacyRoot } from "react-reconciler/constants";
 
@@ -33,7 +33,7 @@ const config = {
   HostTransitionContext: createContext(null),
 
   createInstance: (type, props) =>
-    type === "canvas" ? new CanvasElement(props) : type === "img" ? new ImageElement(props) : type === "style" || type === "link" ? new SheetElement(type, props) : new Element(type, props),
+    type === "canvas" ? new CanvasElement(props) : type === "img" ? new ImageElement(props) : type === "image" ? new SvgImageElement(props) : type === "style" || type === "link" ? new SheetElement(type, props) : new Element(type, props),
   createTextInstance: (text) => new TextNode(text),
   appendInitialChild: (parent, child) => {
     parent.__nodes.push(child);
@@ -136,6 +136,15 @@ const raise = () => {
   if (failure) {
     const e = failure;
     failure = null;
+    unmet.length = 0;
+    throw e;
+  }
+  // What ngm can't do, thrown and caught by the code (and so not stopping
+  // it): the frame would come out without it.
+  if (unmet.length) {
+    const e = unmet[0];
+    unmet.length = 0;
+    e.message += " (the code caught this error and went on, which would leave the frame drawn without what failed)";
     throw e;
   }
 };
@@ -238,8 +247,8 @@ const REPLACED = new Set(["canvas", "video", "audio", "img", "iframe", "object",
  */
 let measured = null;
 laidOut.measure = () => {
-  if (measured?.changes === laidOut.changes && measured.styled === laidOut.styled) return measured;
-  const page = { changes: laidOut.changes, styled: laidOut.styled, boxes: new Map(), numbered: new Set(), unboxed: new Set(), inSvg: new Set() };
+  if (measured?.changes === laidOut.changes && measured.styled === laidOut.styled && measured.measuresTexts === laidOut.texts) return measured;
+  const page = { changes: laidOut.changes, styled: laidOut.styled, measuresTexts: laidOut.texts, boxes: new Map(), numbered: new Set(), unboxed: new Set(), inSvg: new Set(), texts: new Map() };
   for (const container of roots) {
     if (!container.viewport) continue;
     const out = [];
@@ -250,7 +259,8 @@ laidOut.measure = () => {
     for (const child of container.__nodes) serializeNode(child, out, numbered);
     for (const child of body.__nodes) if (!SHEETS.has(child.type)) serializeNode(child, out, numbered);
     const { nodes, ends } = numbered;
-    const laid = JSON.parse(globalThis.__ngm_layout(JSON.stringify(out), container.viewport[0], container.viewport[1], laidOut.styled));
+    const laid = JSON.parse(globalThis.__ngm_layout(JSON.stringify(out), container.viewport[0], container.viewport[1], laidOut.styled, laidOut.texts));
+    for (const [i, length] of laid.texts ?? []) page.texts.set(nodes[i], length);
     for (const node of nodes) page.numbered.add(node);
     const inside = (i, set) => {
       for (let k = i + 1; k < ends[i]; k++) set.add(nodes[k]);

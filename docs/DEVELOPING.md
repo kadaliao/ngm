@@ -269,6 +269,7 @@ way are fine; update the table.
 | Tables | bench/remotion | 0 | 0.42 | 0.42 |
 | Limits | bench/remotion | 0 | 0.10 | 0.10 |
 | Numbering | bench/remotion | 0 | 0.37 | 0.37 |
+| Lottie | bench/remotion | 45 | 0.23 | 0.17 |
 
 By default the largest are Motifs, Dense and Cards: a filter over the
 whole frame folded into the colors, gradients from samples, the whole
@@ -480,6 +481,33 @@ machine are noise: look at `uptime` first.
   no area, or whose `clip-path: inset()` in percentages leaves none
   (how screen-reader-only text and KaTeX's MathML are hidden), is
   `display: none`; out of the flow it moves nothing else either.
+- **What a library catches still stops the frame** (`element.js`
+  `cant`, `unmet`; `host.js` `raise`). lottie-web runs each frame in a
+  `try`, and its catch only reports to listeners: until December 2026
+  an inverted matte's `setAttributeNS`, which ngm's elements didn't
+  have, left every layer of a Lottie hidden, a blank frame and no
+  error. Now every error ngm makes for what it can't do is also kept,
+  and a frame that ends with one kept is stopped with it, whoever
+  caught it. Only ngm's own (`cant`): a `TypeError` a library catches
+  is often its feature test. The quiet ways a page waits were the rest
+  of it, each a blank frame without a word: lottie-web holds the
+  animation until every picture's `load` (an SVG `<image>`'s, which
+  ngm fired for `<img>` only) and loads expression data with
+  `XMLHttpRequest` (`web.js`, on `__ngm_fetch`, its synchronous form
+  too). It measures its fonts with `getComputedTextLength()` of a
+  `<text>` in a `<defs>`, which Chromium lays out though it isn't
+  drawn: `svg::text_lengths`, asked for as `getComputedStyle()`'s
+  styles are (`TEXTS`), each piece's advance rounded up to 1/64 px
+  (322.3633 is 322.375, Blink's LayoutUnit). Its text keeps white space
+  (`xml:space="preserve"`, which Blink takes only on text's own
+  elements, as `white-space-collapse: preserve-spaces`). And the
+  renderer's first walk (`measure`, `count_layers`, `effect_groups`)
+  went into groups' children but not their masks, where emit draws
+  too: a matte whose mask holds a filter panicked. 14 of lottie-web's
+  own test animations render within 0.2/255 of Chromium (Lottie: one
+  written for the bench). Its canvas renderer works as well; Chromium
+  draws it squeezed in Remotion's page (the size lottie-web reads for
+  the bitmap isn't the box's), ngm as the animation is.
 - **React 19's reconciler has no synchronous legacy roots.** A state set in
   a promise callback goes to the scheduler, which runs on `setTimeout`.
   `host.js` `flush()` runs the timers that are due before a waiting frame
@@ -1245,7 +1273,11 @@ machine are noise: look at `uptime` first.
   values, so they aren't folded); in noise, they are steps of the
   picture made (`noise::Program::Transfer`). A function that makes the
   transparent visible (`feFuncA` above 0 at 0) fills the filter's whole
-  region in Chromium: it stops the render. What it is used for: the
+  region in Chromium: the group is given a rect of no paint over the
+  region (`region_rect`), so the effects pass works on every pixel of
+  it (lottie-web's inverted mattes are a mask of alpha turned inside
+  out, `tableValues="1 0"`). After a blur, a move or a shadow it stops
+  the render: their edge would have to be filled too. What it is used for: the
   "gooey" look (a blur whose alpha a steep table cuts back to a shape),
   posterizing, duotones, a grain made all or nothing. The gooey look is
   as often an feColorMatrix whose alpha row is a line of alpha
@@ -2017,7 +2049,7 @@ elements, then the rest below.
   one filter, or under a glow, blends
   other than normal with the element's picture, the non-separable
   blends (hue, saturation, color, luminosity), subregions, `feOffset` alone, an `feFuncA` that makes the transparent
-  visible; on an element in an `<svg>`, an SVG filter chained with
+  visible after a blur, a move or a shadow; on an element in an `<svg>`, an SVG filter chained with
   others (`filter: url(#a) blur(2px)`); a blur of two amounts (`stdDeviation="2 6"`) as a shadow's, or on a
   box turned other than by quarter turns; a shadow or a glow on a box
   scaled more one way than the other. All stop the render.

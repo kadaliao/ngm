@@ -13,7 +13,7 @@
 // What isn't done throws, saying what: stroked text, SVG filters, reading
 // pixels back.
 
-import { Element, SheetElement, changed } from "./element.js";
+import { Element, SheetElement, cant, changed, made } from "./element.js";
 import { getMediaInfo } from "./video.js";
 
 const TAU = Math.PI * 2;
@@ -37,7 +37,7 @@ const invert = (m) => {
 const isIdentity = (m) => m[0] === 1 && m[1] === 0 && m[2] === 0 && m[3] === 1 && m[4] === 0 && m[5] === 0;
 const finite = (...v) => v.every(Number.isFinite);
 
-const notDone = (what) => new Error(`ngm can't ${what} in a <canvas> yet`);
+const notDone = (what) => cant(`ngm can't ${what} in a <canvas> yet`);
 const domError = (name, message) => {
   const e = new Error(message);
   e.name = name;
@@ -1748,7 +1748,7 @@ export class OffscreenCanvas {
       if (options?.alpha === false) throw notDone("draw on an opaque 2D context ({ alpha: false })");
       return (this.__context ??= new CanvasRenderingContext2D(this));
     }
-    throw new Error(`ngm can't draw an OffscreenCanvas with "${kind}"; it takes only the "2d" context`);
+    throw cant(`ngm can't draw an OffscreenCanvas with "${kind}"; it takes only the "2d" context`);
   }
   convertToBlob() {
     throw notDone("read the picture back (convertToBlob)");
@@ -1806,8 +1806,8 @@ export class CanvasElement extends Element {
       if (options?.alpha === false) throw notDone("draw on an opaque 2D context ({ alpha: false })");
       return (this.__context ??= new CanvasRenderingContext2D(this));
     }
-    if (kind === "webgl" || kind === "webgl2" || kind === "experimental-webgl") throw new Error("ngm can't draw WebGL; a <canvas> takes only the \"2d\" context");
-    if (kind === "webgpu") throw new Error("ngm can't draw WebGPU; a <canvas> takes only the \"2d\" context");
+    if (kind === "webgl" || kind === "webgl2" || kind === "experimental-webgl") throw cant("ngm can't draw WebGL; a <canvas> takes only the \"2d\" context");
+    if (kind === "webgpu") throw cant("ngm can't draw WebGPU; a <canvas> takes only the \"2d\" context");
     if (kind === "bitmaprenderer") throw notDone("show an ImageBitmap (\"bitmaprenderer\")");
     return null;
   }
@@ -1837,6 +1837,50 @@ globalThis.CanvasPattern ??= CanvasPattern;
 globalThis.CanvasRenderingContext2D ??= CanvasRenderingContext2D;
 globalThis.HTMLCanvasElement ??= CanvasElement;
 globalThis.DOMMatrix ??= DOMMatrix;
+/**
+ * An SVG <image>: as an <img>, its picture is read when its href is set
+ * and `load` fires on the next turn (lottie-web waits for it before it
+ * draws anything); one that can't be had stops the render.
+ */
+export class SvgImageElement extends Element {
+  constructor(props = {}) {
+    super("image", props);
+  }
+  __href() {
+    return this.props.href ?? this.props.xlinkHref ?? null;
+  }
+  __update(old, props) {
+    super.__update(old, props);
+    const was = old.href ?? old.xlinkHref;
+    const now = props.href ?? props.xlinkHref;
+    if (now && now !== was) this.__load(false);
+  }
+  __load(read = true) {
+    const src = this.__href();
+    if (!src) return;
+    if (read) pictureOf(String(src));
+    setTimeout(() => {
+      if (this.__href() !== src) return;
+      const e = eventOf("load", this);
+      this.props.onLoad?.(e);
+      this.onload?.call(this, e);
+      for (const [type, f] of this.__listeners ?? []) if (type === "load") (typeof f === "function" ? f : f.handleEvent).call(this, e);
+    }, 0);
+  }
+  setAttribute(name, value) {
+    super.setAttribute(name, value);
+    const n = String(name).toLowerCase();
+    if (n === "href" || n === "xlink:href") this.__load();
+  }
+  addEventListener(type, f) {
+    if (typeof f === "function" || typeof f?.handleEvent === "function") (this.__listeners ??= []).push([String(type), f]);
+  }
+  removeEventListener(type, f) {
+    if (this.__listeners) this.__listeners = this.__listeners.filter(([t, g]) => t !== String(type) || g !== f);
+  }
+}
+
+made.image = () => new SvgImageElement({});
 globalThis.Image ??= Image;
 globalThis.HTMLImageElement ??= ImageElement;
 globalThis.OffscreenCanvas ??= OffscreenCanvas;

@@ -11,6 +11,7 @@ import * as React from "react";
 import { createElement as h, Fragment } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 import { createRoot, serialize } from "./host.js";
+import { unmet } from "./element.js";
 import { newFrame } from "./canvas.js";
 import { flat } from "./draw.js";
 import { TimelineContext, clocked, setInputProps, pendingRenders } from "./video.js";
@@ -177,6 +178,7 @@ globalThis.__ngm_frame = (i) => {
   root ??= createRoot();
   root.container.viewport = [c.width, c.height];
   newFrame();
+  unmet.length = 0;
   const config = { id: c.id, width: c.width, height: c.height, fps: c.fps, durationInFrames: frames, defaultProps: c.defaultProps ?? {}, props: c.props };
   const timeline = { frame: i, last: frames - 1, config };
   // As Remotion's own: the composition's children are flex items in a

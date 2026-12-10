@@ -189,6 +189,111 @@
       return Promise.reject(new TypeError(`fetch ${input}: ${e?.message ?? e}`));
     }
   };
+
+  // ------------------------------------------------------------ XMLHttpRequest
+  // What older code and libraries load data with (lottie-web's footage,
+  // axios), on the same requests as fetch(): the response comes on the
+  // next turn, or at once when asked to wait for it.
+  class XMLHttpRequest {
+    constructor() {
+      this.readyState = 0;
+      this.status = 0;
+      this.statusText = "";
+      this.response = null;
+      this.responseText = "";
+      this.responseType = "";
+      this.responseURL = "";
+      this.timeout = 0;
+      this.withCredentials = false;
+      this.upload = { addEventListener() {}, removeEventListener() {} };
+      this._sent = {};
+      this._got = new Headers();
+      this._on = [];
+    }
+    open(method, url, async = true) {
+      this._method = String(method).toUpperCase();
+      this._url = String(url);
+      this._async = async !== false;
+      this._sent = {};
+      this._state(1);
+    }
+    setRequestHeader(k, v) {
+      const key = String(k).toLowerCase();
+      this._sent[key] = key in this._sent ? `${this._sent[key]}, ${v}` : String(v);
+    }
+    overrideMimeType() {}
+    send(body = null) {
+      if (this.readyState !== 1) throw new Error("XMLHttpRequest.send(): open() it first");
+      const type = this.responseType;
+      if (type !== "" && type !== "text" && type !== "json" && type !== "arraybuffer") {
+        throw new Error(`ngm's XMLHttpRequest can't give a response as "${type}" yet; ask for "arraybuffer", "json" or "text"`);
+      }
+      if (body !== null && body !== undefined && typeof body !== "string") {
+        body = body instanceof ArrayBuffer || ArrayBuffer.isView(body) ? new TextDecoder().decode(body) : String(body);
+      }
+      const run = () => {
+        let r;
+        try {
+          r = globalThis.__ngm_fetch(this._url, this._method, JSON.stringify(this._sent), body ?? null);
+        } catch (e) {
+          this._failed = e;
+          this._state(4);
+          this._fire("error");
+          this._fire("loadend");
+          return;
+        }
+        this.status = r.status;
+        this.statusText = r.statusText;
+        this.responseURL = this._url;
+        this._got = new Headers(JSON.parse(r.headers));
+        const bytes = typeof r.body === "string" ? new TextEncoder().encode(r.body).buffer : (r.body ?? new ArrayBuffer(0));
+        this._state(2);
+        this._state(3);
+        if (type === "arraybuffer") this.response = bytes;
+        else {
+          this.responseText = new TextDecoder().decode(bytes);
+          if (type === "json") {
+            try {
+              this.response = JSON.parse(this.responseText);
+            } catch {
+              this.response = null;
+            }
+          } else this.response = this.responseText;
+        }
+        this._state(4);
+        this._fire("load");
+        this._fire("loadend");
+      };
+      if (this._async) setTimeout(run, 0);
+      else run();
+    }
+    abort() {}
+    getResponseHeader(k) {
+      return this.readyState >= 2 ? this._got.get(k) : null;
+    }
+    getAllResponseHeaders() {
+      let out = "";
+      if (this.readyState >= 2) this._got.forEach((v, k) => (out += `${k}: ${v}\r\n`));
+      return out;
+    }
+    addEventListener(type, f) {
+      if (typeof f === "function" || typeof f?.handleEvent === "function") this._on.push([String(type), f]);
+    }
+    removeEventListener(type, f) {
+      this._on = this._on.filter(([t, g]) => t !== String(type) || g !== f);
+    }
+    _state(n) {
+      this.readyState = n;
+      this._fire("readystatechange");
+    }
+    _fire(type) {
+      const e = { type, target: this, currentTarget: this, loaded: 0, total: 0, lengthComputable: false, preventDefault() {}, stopPropagation() {} };
+      this[`on${type}`]?.call(this, e);
+      for (const [t, f] of this._on) if (t === type) (typeof f === "function" ? f : f.handleEvent).call(this, e);
+    }
+  }
+  Object.assign(XMLHttpRequest, { UNSENT: 0, OPENED: 1, HEADERS_RECEIVED: 2, LOADING: 3, DONE: 4 });
+  globalThis.XMLHttpRequest ??= XMLHttpRequest;
 }
 
 // ------------------------------------------------------------ console

@@ -59,8 +59,8 @@ costs Remotion no time). ngm runs with its defaults.
 | License | MIT or Apache-2.0, for everyone | source-available: free for individuals, non-profits and companies of up to three people; larger for-profit companies need a paid company license |
 
 What Remotion has that ngm doesn't: the whole web platform (all of CSS,
-packages that need the DOM, patterns and shadows on a `<canvas>`, Lottie,
-WebGL), its other `@remotion/*` packages, a full studio, cloud rendering,
+reading a `<canvas>`'s pixels back, WebGL), its other `@remotion/*`
+packages, a full studio, cloud rendering,
 other platforms and codecs, and years of use in production. ngm draws the
 part of the web listed in [What's supported](support.md), and stops with
 an error at anything else.

@@ -89,8 +89,8 @@
 - 形状、路径、分组、嵌套视口、变换；描边的端点、连接、斜接和虚线（包括 `pathLength`，用来做线条逐渐画出的效果），`vector-effect="non-scaling-stroke"`；`paint-order`；SVG 里元素上的 `mix-blend-mode` 和 `isolation`。
 - 线性和径向渐变（支持焦点）、`<pattern>` 图案填充、裁剪路径（`<clipPath>`，或 `inset()` 这类 CSS 形状，按元素的描边框、填充框或视口算）、蒙版、`<use>`、`<symbol>` 和 `<image>`；`url(#id)` 和 `<use>` 指向的元素可以在页面上另一个 `<svg>` 里（包括隐藏的、专放定义的那种），和 Chromium 一样。
 - 路径、直线、折线和多边形上的标记（marker：箭头、顶点上的圆点）：随路径转向（`orient="auto"`、`auto-start-reverse`、固定角度），按描边宽度缩放或用用户单位，裁到自身框内或不裁，`context-fill` 和 `context-stroke`（`<use>` 画出的内容里也行），`paint-order: markers`。
-- 带 `<tspan>` 的文字（`<tspan>` 可以用 `x`、`y`、`dx`、`dy` 单独定位：分行、上标）、`text-anchor` 和 `dominant-baseline`，字体特性（`tabular-nums` 等）和可变字体设置同样生效。
-- 滤镜：模糊（两个方向可以各用各的模糊量）、发光和阴影（`feDropShadow`、用基本滤镜拼出的同样效果、Figma 导出的写法，一张图下面叠几层也行），内阴影（Figma 导出的写法），颜色矩阵（包括“粘滞”效果用的阈值矩阵），`feComponentTransfer`（色调分离、双色调、“粘滞”效果），`feMorphology`（加粗、变细；描边、带扩展的发光），CSS 的滤镜函数；`feTurbulence` 的噪声（胶片颗粒、纸张质感），可以直接用，也可以再过颜色矩阵、填色、合并和 `feBlend` 的各种模式；还能用 `feDiffuseLighting`、`feSpecularLighting`（平行光、点光源、聚光灯）给噪声打光，做出揉皱的纸、石头、浮雕；`feDisplacementMap` 可以用噪声或填色做置换贴图（水波、热浪、撕纸边、故障条纹，以及垫在画面下面的贴纸撕边）。
+- 带 `<tspan>` 的文字（`<tspan>` 可以用 `x`、`y`、`dx`、`dy` 单独定位：分行、上标）、`text-anchor` 和 `dominant-baseline`，字体特性（`tabular-nums` 等）和可变字体设置同样生效；`xml:space="preserve"`。
+- 滤镜：模糊（两个方向可以各用各的模糊量）、发光和阴影（`feDropShadow`、用基本滤镜拼出的同样效果、Figma 导出的写法，一张图下面叠几层也行），内阴影（Figma 导出的写法），颜色矩阵（包括“粘滞”效果用的阈值矩阵），`feComponentTransfer`（色调分离、双色调、“粘滞”效果，以及 lottie-web 反向遮罩用的 alpha 反转），`feMorphology`（加粗、变细；描边、带扩展的发光），CSS 的滤镜函数；`feTurbulence` 的噪声（胶片颗粒、纸张质感），可以直接用，也可以再过颜色矩阵、填色、合并和 `feBlend` 的各种模式；还能用 `feDiffuseLighting`、`feSpecularLighting`（平行光、点光源、聚光灯）给噪声打光，做出揉皱的纸、石头、浮雕；`feDisplacementMap` 可以用噪声或填色做置换贴图（水波、热浪、撕纸边、故障条纹，以及垫在画面下面的贴纸撕边）。
 - 样式表规则和 Tailwind 类对 SVG 里的元素同样生效；CSS 变换以 `transform-origin` 为原点。
 
 ## 画布
@@ -123,6 +123,8 @@ ngm 能写出的格式（见[输出](guide.zh-CN.md#输出)）：MP4 里的 H.26
 - `window` 是一个和视频一样大的页面：`innerWidth`、`innerHeight`、`devicePixelRatio`（1）、`matchMedia()`（浅色模式，没有减少动效）、`navigator`。事件监听照收，但永远不会触发：页面不会缩放、滚动或被点击。
 - Portal（`createPortal`）渲染到给定的元素里。代码加到 `document.body` 里的元素排在合成后面，和页面上一样：放在画面里就画出来；为量文字放到画面外很远的元素看不见。
 - 给读屏软件准备的隐藏文字（绝对定位盒子上的 `clip: rect(0 0 0 0)` 或 `clip-path: inset(50%)`，KaTeX 的 MathML）不画。
+- `XMLHttpRequest`，请求和 `fetch()` 走同一条路；SVG `<image>` 的 `load` 事件，和 `<img>` 一样；带命名空间的属性（`setAttributeNS`）；SVG 文字的 `getComputedTextLength()`，`<defs>` 里的也能量。Lottie 动画可以用 lottie-web 播放，SVG 和 canvas 渲染器都行（见[使用指南](guide.zh-CN.md#lottie)）。
+- ngm 因为做不到而抛出的错误，就算被代码自己 catch 住（lottie-web 会吞掉每一帧里抛出的错误），也照样让这一帧停下报错。
 
 ## 哪些情况会停下渲染
 
@@ -146,18 +148,19 @@ ngm 能写出的格式（见[输出](guide.zh-CN.md#输出)）：MP4 里的 H.26
 **SVG**
 
 - `<textPath>`、逐个字符定位（`x="1 2 3"`、`rotate`）、`textLength`、`<foreignObject>`、用渐变画的不缩放描边、用 `<pattern>` 图案描边或填充文字、取自渐变或图案的 `context-fill`、`context-stroke`、SVG 自带的动画（`<animate>`）。
-- ngm 不画的基本滤镜（用元素自己的画面做置换贴图，让透明处变得可见的 `feFuncA`，给元素自己的画面打光或用 `feBlend` 的模式混合，比如斜面浮雕），或组合方式不同的滤镜（由另一个阴影投出的阴影、内阴影以外的 `arithmetic`，`feTurbulence` 的噪声再做模糊或和元素自己的画面合在一起）。
+- ngm 不画的基本滤镜（用元素自己的画面做置换贴图，在模糊或阴影之后让透明处变得可见的 `feFuncA`，给元素自己的画面打光或用 `feBlend` 的模式混合，比如斜面浮雕），或组合方式不同的滤镜（由另一个阴影投出的阴影、内阴影以外的 `arithmetic`，`feTurbulence` 的噪声再做模糊或和元素自己的画面合在一起）。
 
 **画布**
 
 - 带虚线（`setLineDash`）的 `strokeText`；字号或字重相对画布元素来定的字体（`2em`、`larger`、`bolder`），small-caps，从右到左的文字。
 - SVG 滤镜（`url()`），在画布上画 SVG 图片或 ImageBitmap，`isPointInPath`。
 - 读回像素（`getImageData`、`toDataURL`）：ngm 是在这一帧生成之后才在 GPU 上绘制的。
+- 在 `clip()` 里用 `source-in`、`source-out`、`destination-atop`（lottie-web 的 canvas 渲染器画某些遮罩时会用到，改用它的 SVG 渲染器）。
 - WebGL。
 
 **代码**
 
-- 在页面里量 `<svg>` 里面的元素（对 `<rect>` 调 `getBoundingClientRect()`）、编组或文字的 `getBBox`、`getComputedTextLength`、里面没有文字的行内元素；尺寸写成百分比或 `em` 的 SVG 图形的长度和包围盒；`element.animate()`；滚动元素。
+- 在页面里量 `<svg>` 里面的元素（对 `<rect>` 调 `getBoundingClientRect()`）、编组或文字的 `getBBox`、`<tspan>` 的 `getComputedTextLength`、里面没有文字的行内元素；尺寸写成百分比或 `em` 的 SVG 图形的长度和包围盒；`element.animate()`；滚动元素。
 - 用 `getComputedStyle()` 读 ngm 还算不出的值（变换、阴影、百分比），或读 `<svg>` 里元素的样式；`querySelector()` 里的 `:has()`。
 - 不打算做：除 `@remotion/transitions`、`@remotion/google-fonts` 和 `@remotion/fonts` 以外的 `@remotion/*`
   包；转场里 fade、slide、wipe、flip、clock-wipe、iris、none 以外的效果（可以写成自定义
@@ -194,4 +197,5 @@ ngm 能写出的格式（见[输出](guide.zh-CN.md#输出)）：MP4 里的 H.26
 | 画布 | [`Canvas.tsx`](../bench/remotion/src/Canvas.tsx), [`CanvasText.tsx`](../bench/remotion/src/CanvasText.tsx), [`CanvasImages.tsx`](../bench/remotion/src/CanvasImages.tsx), [`CanvasFilters.tsx`](../bench/remotion/src/CanvasFilters.tsx), [`CanvasShadows.tsx`](../bench/remotion/src/CanvasShadows.tsx), [`CanvasPatterns.tsx`](../bench/remotion/src/CanvasPatterns.tsx)、[`CanvasStroke.tsx`](../bench/remotion/src/CanvasStroke.tsx) |
 | 视频、声音、画在画布上的视频帧 | [`bench/media`](../bench/media)（素材由 `./make-assets.sh` 生成） |
 | 数据、`fetch`、`calculateMetadata`、图表 | [`bench/data`](../bench/data) |
+| Lottie（lottie-web：蒙版、遮罩、图片、文字） | [`Lottie.tsx`](../bench/remotion/src/Lottie.tsx) |
 | 测速用的场景 | [`Cards.tsx`](../bench/remotion/src/Cards.tsx), [`Dense.tsx`](../bench/remotion/src/Dense.tsx) |

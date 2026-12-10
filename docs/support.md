@@ -204,12 +204,14 @@ pixel. The current difference for each is in
   (in what a `<use>` draws too), `paint-order: markers`.
 - Text with `<tspan>`s, each placed (`x`, `y`, `dx`, `dy`: lines,
   superscripts) or not, `text-anchor` and `dominant-baseline`, with its
-  font's features (`tabular-nums`…) and variation settings.
+  font's features (`tabular-nums`…) and variation settings;
+  `xml:space="preserve"`.
 - Filters: blurs (each way its own amount, too), glows and shadows
   (`feDropShadow`, the same made of primitives, Figma's, several under
   one picture), inner shadows (Figma's), color
   matrices (the gooey look's threshold too), `feComponentTransfer`
-  (posterizing, duotones, the gooey look), `feMorphology` (thicker and thinner; outlines, glows with a
+  (posterizing, duotones, the gooey look, alpha turned inside out as
+  lottie-web's inverted mattes do), `feMorphology` (thicker and thinner; outlines, glows with a
   spread), CSS's filter functions;
   `feTurbulence`'s noise for film grain and paper, as it is or through
   color matrices, floods, merges and `feBlend`'s modes; lit by
@@ -281,6 +283,14 @@ Code sees the page as a browser's, for what libraries reach for:
 - Text hidden for screen readers (`clip: rect(0 0 0 0)` or `clip-path:
   inset(50%)` on an absolutely positioned box, KaTeX's MathML) isn't
   drawn.
+- `XMLHttpRequest`, on the same requests as `fetch()`; an SVG
+  `<image>`'s `load`, as an `<img>`'s; namespaced attributes
+  (`setAttributeNS`); `getComputedTextLength()` of SVG text, in a
+  `<defs>` too. Lottie animations play through lottie-web, its SVG or
+  canvas renderer ([guide](guide.md#lottie)).
+- Code that catches an error ngm raised for something it can't do
+  (lottie-web catches whatever its frames throw) doesn't hide it: the
+  frame stops with it all the same.
 
 ## What stops a render
 
@@ -326,8 +336,8 @@ core API and doesn't follow it further. None is drawn wrong instead.
   `context-stroke` taken from a gradient or pattern, SVG's own animations
   (`<animate>`).
 - Filter primitives ngm doesn't draw (displacement by the element's own
-  picture, an `feFuncA` that
-  makes the transparent visible, lighting or `feBlend`'s modes on the
+  picture, an `feFuncA` that makes the transparent visible after a blur
+  or a shadow, lighting or `feBlend`'s modes on the
   element's own picture, as a bevel) or combines differently
   (a shadow cast by another shadow, `arithmetic` other than an inner
   shadow's, `feTurbulence`'s
@@ -341,13 +351,16 @@ core API and doesn't follow it further. None is drawn wrong instead.
   canvas, `isPointInPath`.
 - Reading pixels back (`getImageData`, `toDataURL`): ngm draws on the GPU
   after the frame is made.
+- `source-in`, `source-out` and `destination-atop` inside a `clip()`
+  (lottie-web's canvas renderer uses them for some mattes: use its SVG
+  renderer).
 - WebGL.
 
 **Code**
 
 - Measuring an element inside an `<svg>` in the page
   (`getBoundingClientRect()` of a `<rect>`), `getBBox` of a group or
-  text, `getComputedTextLength`, an inline element with no text in it;
+  text, `getComputedTextLength` of a `<tspan>`, an inline element with no text in it;
   an SVG shape's length or box where its sizes are percentages or `em`;
   `element.animate()`; scrolling an element.
 - `getComputedStyle()` of what ngm doesn't resolve yet (a transform, a
@@ -391,4 +404,5 @@ core API and doesn't follow it further. None is drawn wrong instead.
 | Canvas | [`Canvas.tsx`](../bench/remotion/src/Canvas.tsx), [`CanvasText.tsx`](../bench/remotion/src/CanvasText.tsx), [`CanvasImages.tsx`](../bench/remotion/src/CanvasImages.tsx), [`CanvasFilters.tsx`](../bench/remotion/src/CanvasFilters.tsx), [`CanvasShadows.tsx`](../bench/remotion/src/CanvasShadows.tsx), [`CanvasPatterns.tsx`](../bench/remotion/src/CanvasPatterns.tsx), [`CanvasStroke.tsx`](../bench/remotion/src/CanvasStroke.tsx) |
 | Video, sound, video frames on a canvas | [`bench/media`](../bench/media) (`./make-assets.sh` makes its files) |
 | Data, `fetch`, `calculateMetadata`, charts | [`bench/data`](../bench/data) |
+| Lottie (lottie-web: mattes, masks, pictures, text) | [`Lottie.tsx`](../bench/remotion/src/Lottie.tsx) |
 | Scenes for speed | [`Cards.tsx`](../bench/remotion/src/Cards.tsx), [`Dense.tsx`](../bench/remotion/src/Dense.tsx) |

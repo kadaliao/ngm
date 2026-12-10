@@ -606,7 +606,11 @@ impl Painter {
                 out.push(layer);
                 self.measure(&g.children, t, view, depth + 1, out)?;
             } else {
+                // A mask is drawn after what it masks, in the same scene.
                 self.measure(&g.children, t, view, depth, out)?;
+                if let Some(mask) = &g.mask {
+                    self.measure(mask, t, view, depth, out)?;
+                }
             }
         }
         Ok(())
@@ -1532,7 +1536,7 @@ fn count_layers(nodes: &[Node]) -> usize {
     nodes
         .iter()
         .map(|n| match n {
-            Node::Group(g) => usize::from(!g.effects.is_empty() || g.flat()) + count_layers(&g.children),
+            Node::Group(g) => usize::from(!g.effects.is_empty() || g.flat()) + count_layers(&g.children) + g.mask.as_deref().map_or(0, count_layers),
             _ => 0,
         })
         .sum()
@@ -1611,6 +1615,9 @@ fn effect_groups(nodes: &[Node]) -> Vec<&Group> {
                     out.push(g);
                 }
                 walk(&g.children, out);
+                if let Some(mask) = &g.mask {
+                    walk(mask, out);
+                }
             }
         }
     }

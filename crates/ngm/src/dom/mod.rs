@@ -16,7 +16,7 @@ mod html;
 mod list;
 mod marker;
 mod paint;
-pub use paint::STYLED;
+pub use paint::{STYLED, TEXTS};
 pub mod select;
 pub mod sheet;
 pub(crate) mod style;
@@ -923,7 +923,8 @@ impl<'d> Builder<'d, '_> {
         // passes on as it is) under the names React gives them
         // (`floodOpacity`), which are what svg.rs reads.
         let a = el.a.iter().map(|(k, v)| (if k.contains('-') && !k.starts_with("data-") && !k.starts_with("aria-") { svg::camel(k) } else { k.clone() }, v.clone()));
-        let mut out = Element { t: el.t.clone(), s: el.s.clone(), a: a.collect(), c: Vec::with_capacity(el.c.len()), v: None, k: el.k, i: None, pseudo: None };
+        // Its number stays, for what code measures in it (`svg::text_lengths`).
+        let mut out = Element { t: el.t.clone(), s: el.s.clone(), a: a.collect(), c: Vec::with_capacity(el.c.len()), v: None, k: el.k, i: el.i, pseudo: None };
         for c in &el.c {
             out.c.push(match c {
                 DomNode::Element(child) => {
@@ -2532,8 +2533,9 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
     let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places, seq: &seq, contexts: Vec::new(), origin: (0.0, 0.0), lefts: vec![0.0; b.items.len()], svgs: &b.svg_docs, defs: &defs, tables: &tables, deco_moved: &b.deco_moved, deco_layer: &b.deco_layer };
     if measuring {
         let boxes = painter.measure(&top, &b.inlines_of)?;
+        let texts = if TEXTS.get() { painter.text_lengths()? } else { Vec::new() };
         let (none, contents) = b.unboxed.take();
-        return Ok(Laid::Measured(paint::Page { boxes, none, contents }));
+        return Ok(Laid::Measured(paint::Page { boxes, none, contents, texts }));
     }
     painter.page(&top).map(Laid::Nodes)
 }

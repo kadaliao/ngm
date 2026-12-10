@@ -496,6 +496,47 @@ render: an element inside an `<svg>` measured in the page
 of a group or text, an inline element with no text in it, a shape whose
 sizes are percentages or `em`, `element.animate()` and scrolling.
 
+## Lottie
+
+Lottie animations (After Effects exports, LottieFiles) play through
+lottie-web, held at the frame:
+
+```tsx
+import lottie, { type AnimationItem } from "lottie-web";
+import { useLayoutEffect, useRef } from "react";
+import { staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import data from "./confetti.json";
+
+export const Confetti = () => {
+  const ref = useRef<HTMLDivElement>(null);
+  const anim = useRef<AnimationItem | null>(null);
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  useLayoutEffect(() => {
+    anim.current = lottie.loadAnimation({
+      container: ref.current!,
+      renderer: "svg",
+      autoplay: false,
+      loop: false,
+      animationData: data,
+      assetsPath: staticFile("confetti/"), // where its pictures are
+    });
+    return () => anim.current?.destroy();
+  }, []);
+  useLayoutEffect(() => {
+    // In milliseconds, so the animation keeps its own frame rate.
+    anim.current?.goToAndStop((frame / fps) * 1000);
+  }, [frame, fps]);
+  return <div ref={ref} style={{ width: 800, height: 600 }} />;
+};
+```
+
+Shapes, gradients, trim paths, repeaters, masks, mattes (inverted and
+luma too), pictures, text and expressions are drawn as lottie-web builds
+them. Its canvas renderer works too, except for mattes it draws with
+`source-out` inside a clip, which stop the render. Fonts the animation
+names are the system's, or ones you load (see Fonts).
+
 ## When something isn't supported
 
 ngm would rather stop than give you a video that differs from Remotion's.

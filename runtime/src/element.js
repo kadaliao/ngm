@@ -59,7 +59,19 @@ function declarations(text) {
   return out;
 }
 
-const notDone = (what) => new Error(`ngm can't ${what} on an element yet`);
+// What ngm can't do, as an error that is kept: code that catches it and
+// goes on (lottie-web catches whatever a frame throws) would leave the
+// frame drawn without it, so the frame is stopped with it all the same
+// (`host.js`, `raise`).
+export const unmet = [];
+// Elements of other modules that code can make (canvas.js's SVG <image>).
+export const made = {};
+export const cant = (message) => {
+  const e = new Error(message);
+  unmet.push(e);
+  return e;
+};
+const notDone = (what) => cant(`ngm can't ${what} on an element yet`);
 
 /**
  * The page as laid out, for what code reads of where elements are and how
@@ -67,7 +79,7 @@ const notDone = (what) => new Error(`ngm can't ${what} on an element yet`);
  * (host.js) lays out what is rendered and keeps it until `changes` moves:
  * React commits, and code changes styles, attributes, children or fonts.
  */
-export const laidOut = { changes: 0, measure: null, styled: false };
+export const laidOut = { changes: 0, measure: null, styled: false, texts: false };
 export const changed = () => {
   laidOut.changes++;
 };
@@ -81,8 +93,8 @@ const boxOf = (element, what) => {
   const b = page.boxes.get(element);
   if (b) return b;
   if (page.unboxed.has(element) || !page.numbered.has(element)) return ZERO;
-  if (page.inSvg.has(element)) throw new Error(`ngm can't tell where <${element.type}> in an <svg> is laid out from JavaScript yet (${what}); getBBox() gives a shape's box in its own units, measure the <svg> itself for the page`);
-  throw new Error(`ngm can't tell where <${element.type}> is laid out from JavaScript yet (${what}): an inline element with no text in it has no box ngm measures; give it some, or make it an inline-block`);
+  if (page.inSvg.has(element)) throw cant(`ngm can't tell where <${element.type}> in an <svg> is laid out from JavaScript yet (${what}); getBBox() gives a shape's box in its own units, measure the <svg> itself for the page`);
+  throw cant(`ngm can't tell where <${element.type}> is laid out from JavaScript yet (${what}): an inline element with no text in it has no box ngm measures; give it some, or make it an inline-block`);
 };
 
 const rect = ([left, top, right, bottom]) => {
@@ -168,6 +180,15 @@ const propName = (name) => {
   return name.replace(/:([a-z])/g, (_, c) => c.toUpperCase()).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 };
 
+// An attribute in a namespace by the name the page has it under:
+// xlink's href is xlink:href, whatever prefix it is given.
+const qualified = (ns, name) => {
+  const local = String(name).replace(/^[^:]*:/, "");
+  if (ns === "http://www.w3.org/1999/xlink") return `xlink:${local}`;
+  if (ns === "http://www.w3.org/XML/1998/namespace") return `xml:${local}`;
+  return local;
+};
+
 const text = (node) => (node.text !== undefined ? String(node.text) : (node.__nodes ?? []).map(text).join(""));
 
 export class Element {
@@ -245,6 +266,18 @@ export class Element {
   }
   hasAttribute(name) {
     return this.getAttribute(name) !== null;
+  }
+  getAttributeNS(ns, name) {
+    return this.getAttribute(qualified(ns, name));
+  }
+  setAttributeNS(ns, name, value) {
+    this.setAttribute(qualified(ns, name), value);
+  }
+  removeAttributeNS(ns, name) {
+    this.removeAttribute(qualified(ns, name));
+  }
+  hasAttributeNS(ns, name) {
+    return this.getAttributeNS(ns, name) !== null;
   }
   toggleAttribute(name, force) {
     const on = force ?? !this.hasAttribute(name);
@@ -414,7 +447,7 @@ export class Element {
     return [];
   }
   animate() {
-    throw new Error("ngm can't run element.animate(): it moves on a clock, not with the frame; animate from useCurrentFrame()");
+    throw cant("ngm can't run element.animate(): it moves on a clock, not with the frame; animate from useCurrentFrame()");
   }
   scrollTo() {
     throw notDone("scroll (scrollTo)");
@@ -499,12 +532,19 @@ export class Element {
   }
 
   getBBox() {
-    if (!GEOMETRY.has(this.type)) throw new Error(`ngm can't tell how big <${this.type}> is from JavaScript yet (getBBox); getBBox() is measured for SVG shapes (path, rect, circle…), and getBoundingClientRect() for any element`);
+    if (!GEOMETRY.has(this.type)) throw cant(`ngm can't tell how big <${this.type}> is from JavaScript yet (getBBox); getBBox() is measured for SVG shapes (path, rect, circle…), and getBoundingClientRect() for any element`);
     const [, , , x, y, width, height] = this.__shape("getBBox");
     return { x, y, width, height };
   }
+  /**
+   * The advance of a <text>'s characters, as laid out in the page (in a
+   * <defs> too); 0 for one not in the page or not shown, as in Chromium.
+   */
   getComputedTextLength() {
-    throw new Error("ngm can't measure SVG text from JavaScript yet (getComputedTextLength); getBoundingClientRect() on the <svg> measures what holds it");
+    if (this.type !== "text") throw cant(`ngm can't measure the text of <${this.type}> from JavaScript yet (getComputedTextLength); measure the <text> it is in`);
+    if (!laidOut.texts) laidOut.texts = true;
+    const page = laidOut.measure?.();
+    return page?.texts?.get(this) ?? 0;
   }
   getTotalLength() {
     return this.__shape("getTotalLength")[0];
@@ -601,7 +641,7 @@ class Outside extends Element {
     if (child.text !== undefined || child instanceof CommentNode || tag === "style" || tag === "link" || tag === "meta" || tag === "title") return;
     if (tag === "script") {
       const src = child.src ?? child.props?.src;
-      throw new Error(`ngm can't run a <script> added to the page${src ? ` (${src})` : ""}; install the package and import it instead`);
+      throw cant(`ngm can't run a <script> added to the page${src ? ` (${src})` : ""}; install the package and import it instead`);
     }
     if (this.type === "body") return;
     throw new Error(`a <${tag}> added to document.head from code isn't drawn; put it in document.body, or render it from a component`);
@@ -1081,7 +1121,7 @@ const selectors = (text) => {
           ws();
           if (["not", "is", "where", "matches", "-webkit-any"].includes(name)) tests.push({ pseudo: name, list: listOf(")") });
           else if (["nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"].includes(name)) tests.push({ pseudo: name, nth: nth(until(")")) });
-          else if (name === "has") throw new Error("ngm can't match :has() from code yet");
+          else if (name === "has") throw cant("ngm can't match :has() from code yet");
           else tests.push({ pseudo: name, arg: until(")") });
         } else tests.push({ pseudo: name });
       } else break;
@@ -1197,7 +1237,7 @@ const test = (el, t, scope) => {
       return true;
   }
   if (DYNAMIC.has(t.pseudo)) return false;
-  throw new Error(`ngm can't match :${t.pseudo}${t.arg !== undefined ? `(${t.arg})` : ""} from code yet`);
+  throw cant(`ngm can't match :${t.pseudo}${t.arg !== undefined ? `(${t.arg})` : ""} from code yet`);
 };
 
 const matchCompound = (el, tests, scope) => tests.every((t) => test(el, t, scope));
@@ -1416,13 +1456,13 @@ const computedStyle = (element) => {
     const box = b();
     if (box.none) {
       if (name === "display") return "none";
-      throw new Error(`ngm can't read getComputedStyle().${name} of <${element.type}>, which isn't shown, yet`);
+      throw cant(`ngm can't read getComputedStyle().${name} of <${element.type}>, which isn't shown, yet`);
     }
     const style = box.style ?? {};
     if (Object.hasOwn(style, name)) return style[name];
     if (name.startsWith("--")) return "";
     if (Object.hasOwn(INITIAL, name)) return INITIAL[name];
-    throw new Error(`ngm can't read getComputedStyle().${name} of <${element.type}> yet: it gives sizes, keywords, numbers, colors, lengths in px and custom properties`);
+    throw cant(`ngm can't read getComputedStyle().${name} of <${element.type}> yet: it gives sizes, keywords, numbers, colors, lengths in px and custom properties`);
   };
   return new Proxy(
     {},
@@ -1463,7 +1503,7 @@ Object.assign(document, {
   createTextNode: (data) => new TextNode(String(data)),
   createComment: (data) => new CommentNode(data),
   createDocumentFragment: () => new Fragment(),
-  createElementNS: (ns, tag) => (String(ns).endsWith("/svg") ? new Element(String(tag), {}) : document.createElement(tag)),
+  createElementNS: (ns, tag) => (String(ns).endsWith("/svg") ? (String(tag) === "image" && made.image ? made.image() : new Element(String(tag), {})) : document.createElement(tag)),
   getElementById(id) {
     for (const place of [head, body, ...roots]) {
       const found = byId(place, String(id));

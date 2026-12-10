@@ -93,13 +93,13 @@ cards 场景上渲染 Remotion 项目：ngm 的 CPU 时间是 12.7 秒和 2.2 �
 | 颜色标记 | BT.709，高清视频的标准 | 默认不带（加 `--color-space=bt709` 才有） |
 | 许可证 | MIT 或 Apache-2.0，谁都能用 | 源码可见（source-available）：个人、非营利组织和不超过三人的公司免费；规模更大的营利公司需要购买公司许可 |
 
-Remotion 有而 ngm 没有的：完整的 Web 平台（全部 CSS、需要 DOM 的包、`<canvas>` 上的图案和阴影、Lottie、WebGL），它的其他 `@remotion/*` 包，完整的 Studio，云端渲染，其他平台和编码格式，以及多年的生产环境使用经验。ngm 能画的是 Web 平台里[支持范围](support.zh-CN.md)列出的那部分，遇到其他东西会停下并报错。
+Remotion 有而 ngm 没有的：完整的 Web 平台（全部 CSS、读回 `<canvas>` 的像素、WebGL），它的其他 `@remotion/*` 包，完整的 Studio，云端渲染，其他平台和编码格式，以及多年的生产环境使用经验。ngm 能画的是 Web 平台里[支持范围](support.zh-CN.md)列出的那部分，遇到其他东西会停下并报错。
 
 ## 画面
 
-ngm 逐帧对照 Chromium（Remotion 渲染用的那个）检查：56 个测试合成，每个专门画一类内容（文字、边框、混合模式、3D、画布、视频……），逐种情况画出，两边各渲染一遍，再逐像素比较，用来查错位、缺东西、颜色不对。目标不是和 Chromium 逐像素一致：差一个色阶（满分 255）就能快不少的地方，ngm 选快。所有 56 个合成的平均差都在 1.4/255 以内（用 `--exact` 时在 1.1 以内），多数在 0.3 以内。每个合成当前的数字在 [DEVELOPING.md 里的表](DEVELOPING.md#checking-against-chromium)里（这张表只有英文版），哪个数字一变就会更新；哪个测试覆盖什么，见[支持范围](support.zh-CN.md#测试)。
+ngm 逐帧对照 Chromium（Remotion 渲染用的那个）检查：61 个测试合成，每个专门画一类内容（文字、边框、混合模式、3D、画布、视频……），逐种情况画出，两边各渲染一遍，再逐像素比较，用来查错位、缺东西、颜色不对。目标不是和 Chromium 逐像素一致：差一个色阶（满分 255）就能快不少的地方，ngm 选快。所有 61 个合成的平均差都在 1.1/255 以内（用 `--exact` 时在 1.1 以内），多数在 0.3 以内。每个合成当前的数字在 [DEVELOPING.md 里的表](DEVELOPING.md#checking-against-chromium)里（这张表只有英文版），哪个数字一变就会更新；哪个测试覆盖什么，见[支持范围](support.zh-CN.md#测试)。
 
-两个测速场景本身：ngm 渲染 Cards 项目和 Remotion 的平均差是 1.01/255，Dense 是 1.34/255；用 `--exact` 时是 0.41 和 0.92。
+两个测速场景本身：ngm 渲染 Cards 项目和 Remotion 的平均差是 1.01/255，Dense 是 1.07/255；用 `--exact` 时是 0.40 和 0.57。
 
 ## 测法
 

@@ -1133,9 +1133,10 @@ fn measure_layout<'js>(
     bytes: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
     script: Script,
 ) -> rquickjs::Result<Function<'js>> {
-    Function::new(ctx.clone(), move |ctx: Ctx<'_>, page: String, width: f64, height: f64, styled: rquickjs::function::Opt<bool>| -> rquickjs::Result<String> {
+    Function::new(ctx.clone(), move |ctx: Ctx<'_>, page: String, width: f64, height: f64, styled: rquickjs::function::Opt<bool>, texts: rquickjs::function::Opt<bool>| -> rquickjs::Result<String> {
         let run = || -> Result<String, String> {
             crate::dom::STYLED.set(styled.0.unwrap_or(false));
+            crate::dom::TEXTS.set(texts.0.unwrap_or(false));
             let files: Vec<String> = ctx.eval("globalThis.__ngm_css_files || []").map_err(|e| js_error(&ctx, e))?;
             let files: Vec<PathBuf> = files.into_iter().map(PathBuf::from).collect();
             let viewport = (width as f32, height as f32);
@@ -1379,6 +1380,42 @@ mod tests {
         let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
         let text = serde_json::to_string(&dom).unwrap();
         assert!(text.contains("\"70 30 5 30 40\""), "{text}");
+    }
+
+    #[test]
+    fn what_ngm_cant_do_stops_the_frame_when_caught() {
+        // lottie-web catches whatever its frame throws and goes on: the
+        // frame would come out without what failed. And namespaced
+        // attributes are set as the page has them.
+        let dir = temp("caught");
+        let path = write(
+            &dir,
+            "C.tsx",
+            r##"import { useLayoutEffect, useRef, useState } from "react";
+            import { Composition, registerRoot } from "remotion";
+            const C = ({ q }: { q: boolean }) => {
+              const ref = useRef<SVGUseElement>(null);
+              const [m, setM] = useState("");
+              useLayoutEffect(() => {
+                const u = ref.current!;
+                u.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", "#a");
+                setM([u.getAttributeNS("http://www.w3.org/1999/xlink", "href"), u.getAttribute("xlink:href"), u.hasAttributeNS(null, "href")].join(" "));
+                if (q) try { u.closest(":has(p)"); } catch {}
+              }, []);
+              return <svg><use ref={ref} /><text>{m}</text></svg>;
+            };
+            registerRoot(() => <><Composition id="A" component={C} defaultProps={{ q: false }} width={64} height={64} fps={30} durationInFrames={1} /><Composition id="B" component={C} defaultProps={{ q: true }} width={64} height={64} fps={30} durationInFrames={1} /></>);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(Some("A"), None).unwrap();
+        let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
+        let text = serde_json::to_string(&dom).unwrap();
+        assert!(text.contains("\"#a #a false\""), "{text}");
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(Some("B"), None).unwrap();
+        let e = instance.frame(0).err().unwrap();
+        assert!(e.contains(":has()") && e.contains("caught"), "{e}");
     }
 
     #[test]
@@ -2032,6 +2069,68 @@ mod tests {
             let err = instance.frame(0).err().expect("stops the render");
             assert!(err.contains(says), "{err}");
         }
+    }
+
+    #[test]
+    fn what_lottie_web_waits_for() {
+        // Data loaded with XMLHttpRequest, an SVG <image>'s load, and SVG
+        // text measured (lottie-web measures its fonts with a <text> in
+        // a <defs>): each as Chromium has it, or lottie draws nothing.
+        let dir = temp("lottie-waits");
+        std::fs::create_dir_all(dir.join("public")).unwrap();
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(4, 2, image::Rgba([255, 0, 0, 255])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        std::fs::write(dir.join("public/dot.png"), &png).unwrap();
+        std::fs::write(dir.join("public/d.json"), r#"{"n": 7}"#).unwrap();
+        let path = write(
+            &dir,
+            "W.tsx",
+            r##"import { Composition, registerRoot, staticFile, delayRender, continueRender } from "remotion";
+            import { useLayoutEffect, useRef, useState } from "react";
+            const NS = "http://www.w3.org/2000/svg";
+            const C = () => {
+              const ref = useRef<SVGSVGElement>(null);
+              const [got, setGot] = useState<string[]>([]);
+              const [handle] = useState(() => delayRender());
+              useLayoutEffect(() => {
+                const seen: string[] = [];
+                const sync = new XMLHttpRequest();
+                sync.open("GET", staticFile("d.json"), false);
+                sync.send();
+                seen.push(`sync ${sync.status} ${JSON.parse(sync.responseText).n}`);
+                const x = new XMLHttpRequest();
+                x.responseType = "json";
+                x.onreadystatechange = () => { if (x.readyState === 4) seen.push(`async ${x.status} ${x.response.n} ${x.getResponseHeader("content-type") !== undefined}`); };
+                x.open("GET", staticFile("d.json"), true);
+                x.send();
+                const img = document.createElementNS(NS, "image");
+                img.addEventListener("load", () => {
+                  seen.push("image");
+                  setGot([...seen]);
+                  continueRender(handle);
+                });
+                img.setAttributeNS("http://www.w3.org/1999/xlink", "href", staticFile("dot.png"));
+                const defs = document.createElementNS(NS, "defs");
+                const t = document.createElementNS(NS, "text") as SVGTextElement;
+                t.style.fontSize = "100px";
+                t.setAttribute("font-family", "Helvetica");
+                t.textContent = "ab";
+                defs.appendChild(t);
+                ref.current!.appendChild(defs);
+                const loose = document.createElementNS(NS, "text") as SVGTextElement;
+                loose.textContent = "ab";
+                seen.push(`text ${t.getComputedTextLength() > 100} ${loose.getComputedTextLength()}`);
+              }, []);
+              return <div><svg ref={ref} /><p>{got.join(", ")}</p></div>;
+            };
+            registerRoot(() => <Composition id="C" component={C} width={40} height={30} fps={30} durationInFrames={1} />);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(Some("C"), None).unwrap();
+        let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
+        let text = serde_json::to_string(&dom).unwrap();
+        assert!(text.contains(r#""sync 200 7, text true 0, async 200 7 true, image""#), "{text}");
     }
 
     #[test]

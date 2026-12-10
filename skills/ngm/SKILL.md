@@ -137,7 +137,8 @@ nothing in a video.
 
 | Stops the render | Write |
 |---|---|
-| `@remotion/*` packages other than `transitions`, `google-fonts` and `fonts` (`paths`, `shapes`, `noise`, `media-utils`, `motion-blur`, `three`, `lottie`…) | the SVG or the arithmetic in the project's own code (next section) |
+| `@remotion/*` packages other than `transitions`, `google-fonts` and `fonts` (`paths`, `shapes`, `noise`, `media-utils`, `motion-blur`, `three`…) | the SVG or the arithmetic in the project's own code (next section) |
+| `@remotion/lottie` | lottie-web held at the frame: `lottie.loadAnimation({ container, renderer: "svg", autoplay: false, animationData })` in a layout effect, then `anim.goToAndStop((frame / fps) * 1000)` in one that depends on the frame |
 | `getBBox` of a group or text, `getBoundingClientRect()` of an element inside an `<svg>` | `getBoundingClientRect()` of the `<svg>`, or of an HTML element holding the text; a shape's own `getBBox()`; sizes from constants and `useVideoConfig()` |
 | Floats, multi-column layout, `subgrid` | flex or grid |
 | A table's `<caption>`, column backgrounds, collapsed borders other than solid, percentage heights on rows or cells | a heading above the table, the background on the cells, `border-collapse: separate` or solid borders, heights in px |
@@ -148,7 +149,7 @@ nothing in a video.
 | SVG `<textPath>`, a position for each character (`x="1 2 3"`, `rotate`), `textLength`, `<foreignObject>`, `<animate>`; `context-fill` from a gradient | a `<tspan>` (or `<text>`) for each piece, HTML placed over the `<svg>`, attributes from the frame; the marker's own gradient |
 | SVG filters displacing by the element's own picture, or lighting it (a bevel); `filter: url(#a) blur(2px)` on an element inside an `<svg>` | blurs, `feDropShadow`, `feColorMatrix`, `feComponentTransfer`, `feMorphology`, `feTurbulence` (lit by `feDiffuseLighting` too, for paper; `feDisplacementMap` by noise for ripples); one filter on the element and the other on a wrapper |
 | Canvas `strokeText` after `setLineDash`, `getImageData`, `toDataURL` | a solid stroke, or text in HTML with `-webkit-text-stroke`; values kept in the code instead of read back |
-| WebGL, three.js, Lottie | not in ngm: tell the user; such a video needs a renderer with a browser, such as Remotion |
+| WebGL, three.js | not in ngm: tell the user; such a video needs a renderer with a browser, such as Remotion |
 | A `<TransitionSeries>` presentation other than fade, slide, wipe, flip, clock-wipe, iris and none; `motionBlur` on a transition | a presentation of your own (`{ component, props }`) |
 | An odd width or height | even numbers (H.264) |
 | Elements added to `document.head` | elements in the composition, or `document.body` |

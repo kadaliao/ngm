@@ -42,7 +42,7 @@ Remotion 跑两种设置：**默认设置**，以及**调优后**的设置：在
 | 颜色标记 | BT.709，高清视频的标准 | 默认不带（加 `--color-space=bt709` 才有） |
 | 许可证 | MIT 或 Apache-2.0，谁都能用 | 源码可见（source-available）：个人、非营利组织和不超过三人的公司免费；规模更大的营利公司需要购买公司许可 |
 
-Remotion 有而 ngm 没有的：完整的 Web 平台（全部 CSS、需要 DOM 的包、`<canvas>` 上的图案和阴影、Lottie、WebGL），它的其他 `@remotion/*` 包，完整的 Studio，云端渲染，其他平台和编码格式，以及多年的生产环境使用经验。ngm 能画的是 Web 平台里[支持范围](support.zh-CN.md)列出的那部分，遇到其他东西会停下并报错。
+Remotion 有而 ngm 没有的：完整的 Web 平台（全部 CSS、读回 `<canvas>` 的像素、WebGL），它的其他 `@remotion/*` 包，完整的 Studio，云端渲染，其他平台和编码格式，以及多年的生产环境使用经验。ngm 能画的是 Web 平台里[支持范围](support.zh-CN.md)列出的那部分，遇到其他东西会停下并报错。
 
 ## 画面
 

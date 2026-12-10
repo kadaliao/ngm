@@ -349,6 +349,42 @@ return <div ref={ref} style={{ width: "60%" }}><Chart width={width} /></div>;
 
 SVG 图形（`<path>`、`<circle>`、`<rect>`、`<line>`、`<polyline>`、`<polygon>`、`<ellipse>`）按它自己的几何来量：`getTotalLength()`、`getPointAtLength()` 和 `getBBox()` 都能用，所以可以把 `strokeDasharray` 设成线的长度，让线一点点画出来。以下情况会让渲染停下并报错：在页面里量 `<svg>` 里面的元素（对 `<rect>` 调 `getBoundingClientRect()`；改成量 `<svg>` 本身）、编组或文字的 `getBBox`、里面没有文字的行内元素、尺寸写成百分比或 `em` 的图形、`element.animate()` 和滚动。
 
+## Lottie
+
+Lottie 动画（After Effects 导出的、LottieFiles 上的）用 lottie-web 播放，让它停在当前帧：
+
+```tsx
+import lottie, { type AnimationItem } from "lottie-web";
+import { useLayoutEffect, useRef } from "react";
+import { staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import data from "./confetti.json";
+
+export const Confetti = () => {
+  const ref = useRef<HTMLDivElement>(null);
+  const anim = useRef<AnimationItem | null>(null);
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  useLayoutEffect(() => {
+    anim.current = lottie.loadAnimation({
+      container: ref.current!,
+      renderer: "svg",
+      autoplay: false,
+      loop: false,
+      animationData: data,
+      assetsPath: staticFile("confetti/"), // 动画里的图片放在这里
+    });
+    return () => anim.current?.destroy();
+  }, []);
+  useLayoutEffect(() => {
+    // 用毫秒定位，动画保持它自己的帧率。
+    anim.current?.goToAndStop((frame / fps) * 1000);
+  }, [frame, fps]);
+  return <div ref={ref} style={{ width: 800, height: 600 }} />;
+};
+```
+
+形状、渐变、修剪路径、重复器、遮罩、蒙版（包括反向和亮度蒙版）、图片、文字和表达式，都按 lottie-web 生成的样子画。它的 canvas 渲染器也能用，只是有些蒙版它会在裁剪区域里用 `source-out` 来画，遇到这种渲染会停下。动画里用到的字体要么是系统自带的，要么自己加载（见“字体”）。
+
 ## 遇到不支持的内容时
 
 ngm 宁可停下来，也不交出一个和 Remotion 不一样的视频。判断标准是：**Remotion 的 Chromium

@@ -163,6 +163,10 @@ struct Paints {
     /// text-anchor and dominant-baseline, for text.
     anchor: String,
     baseline: String,
+    /// xml:space="preserve" on a `<text>` or `<tspan>`, inherited: white
+    /// space is kept, each tab and line break a space (Chromium's
+    /// `white-space-collapse: preserve-spaces`).
+    preserve: bool,
 }
 
 struct Gradient {
@@ -615,6 +619,8 @@ struct Lower<'e, 't> {
     /// one is (`fixed`).
     ctm: Cell<Affine>,
     fixed: bool,
+    /// Text is only measured (getComputedTextLength()): its paint isn't read.
+    measuring: bool,
 }
 
 /// Whether `el` or anything in it has a non-scaling stroke.
@@ -684,9 +690,6 @@ fn text_checks(el: &Element) -> Result<(), String> {
         if let Some(v) = prop(el, key).filter(|v| !fine.contains(&v.trim()) && !matches!(v.trim(), "initial" | "unset" | "inherit")) {
             return Err(format!("ngm can't do {}: {v} on SVG text yet", kebab(key)));
         }
-    }
-    if el.attr("xmlSpace").or_else(|| el.attr("xml:space")).is_some_and(|v| v == "preserve") {
-        return Err("ngm can't do xml:space=\"preserve\" on SVG text yet".into());
     }
     Ok(())
 }
@@ -1007,6 +1010,15 @@ impl<'e> Lower<'e, '_> {
         if let Some(v) = prop(el, "dominantBaseline") {
             p.baseline = v.trim().to_string();
         }
+        // Only text's own elements take it (Blink's presentation attribute
+        // of SVGTextContentElement), which their children inherit.
+        if matches!(el.t.as_str(), "text" | "tspan" | "textPath") {
+            match el.attr("xmlSpace").or_else(|| el.attr("xml:space")).as_deref().map(str::trim) {
+                Some("preserve") => p.preserve = true,
+                Some("default") => p.preserve = false,
+                _ => {}
+            }
+        }
         Ok(p)
     }
 
@@ -1030,9 +1042,11 @@ impl<'e> Lower<'e, '_> {
         let mut space = true;
         self.spans(el, p, &font, viewport, &mut pieces, &mut space)?;
         pieces.retain(|piece| !piece.empty());
-        // White space at the end goes too.
+        // White space at the end goes too, unless it is kept (`space`: the
+        // last character was a space that collapses).
         if let Some(last) = pieces.last_mut().and_then(|piece| piece.spans.iter_mut().rev().find(|s| !s.text.is_empty()))
             && last.text.ends_with(' ')
+            && space
         {
             last.text.pop();
         }
@@ -1136,7 +1150,10 @@ impl<'e> Lower<'e, '_> {
                 DomNode::Text(t) => {
                     let mut text = String::new();
                     for ch in t.chars() {
-                        if ch.is_whitespace() && ch != '\u{a0}' {
+                        if p.preserve && matches!(ch, ' ' | '\t' | '\n' | '\r') {
+                            text.push(' ');
+                            *space = false;
+                        } else if ch.is_whitespace() && ch != '\u{a0}' {
                             if !*space {
                                 text.push(' ');
                                 *space = true;
@@ -1213,6 +1230,9 @@ impl<'e> Lower<'e, '_> {
     /// A span's style: its font, and its fill as its color (transparent
     /// for none), its stroke as an outline.
     fn span(&self, p: &Paints, font: &Font) -> Result<Span, String> {
+        if self.measuring {
+            return Ok(Span { size: Some(font.size), weight: Some(font.weight), font: Some(font.family.clone()), italic: Some(font.italic), stretch: Some(font.stretch), letter_spacing: Some(font.letter_spacing), word_spacing: font.word_spacing, features: font.features.clone(), variations: font.variations.clone(), ..Default::default() });
+        }
         let unit = Rect::new(0.0, 0.0, 1.0, 1.0);
         let color = |v: Option<&str>, opacity: f64| -> Result<Option<String>, String> {
             match v.filter(|_| p.visible).map(|v| self.paint(v, opacity, p.color, unit)).transpose()?.flatten() {
@@ -1435,8 +1455,11 @@ impl<'e> Lower<'e, '_> {
                 Filtered::Made(src, r) => {
                     children = vec![Node::Image { src, x: r.x0, y: r.y0, width: r.width(), height: r.height(), opacity: 1.0, repeat: None, pixelated: false, area: None, smoothing: None, upload: None, snap: None }];
                 }
-                Filtered::By { effects, linear, region } => {
+                Filtered::By { effects, linear, region, fills } => {
                     // The region cuts what goes in and what comes out.
+                    if let (true, Some(r)) = (fills, region) {
+                        children.insert(0, region_rect(r));
+                    }
                     let g = Group { effects, linear, ..plain(cut(children, region)) };
                     children = cut(vec![Node::Group(g)], region);
                 }
@@ -1856,7 +1879,7 @@ impl<'e> Lower<'e, '_> {
         let urls = items.iter().filter(|f| f.starts_with("url(")).count();
         if urls == 0 {
             let effects = super::paint::filter_functions(value, p.color, &self.units);
-            return Ok(if effects.is_empty() { Filtered::Unchanged } else { Filtered::By { effects, linear: false, region: None } });
+            return Ok(if effects.is_empty() { Filtered::Unchanged } else { Filtered::By { effects, linear: false, region: None, fills: false } });
         }
         if items.len() > 1 {
             return Err(format!("ngm can't chain an SVG <filter> with other filters yet (filter: {})", value.trim()));
@@ -1912,6 +1935,8 @@ impl<'e> Lower<'e, '_> {
         let space = |el: &Element| if self.unstyled.get() { el.attr("colorInterpolationFilters") } else { prop(el, "colorInterpolationFilters") }.map(|v| v.trim().to_string());
         let filter_space = space(f);
         let mut linear: Option<bool> = None;
+        // Whether alpha 0 comes out above it: the whole region is filled.
+        let mut fills = false;
         let mut results: HashMap<String, Fx> = HashMap::new();
         let mut last: Option<Fx> = None;
         let mut tags = Vec::new();
@@ -2063,9 +2088,10 @@ impl<'e> Lower<'e, '_> {
                             funcs[channel] = transfer_function(f).map_err(|why| bad(&why))?;
                         }
                     }
-                    // Chromium fills the whole region where alpha 0 comes out above it.
+                    // Chromium fills the whole region where alpha 0 comes
+                    // out above it (lottie-web's inverted mattes).
                     if funcs[3].as_ref().is_some_and(|t| t.bytes()[0] > 0) {
-                        return Err(bad("ngm can't make what is transparent visible with feFuncA yet (a function that takes 0 above 0)"));
+                        fills = true;
                     }
                     let i = input("in")?;
                     if funcs.iter().all(Option::is_none) { i } else { Fx::Transfer(Box::new(funcs), Box::new(i)) }
@@ -2176,7 +2202,12 @@ impl<'e> Lower<'e, '_> {
         }
         let opaque = opaque(drawn);
         let effects = effects_of(&fx, linear, opaque).map_err(|why| bad(format!("{why} ({})", tags.join(", "))))?;
-        Ok(if effects.is_empty() { Filtered::Cut(region) } else { Filtered::By { effects, linear, region: Some(region) } })
+        // Filling the region is drawing the element on nothing that covers
+        // it: done for what works a pixel at a time.
+        if fills && !effects.iter().all(|e| matches!(e, Effect::Table { .. } | Effect::Color { .. })) {
+            return Err(bad(format!("ngm can't make what is transparent visible with feFuncA and then blur, move or shadow it yet ({})", tags.join(", "))));
+        }
+        Ok(if effects.is_empty() { Filtered::Cut(region) } else { Filtered::By { effects, linear, region: Some(region), fills } })
     }
 
     /// A `<use>`: what it names, drawn where it is (moved by x and y),
@@ -2426,8 +2457,9 @@ pub enum Filtered {
     Unchanged,
     /// The element, cut to the filter's region.
     Cut(Rect),
-    /// Effects, working in linear light or not, cut to a region.
-    By { effects: Vec<Effect>, linear: bool, region: Option<Rect> },
+    /// Effects, working in linear light or not, cut to a region; with
+    /// `fills`, they make what is transparent visible, over the region.
+    By { effects: Vec<Effect>, linear: bool, region: Option<Rect>, fills: bool },
     /// A picture the filter makes itself (`noise::Picture::src`), in the
     /// region, in place of the element.
     Made(String, Rect),
@@ -3005,7 +3037,7 @@ pub fn filter_on_box(filter: &Element, shown: bool, own: Rect, drawn: &[Node], c
     let p = initial(color);
     let viewport = (units.viewport.0 as f64, units.viewport.1 as f64);
     let none = Defs::default();
-    let l = Lower { gradients: HashMap::new(), ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), context: RefCell::new(None), outer: Cell::new(None), unstyled: Cell::new(!shown), last_linear: Cell::new(None), defs: &none, svg: std::ptr::null(), ctm: Cell::new(Affine::IDENTITY), fixed: false };
+    let l = Lower { gradients: HashMap::new(), ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), context: RefCell::new(None), outer: Cell::new(None), unstyled: Cell::new(!shown), last_linear: Cell::new(None), defs: &none, svg: std::ptr::null(), ctm: Cell::new(Affine::IDENTITY), fixed: false, measuring: false };
     let out = l.filter(&format!("url(#{id})"), &p, viewport, own, drawn)?;
     Ok((out, l.last_linear.get()))
 }
@@ -3031,6 +3063,7 @@ fn initial(color: Rgba) -> Paints {
         color,
         anchor: "start".into(),
         baseline: "auto".into(),
+        preserve: false,
     }
 }
 
@@ -3050,11 +3083,98 @@ pub fn lower(el: &Element, b: Rect, color: Rgba, style: &super::style::HashMap<S
     let viewport = view_box(el).map_or((b.width(), b.height()), |v| (v.2, v.3));
     let fitted = fit(el, b.width(), b.height());
     let outer = (fitted.determinant().abs() > 1e-12).then(|| fitted.inverse().transform_rect_bbox(Rect::new(0.0, 0.0, b.width(), b.height())));
-    let l = Lower { gradients, ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), context: RefCell::new(None), outer: Cell::new(outer), unstyled: Cell::new(false), last_linear: Cell::new(None), defs, svg: el, ctm: Cell::new(linear(fitted)), fixed: has_fixed_strokes(el) };
+    let l = Lower { gradients, ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), context: RefCell::new(None), outer: Cell::new(outer), unstyled: Cell::new(false), last_linear: Cell::new(None), defs, svg: el, ctm: Cell::new(linear(fitted)), fixed: has_fixed_strokes(el), measuring: false };
     let mut out = Vec::new();
     l.element(&root, &p, viewport, &mut out)?;
     let place = Affine::translate((b.x0, b.y0)) * fitted;
     Ok(vec![Node::Group(Group { matrix: Some(place.as_coeffs()), ..plain(out) })])
+}
+
+/// What getComputedTextLength() gives each `<text>` in `el` (a shown
+/// `<svg>`'s styled copy) that is numbered for measuring (`Element::i`):
+/// the advance of its characters, letter and word spacing in, where they
+/// are placed left out. Wherever it is, in `<defs>` too, as Chromium
+/// measures it (lottie-web measures its fonts with a `<text>` there); one
+/// not shown has none.
+pub fn text_lengths(el: &Element, color: Rgba, style: &super::style::HashMap<String, String>, units: css::Units, text: &mut Text, defs: &Defs, out: &mut Vec<(u32, f64)>) -> Result<(), String> {
+    if !has_numbered_text(el) {
+        return Ok(());
+    }
+    let mut ids = HashMap::new();
+    collect_ids(&el.c, &mut ids);
+    let p = initial(color);
+    let root = rooted(el, style);
+    let viewport = view_box(el).map_or((300.0, 150.0), |v| (v.2, v.3));
+    let l = Lower { gradients: HashMap::new(), ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), context: RefCell::new(None), outer: Cell::new(None), unstyled: Cell::new(false), last_linear: Cell::new(None), defs, svg: el, ctm: Cell::new(Affine::IDENTITY), fixed: false, measuring: true };
+    let p = l.paints(&root, &p, viewport)?;
+    l.text_lengths(&root, &p, viewport, out)
+}
+
+fn has_numbered_text(el: &Element) -> bool {
+    el.c.iter().any(|c| matches!(c, DomNode::Element(c) if (c.t == "text" && c.i.is_some()) || has_numbered_text(c)))
+}
+
+impl Lower<'_, '_> {
+    fn text_lengths(&self, el: &Element, p: &Paints, viewport: (f64, f64), out: &mut Vec<(u32, f64)>) -> Result<(), String> {
+        for c in &el.c {
+            let DomNode::Element(c) = c else { continue };
+            if prop(c, "display").as_deref() == Some("none") {
+                continue;
+            }
+            let inner = self.paints(c, p, viewport)?;
+            if c.t == "text" {
+                if let Some(i) = c.i {
+                    out.push((i, self.text_length(c, &inner, viewport).map_err(|e| format!("{e}, measuring {}", super::describe(c)))?));
+                }
+            } else {
+                self.text_lengths(c, &inner, viewport, out)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn text_length(&self, el: &Element, p: &Paints, viewport: (f64, f64)) -> Result<f64, String> {
+        let font = Font::of(el)?;
+        let mut pieces = vec![Piece { spans: Vec::new(), x: None, y: None, dx: 0.0, dy: 0.0, anchor: p.anchor.clone() }];
+        let mut space = true;
+        self.spans(el, p, &font, viewport, &mut pieces, &mut space)?;
+        if let Some(last) = pieces.iter_mut().rev().flat_map(|piece| piece.spans.iter_mut().rev()).find(|s| !s.text.is_empty())
+            && last.text.ends_with(' ')
+            && space
+        {
+            last.text.pop();
+        }
+        let mut text = self.text.borrow_mut();
+        let node = TextNode {
+            text: String::new(),
+            stretch: Some(font.stretch),
+            x: 0.0,
+            y: 0.0,
+            size: font.size,
+            weight: font.weight,
+            font: Some(font.family.clone()),
+            color: None,
+            align: Some("left".into()),
+            max_width: None,
+            letter_spacing: font.letter_spacing,
+            line_height: None,
+            leading: None,
+            italic: font.italic,
+            opacity: 1.0,
+            blurred: false,
+            spans: Vec::new(),
+            clamp: None,
+            ellipsis: None,
+            indent: None,
+            wrap: Default::default(),
+            inlines: Vec::new(),
+            upright: None,
+            words: false,
+        };
+        // Each piece's width in 1/64 px, rounded up (Blink's LayoutUnit,
+        // measured: 322.3633 is 322.375).
+        Ok(pieces.into_iter().filter(|piece| !piece.empty()).map(|piece| (text.advance(&TextNode { spans: piece.spans, ..node.clone() }) * 64.0).ceil() / 64.0).sum())
+    }
 }
 
 /// An `<svg>` as the group its children are drawn in: the painting
@@ -3086,6 +3206,13 @@ fn rooted(el: &Element, style: &super::style::HashMap<String, String>) -> Elemen
         }
     }
     root
+}
+
+/// Nothing drawn over `r`: what a filter that fills its region is given
+/// to cover it (the effects work on the pixels their layer covers).
+pub fn region_rect(r: Rect) -> Node {
+    let style = Style { fill: None, stroke: None, stroke_width: 1.0, opacity: 1.0, cap: None, join: None, miter: None, dash: None, dash_offset: 0.0, even_odd: false, blur: 0.0 };
+    Node::Rect { x: r.x0, y: r.y0, width: r.width(), height: r.height(), radius: 0.0, radii: None, style }
 }
 
 #[cfg(test)]
@@ -3590,9 +3717,19 @@ mod tests {
         // Identity everywhere is no effect.
         let nodes = with(r#"{"t":"feFuncR","a":{"type":"identity"}}"#).unwrap();
         assert!(matches!(effects(&nodes).unwrap().0.effects[..], [Effect::Blur { .. }]));
-        // What makes transparent pixels visible fills the region in Chromium.
+        // What makes transparent pixels visible fills the region in
+        // Chromium: the layer is given nothing drawn over it, to work on.
+        // After a blur it would need the blur's edge filled too: an error.
         let e = with(r#"{"t":"feFuncA","a":{"type":"linear","slope":1,"intercept":0.5}}"#).err().unwrap();
         assert!(e.contains("transparent"), "{e}");
+        // lottie-web's inverted matte: alpha made 1 less itself.
+        let inverted = r##"{"t":"svg","c":[{"t":"filter","a":{"id":"f"},"c":[{"t":"feComponentTransfer","c":[{"t":"feFuncA","a":{"type":"table","tableValues":"1.0 0.0"}}]}]},{"t":"rect","a":{"width":10,"height":10,"filter":"url(#f)"}}]}"##;
+        let nodes = draw(inverted).unwrap();
+        let (g, clip) = effects(&nodes).unwrap();
+        assert!(matches!(&g.effects[..], [Effect::Table { .. }]), "{:?}", g.effects);
+        let Node::Group(cut) = &g.children[0] else { panic!("{:?}", g.children[0]) };
+        assert!(matches!(&cut.children[0], Node::Rect { x: -1.0, y: -1.0, width, style, .. } if (width - 12.0).abs() < 1e-9 && style.fill.is_none()), "{:?}", cut.children[0]);
+        assert!([clip, cut.clip.as_ref()].iter().all(|c| c.is_some_and(|c| c.x == -1.0 && (c.width - 12.0).abs() < 1e-9)));
         let e = with(r#"{"t":"feFuncR","a":{"type":"wobble"}}"#).err().unwrap();
         assert!(e.contains("type=\"wobble\""), "{e}");
     }
@@ -3755,6 +3892,31 @@ mod tests {
         // Each character placed on its own still stops.
         let json = format!(r##"{{"t":"svg","c":[{{"t":"text","s":{{{font}}},"c":[{{"t":"tspan","a":{{"x":"1 2"}},"s":{{{font}}},"c":["ab"]}}]}}]}}"##);
         assert!(draw(&json).unwrap_err().contains("each character"));
+    }
+
+    #[test]
+    fn xml_space_preserve_keeps_white_space() {
+        // On a <text> or <tspan>, inherited by what is in it; tabs and
+        // line breaks are spaces. On a <g> it is nothing (Blink takes it
+        // only from text's own elements).
+        let font = r#""ngm:font":{"family":"Arial","size":20,"weight":400}"#;
+        let line = |outer: &str, inner: &str| {
+            let json = format!(
+                r##"{{"t":"svg","c":[{{"t":"g","a":{{{outer}}},"c":[{{"t":"text","a":{{"y":20{inner}}},"s":{{{font}}},"c":[" a  b\t",{{"t":"tspan","s":{{{font}}},"c":["c\n "]}},{{"t":"tspan","a":{{"xmlSpace":"default"}},"s":{{{font}}},"c":["  d  "]}}]}}]}}]}}"##
+            );
+            let nodes = draw(&json).unwrap();
+            fn text(nodes: &[Node]) -> Option<&TextNode> {
+                nodes.iter().find_map(|n| match n {
+                    Node::Text(t) => Some(t),
+                    Node::Group(g) => text(&g.children),
+                    _ => None,
+                })
+            }
+            text(&nodes).unwrap().runs().iter().map(|s| s.text.clone()).collect::<String>()
+        };
+        assert_eq!(line("", r#","xmlSpace":"preserve""#), " a  b c   d");
+        assert_eq!(line(r#""xmlSpace":"preserve""#, ""), "a b c d");
+        assert_eq!(line("", ""), "a b c d");
     }
 
     #[test]

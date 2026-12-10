@@ -1823,6 +1823,8 @@ pub struct Measured {
 thread_local! {
     /// Whether a page measured carries each box's computed style.
     pub static STYLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether it carries the lengths of the text in its `<svg>`s.
+    pub static TEXTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A page measured: its numbered elements' boxes, and those with none,
@@ -1833,6 +1835,10 @@ pub struct Page {
     pub boxes: Vec<Measured>,
     pub none: Vec<u32>,
     pub contents: Vec<u32>,
+    /// What getComputedTextLength() gives each numbered `<text>` in a
+    /// shown `<svg>`, when asked for (`TEXTS`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub texts: Vec<(u32, f64)>,
 }
 
 /// An inline element's box on each line it is on, in the text's parent's
@@ -1999,6 +2005,19 @@ impl Lowering<'_, '_> {
 
     /// The boxes of the page's numbered elements (`Measured`), the
     /// numbered inline elements of each run of text given by its item.
+    /// The lengths of the text in the page's `<svg>`s that are shown
+    /// (`svg::text_lengths`).
+    pub fn text_lengths(&mut self) -> Result<Vec<(u32, f64)>, String> {
+        let mut out = Vec::new();
+        for item in self.items {
+            if let Kind::Svg(el, _) = &item.kind {
+                let s = &item.style;
+                svg::text_lengths(el, s.color, &s.decls, s.units(self.viewport), self.text, self.defs, &mut out).map_err(|e| format!("{e} in {}", super::describe(el)))?;
+            }
+        }
+        Ok(out)
+    }
+
     pub fn measure(&mut self, top: &[usize], inlines: &HashMap<usize, Vec<(usize, u32, Rc<Computed>)>>) -> Result<Vec<Measured>, String> {
         let mut out = Vec::new();
         for &i in top {
@@ -2537,7 +2556,11 @@ impl Lowering<'_, '_> {
             // The region cuts what comes out; what goes in is the whole
             // box (measured: a blur at the region's edge takes in what is
             // outside it, where in an <svg> the input is cut too).
-            svg::Filtered::By { effects, linear, region } => {
+            svg::Filtered::By { effects, linear, region, fills } => {
+                let mut children = children;
+                if let (true, Some(r)) = (fills, region) {
+                    children.insert(0, svg::region_rect(r));
+                }
                 let mut inner = group(children);
                 inner.effects = effects;
                 inner.linear = linear;
