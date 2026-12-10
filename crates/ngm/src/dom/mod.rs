@@ -680,8 +680,8 @@ impl<'d> Builder<'d, '_> {
         }
         // A link is one with somewhere to go.
         let tag = if el.t == "a" && el.attr("href").is_none() { "span" } else { el.t.as_str() };
-        let key = (Rc::as_ptr(parent) as usize, slot);
-        if let Some(style) = MEMO.with(|m| m.borrow_mut().find(key, tag, &own, self.viewport)) {
+        let key = (MEMO.with(|m| m.borrow().place(parent)), slot);
+        if let Some(style) = MEMO.with(|m| m.borrow_mut().find(key, tag, &own, self.viewport, parent)) {
             // Its declarations passed with this parent; what the element
             // itself is (a form control, a generated first line) may not.
             if style.display != Show::None {
@@ -690,7 +690,7 @@ impl<'d> Builder<'d, '_> {
             return Ok(style);
         }
         let style = Rc::new(self.checked(el, Computed::of(parent, tag, &own, self.viewport), &own, parent)?);
-        MEMO.with(|m| m.borrow_mut().keep(key, Kept { _parent: parent.clone(), tag: tag.to_string(), own, viewport: self.viewport, style: style.clone() }));
+        MEMO.with(|m| m.borrow_mut().keep(key, Kept { parent: parent.clone(), tag: tag.to_string(), own, viewport: self.viewport, style: style.clone() }));
         Ok(style)
     }
 
@@ -1978,16 +1978,20 @@ fn measure_natural(known: Size<Option<f32>>, w: f32, h: f32) -> Size<f32> {
 /// work; under an element that changes, nothing is kept.
 #[derive(Default)]
 struct Memo {
-    last: FxHashMap<(usize, usize), Kept>,
-    now: FxHashMap<(usize, usize), Kept>,
+    /// By where the element is: its parent's place and which child it is.
+    last: FxHashMap<(u64, usize), Kept>,
+    now: FxHashMap<(u64, usize), Kept>,
+    /// This frame's styles' places, by their addresses: the place a
+    /// parent's style is at, for its children's keys.
+    places: FxHashMap<usize, u64>,
     /// The body's style, from html's and body's declarations and the
     /// viewport.
     page: Option<([Vec<(String, String)>; 2], (f32, f32), Rc<Computed>)>,
 }
 
 struct Kept {
-    /// Held so that no other style takes its address, which is the key.
-    _parent: Rc<Computed>,
+    /// The parent's style it was made under (or one alike for it).
+    parent: Rc<Computed>,
     tag: String,
     own: Vec<(String, String)>,
     viewport: (f32, f32),
@@ -2003,23 +2007,45 @@ thread_local! {
 impl Memo {
     fn next_frame(&mut self) {
         self.last = std::mem::take(&mut self.now);
+        self.places.clear();
+    }
+
+    /// Where the element whose style is `style` is, for its children's
+    /// keys: the same place from frame to frame. A style not placed (the
+    /// body's) is its address.
+    fn place(&self, style: &Rc<Computed>) -> u64 {
+        let at = Rc::as_ptr(style) as usize;
+        self.places.get(&at).copied().unwrap_or(at as u64)
     }
 
     /// The style kept for `key` (this frame's, else the last's), if it
-    /// came from the same tag, declarations and viewport.
-    fn find(&mut self, key: (usize, usize), tag: &str, own: &[(String, String)], viewport: (f32, f32)) -> Option<Rc<Computed>> {
-        let same = |k: &Kept| k.tag == tag && k.viewport == viewport && k.own == own;
+    /// came from the same tag, declarations and viewport, under a parent
+    /// whose style is alike for it (`Computed::inherits_alike`): a box
+    /// that moves or fades each frame doesn't make what is in it styled
+    /// again.
+    fn find(&mut self, key: (u64, usize), tag: &str, own: &[(String, String)], viewport: (f32, f32), parent: &Rc<Computed>) -> Option<Rc<Computed>> {
+        let same = |k: &Kept| k.tag == tag && k.viewport == viewport && k.own == own && (Rc::ptr_eq(&k.parent, parent) || k.parent.inherits_alike(parent));
         if let Some(k) = self.now.get(&key) {
             return same(k).then(|| k.style.clone());
         }
-        let k = self.last.remove(&key).filter(same)?;
+        let mut k = self.last.remove(&key).filter(same)?;
+        k.parent = parent.clone();
         let style = k.style.clone();
+        self.placed(&style, key);
         self.now.insert(key, k);
         Some(style)
     }
 
-    fn keep(&mut self, key: (usize, usize), kept: Kept) {
+    fn keep(&mut self, key: (u64, usize), kept: Kept) {
+        self.placed(&kept.style, key);
         self.now.insert(key, kept);
+    }
+
+    fn placed(&mut self, style: &Rc<Computed>, key: (u64, usize)) {
+        use std::hash::{BuildHasher, Hash, Hasher};
+        let mut h = rustc_hash::FxBuildHasher.build_hasher();
+        key.hash(&mut h);
+        self.places.insert(Rc::as_ptr(style) as usize, h.finish());
     }
 
     /// The body's style kept, if it came from the same declarations,

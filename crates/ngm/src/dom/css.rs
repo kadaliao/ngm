@@ -960,7 +960,7 @@ pub fn image(s: &str) -> Option<Image> {
 
 // ---------------------------------------------------------------- shadows
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Shadow {
     pub x: Length,
     pub y: Length,

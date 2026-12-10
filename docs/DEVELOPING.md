@@ -1550,12 +1550,19 @@ machine are noise: look at `uptime` first.
   glyphs).
 - **Styles are kept from frame to frame** (`dom::Memo`): an element whose
   tag, declarations (inline and from the sheets) and viewport are as in
-  the frame before, under the same parent's style (the same `Rc`, kept
-  too), gets the style it had. Under an element that changes, nothing
-  is kept, so it spares 4 to 8% of a render where the page mostly stands
-  still and nothing in Dense. Single stills can't show it wrong: it was
-  checked by rendering every bench composition whole, with and without
-  it, every frame's display list the same; a test lowers frames in turn.
+  the frame before, in the same place (its parent's place, which child
+  it is), under a parent whose style is alike for it
+  (`Computed::inherits_alike`: what it inherits, and `display`, which
+  the checks read; not the parent's transform, opacity or other
+  declarations of its own), gets the style it had. Keyed by the
+  parent's style itself, a box that moved or faded each frame had all
+  in it styled again, and nothing was kept in Dense; now its cards'
+  insides are (6% of its CPU time). Single stills can't show it wrong:
+  it was checked by rendering every bench composition whole, with and
+  without it, every frame's display list the same, then (December 2026)
+  every frame within what two runs of one build differ by (the GPU's
+  atomics put a few pixels a level or more off); a test lowers frames
+  in turn.
 - **`<OffthreadVideo>`'s frames are swscale's**, measured: Remotion's
   process makes them RGB as ffmpeg's swscale does with nearest chroma and
   accurate rounding (`flags=neighbor+accurate_rnd`), and Chromium draws

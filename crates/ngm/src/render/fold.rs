@@ -76,15 +76,20 @@ fn any_foldable(nodes: &[Node]) -> bool {
 
 /// The frame with its groups' color filters folded, or None if it has
 /// none. Unless `exact`, into the colors drawn where they can be.
-pub fn fold(nodes: &[Node], exact: bool) -> Option<Vec<Node>> {
-    any_foldable(nodes).then(|| nodes.iter().map(|n| fold_node(n, exact)).collect())
+pub fn fold(nodes: &mut [Node], exact: bool) {
+    if any_foldable(nodes) {
+        for n in nodes {
+            fold_node(n, exact);
+        }
+    }
 }
 
-fn fold_node(n: &Node, exact: bool) -> Node {
-    let Node::Group(g) = n else { return n.clone() };
-    let mut g = g.clone();
-    g.children = g.children.iter().map(|n| fold_node(n, exact)).collect();
-    if foldable(&g) {
+fn fold_node(n: &mut Node, exact: bool) {
+    let Node::Group(g) = n else { return };
+    for n in &mut g.children {
+        fold_node(n, exact);
+    }
+    if foldable(g) {
         // Chromium (Skia) clamps after each color filter: a step each,
         // but for matrices after one that keeps colors in range, and
         // tables after tables, which compose exactly.
@@ -134,7 +139,6 @@ fn fold_node(n: &Node, exact: bool) -> Node {
             _ => g.colors = steps,
         }
     }
-    Node::Group(g)
 }
 
 /// Whether a matrix on these nodes, drawn, is the matrix on their colors:
@@ -338,6 +342,15 @@ fn recolor(nodes: &mut [Node], ms: &[[f64; 13]]) {
 
 #[cfg(test)]
 mod tests {
+    /// `fold` on a copy, None where nothing folds.
+    fn folded(nodes: &[Node], exact: bool) -> Option<Vec<Node>> {
+        let mut nodes = nodes.to_vec();
+        any_foldable(&nodes).then(|| {
+            fold(&mut nodes, exact);
+            nodes
+        })
+    }
+
     use super::*;
 
     #[test]
@@ -346,7 +359,7 @@ mod tests {
                                               {"k":"color","matrix":[1,0,0,0.25, 0,1,0,0, 0,0,1,0]}],
             "children":[{"k":"image","src":"a.png","x":0,"y":0,"width":1,"height":1}]}]"##;
         let nodes: Vec<Node> = serde_json::from_str(json).unwrap();
-        let folded = fold(&nodes, true).unwrap();
+        let folded = folded(&nodes, true).unwrap();
         let Node::Group(g) = &folded[0] else { panic!() };
         assert!(g.effects.is_empty());
         assert_eq!(g.opacity, 1.0);
@@ -363,7 +376,7 @@ mod tests {
                                               {"k":"color","matrix":[1,0,0,0.25, 0,1,0,0, 0,0,1,0]}],
             "children":[]}]"##;
         let nodes: Vec<Node> = serde_json::from_str(json).unwrap();
-        let Node::Group(g) = &fold(&nodes, true).unwrap()[0] else { panic!() };
+        let Node::Group(g) = &folded(&nodes, true).unwrap()[0] else { panic!() };
         assert_eq!(g.colors.len(), 2);
         assert_eq!(g.colors[1], ColorStep::Matrix([0.5, 0.0, 0.0, 0.25, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 1.0]));
     }
@@ -375,7 +388,7 @@ mod tests {
                                               {"k":"table","rgb":{"type":"linear","slope":0.7,"intercept":0}}],
             "children":[]}]"##;
         let nodes: Vec<Node> = serde_json::from_str(json).unwrap();
-        let Node::Group(g) = &fold(&nodes, true).unwrap()[0] else { panic!() };
+        let Node::Group(g) = &folded(&nodes, true).unwrap()[0] else { panic!() };
         let [ColorStep::Table { rgb: Some(t), alpha: None }] = &g.colors[..] else { panic!("{:?}", g.colors) };
         // 0 → 76 (255 × 0.3, truncated) → 53 (0.7 × 76 = 53.2).
         assert_eq!((t[0], t[255]), (53, 124));
@@ -389,7 +402,7 @@ mod tests {
         let json = r##"[{"k":"group","linear":true,"effects":[{"k":"color","matrix":[0.5,0,0,0, 0,0.5,0,0, 0,0,0.5,0]}],
             "children":[]}]"##;
         let nodes: Vec<Node> = serde_json::from_str(json).unwrap();
-        assert!(fold(&nodes, true).is_none());
+        assert!(folded(&nodes, true).is_none());
     }
 
     #[test]
@@ -398,14 +411,14 @@ mod tests {
             "children":[{"k":"rect","x":0,"y":0,"width":1,"height":1,"fill":"#ffffff"},
                         {"k":"group","effects":[{"k":"shadow","blur":4,"color":"#ff0000"}],"children":[]}]}]"##;
         let nodes: Vec<Node> = serde_json::from_str(json).unwrap();
-        let Node::Group(g) = &fold(&nodes, false).unwrap()[0] else { panic!() };
+        let Node::Group(g) = &folded(&nodes, false).unwrap()[0] else { panic!() };
         assert!(g.effects.is_empty() && g.colors.is_empty());
         assert_eq!(g.opacity, 0.5);
         let Node::Rect { style, .. } = &g.children[0] else { panic!() };
         assert!(matches!(&style.fill, Some(Paint::Color(c)) if c == "#808080ff"));
         let Node::Group(inner) = &g.children[1] else { panic!() };
         assert!(matches!(&inner.effects[0], Effect::Shadow { color, .. } if color == "#800000ff"));
-        let Node::Group(g) = &fold(&nodes, true).unwrap()[0] else { panic!() };
+        let Node::Group(g) = &folded(&nodes, true).unwrap()[0] else { panic!() };
         assert_eq!(g.colors.len(), 1);
         // A matrix that takes a gradient past white: stops where blue
         // (a third along) and red (seven eighths) reach it, so it is the
@@ -413,7 +426,7 @@ mod tests {
         let json = r##"[{"k":"group","effects":[{"k":"color","matrix":[1.3,0,0,0, 0,1.3,0,0, 0,0,1.3,0]}],
             "children":[{"k":"rect","x":0,"y":0,"width":1,"height":1,"fill":{"linear":[0,0,1,0],"stops":[[0,"#2563eb"],[1,"#db2777"]]}}]}]"##;
         let nodes: Vec<Node> = serde_json::from_str(json).unwrap();
-        let Node::Group(g) = &fold(&nodes, false).unwrap()[0] else { panic!() };
+        let Node::Group(g) = &folded(&nodes, false).unwrap()[0] else { panic!() };
         assert!(g.colors.is_empty());
         let Node::Rect { style, .. } = &g.children[0] else { panic!() };
         let Some(Paint::Linear { stops, .. }) = &style.fill else { panic!() };
@@ -424,7 +437,7 @@ mod tests {
         let json = r##"[{"k":"group","effects":[{"k":"color","matrix":[1.3,0,0,0, 0,1.3,0,0, 0,0,1.3,0]}],
             "children":[{"k":"rect","x":0,"y":0,"width":1,"height":1,"fill":"#ffffff"}]}]"##;
         let nodes: Vec<Node> = serde_json::from_str(json).unwrap();
-        let Node::Group(g) = &fold(&nodes, false).unwrap()[0] else { panic!() };
+        let Node::Group(g) = &folded(&nodes, false).unwrap()[0] else { panic!() };
         assert_eq!(g.colors.len(), 1);
     }
 
@@ -433,7 +446,7 @@ mod tests {
         for child in [r##"{"k":"image","src":"a.png","x":0,"y":0,"width":1,"height":1}"##, r##"{"k":"group","blend":"multiply","children":[]}"##] {
             let json = format!(r##"[{{"k":"group","effects":[{{"k":"color","matrix":[0.5,0,0,0, 0,0.5,0,0, 0,0,0.5,0]}}],"children":[{child}]}}]"##);
             let nodes: Vec<Node> = serde_json::from_str(&json).unwrap();
-            let Node::Group(g) = &fold(&nodes, false).unwrap()[0] else { panic!() };
+            let Node::Group(g) = &folded(&nodes, false).unwrap()[0] else { panic!() };
             assert_eq!(g.colors.len(), 1, "{child}");
         }
     }

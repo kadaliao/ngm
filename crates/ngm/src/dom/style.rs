@@ -1305,6 +1305,106 @@ fn feature_settings(v: &str) -> Vec<(String, u32)> {
 }
 
 impl Computed {
+    /// Whether a child styled under `self` comes out the same under
+    /// `other`: all a child reads of its parent's style is alike (what is
+    /// inherited, and `display`, which the checks read). Its declarations,
+    /// opacity, z-index and whether it is positioned or atomic are its own.
+    /// A field added to `Computed` has to be placed here.
+    pub fn inherits_alike(&self, other: &Computed) -> bool {
+        let Computed {
+            decls: _,
+            atomic: _,
+            positioned: _,
+            z_index: _,
+            opacity: _,
+            vars,
+            registry,
+            root_font_size,
+            display,
+            visible,
+            pixelated,
+            color,
+            font_family,
+            font_size,
+            monospace,
+            font_keyword,
+            font_basis,
+            font_weight,
+            italic,
+            line_height,
+            leading,
+            letter_spacing,
+            word_spacing,
+            breaks,
+            break_word,
+            indent,
+            wrap_style,
+            hyphens,
+            quotes,
+            text_align,
+            text_transform,
+            writing,
+            orientation,
+            spacing_trim,
+            white_space,
+            text_shadows,
+            list_style,
+            decorations,
+            underline_offset,
+            skip_ink,
+            text_fill,
+            font_variants,
+            font_variations,
+            font_stretch,
+            stroke_width,
+            stroke_color,
+            stroke_first,
+        } = self;
+        let o = other;
+        (Rc::ptr_eq(vars, &o.vars) || vars == &o.vars)
+            && (Arc::ptr_eq(registry, &o.registry) || registry == &o.registry)
+            && *root_font_size == o.root_font_size
+            && *display == o.display
+            && *visible == o.visible
+            && *pixelated == o.pixelated
+            && *color == o.color
+            && *font_family == o.font_family
+            && *font_size == o.font_size
+            && *monospace == o.monospace
+            && *font_keyword == o.font_keyword
+            && *font_basis == o.font_basis
+            && *font_weight == o.font_weight
+            && *italic == o.italic
+            && *line_height == o.line_height
+            && *leading == o.leading
+            && *letter_spacing == o.letter_spacing
+            && *word_spacing == o.word_spacing
+            && *breaks == o.breaks
+            && *break_word == o.break_word
+            && *indent == o.indent
+            && *wrap_style == o.wrap_style
+            && *hyphens == o.hyphens
+            && *quotes == o.quotes
+            && *text_align == o.text_align
+            && *text_transform == o.text_transform
+            && *writing == o.writing
+            && *orientation == o.orientation
+            && *spacing_trim == o.spacing_trim
+            && *white_space == o.white_space
+            && *text_shadows == o.text_shadows
+            && *list_style == o.list_style
+            && *decorations == o.decorations
+            && *underline_offset == o.underline_offset
+            && *skip_ink == o.skip_ink
+            && *text_fill == o.text_fill
+            && *font_variants == o.font_variants
+            && *font_variations == o.font_variations
+            && *font_stretch == o.font_stretch
+            && *stroke_width == o.stroke_width
+            && *stroke_color == o.stroke_color
+            && *stroke_first == o.stroke_first
+    }
+
     /// The style of the root, before any element: the browser's.
     pub fn root() -> Computed {
         Computed::root_with(Arc::default())
@@ -1450,7 +1550,7 @@ impl Computed {
         let get = |k: &str| decls.get(k).map(String::as_str).filter(|v| *v != "inherit" && *v != "unset");
         // `initial` on an inherited property is the browser's own value.
         let initial = Computed::root();
-        let parent = &if own.iter().any(|(_, v)| v == "initial") {
+        let parent_or_initial: std::borrow::Cow<Computed> = if own.iter().any(|(_, v)| v == "initial") {
             let mut p = parent.clone();
             for (k, v) in own {
                 if v != "initial" {
@@ -1488,10 +1588,11 @@ impl Computed {
                     _ => {}
                 }
             }
-            p
+            std::borrow::Cow::Owned(p)
         } else {
-            parent.clone()
+            std::borrow::Cow::Borrowed(parent)
         };
+        let parent: &Computed = &parent_or_initial;
         let get = |k: &str| get(k).filter(|v| *v != "initial");
         let monospace = get("fontFamily").map_or(parent.monospace, |f| matches!(css::split(f, ',').as_slice(), [one] if one.trim().eq_ignore_ascii_case("monospace")));
         // Sizes from keywords are smaller in monospace (Chromium's

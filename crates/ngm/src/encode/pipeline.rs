@@ -197,10 +197,12 @@ impl Drawer {
                 cues.lock().unwrap().extend(list);
             }
         }
-        Ok(match result {
+        let mut nodes = match result {
             Frame::Nodes(nodes) => nodes,
             Frame::Dom(dom) => dom::lower(&dom, &mut self.painter.text, &self.assets, &self.styles, self.size.0, self.size.1).map_err(|e| format!("frame {frame}: {e}"))?,
-        })
+        };
+        self.painter.prepare(&mut nodes);
+        Ok(nodes)
     }
 
     fn planes(&mut self, buffer: ffi::CVPixelBufferRef, w: u32, h: u32) -> Result<u32, String> {

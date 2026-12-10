@@ -1194,7 +1194,17 @@ impl Painter {
         self.tiers[i] = Some(Tier { _source: source, source_view, image });
     }
 
-    /// Draws frame `nodes` into `frame_view`, waiting for the GPU to see
+    /// Makes a frame's nodes what is drawn, once before it is drawn (as
+    /// often as Vello needs): displacements on turned boxes drawn flat and
+    /// warped, color filters folded into the colors where they can be.
+    pub fn prepare(&self, nodes: &mut Vec<Node>) {
+        if let Some(turned) = turned_displacements(nodes, Affine::IDENTITY) {
+            *nodes = turned;
+        }
+        fold::fold(nodes, self.exact);
+    }
+
+    /// Draws frame `nodes` (`prepare`d) into `frame_view`, waiting for the GPU to see
     /// that Vello had room enough (`verified`).
     pub fn draw(&mut self, nodes: &[Node]) -> Result<(), String> {
         for _ in 0..8 {
@@ -1222,10 +1232,6 @@ impl Painter {
     /// level: the innermost layers are drawn and worked on first, and
     /// their results are drawn into the layers around them.
     pub fn draw_unchecked(&mut self, nodes: &[Node]) -> Result<(), String> {
-        let turned = turned_displacements(nodes, Affine::IDENTITY);
-        let nodes = turned.as_deref().unwrap_or(nodes);
-        let folded = fold::fold(nodes, self.exact);
-        let nodes = folded.as_deref().unwrap_or(nodes);
         let mut layers = Vec::new();
         let frame = Rect::new(0.0, 0.0, self.width as f64, self.height as f64);
         self.measure(nodes, Affine::IDENTITY, frame, 0, &mut layers)?;
