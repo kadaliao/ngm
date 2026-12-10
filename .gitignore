@@ -5,4 +5,5 @@ target/
 node_modules/
 out/
 !bench/remotion/public/*.png
+!docs/images/*.png
 __pycache__/
