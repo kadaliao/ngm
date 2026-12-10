@@ -64,8 +64,10 @@ pixel. The current difference for each is in
   block as in a browser; `z-index` and stacking contexts, painted in a
   browser's order.
 - Margins, padding, borders, `box-sizing`; sizes by content
-  (`min-content`, `max-content`, `fit-content`, `stretch`), `min-` and
-  `max-` sizes, `aspect-ratio`; `display: none` and `contents`.
+  (`min-content`, `max-content`, `fit-content`, `stretch`), in `min-width`
+  and `max-width` too, `min-` and `max-` sizes, `aspect-ratio`; `min()`,
+  `max()`, `clamp()` and `calc()` in all of them; `display: none` and
+  `contents`.
 - `inline-block`, `inline-flex` and pictures standing in lines of text, with
   `vertical-align`.
 - Tables, as `<table>` or `display: table` and the rest: column widths by
@@ -291,7 +293,7 @@ core API and doesn't follow it further. None is drawn wrong instead.
 - On an inline element: `box-shadow`, a relative offset in percentages,
   an absolutely positioned element inside a relatively positioned one.
 - Hyphenation (a line broken at a soft hyphen, `hyphens: auto`);
-  `min-content` and other keywords in `min-` and `max-` sizes.
+  `min-content` and other keywords in `min-height` and `max-height`.
 - Pictures in `content`, `::first-line`, a floated `::first-letter` (a
   drop cap), `initial-letter`; list markers
   and counters in other counter styles (armenian, cjk…), list markers

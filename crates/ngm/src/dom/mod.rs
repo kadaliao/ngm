@@ -614,6 +614,9 @@ struct Builder<'d, 'a> {
     letter_text: RefCell<HashMap<usize, String>>,
     /// The tables, as laid out in their grids (`table.rs`).
     tables: Vec<table::Table>,
+    /// Boxes whose least or greatest width is sized by what they hold
+    /// (`min-width: max-content`…), by their item: `size_limits`.
+    limits: Vec<usize>,
     /// The table cell being made, by its element: one a table holds.
     cell_of_table: Option<*const Element>,
 }
@@ -1630,6 +1633,9 @@ impl<'d> Builder<'d, '_> {
             _ => (Kind::Box, None),
         };
         let i = self.items.len();
+        if ["minWidth", "maxWidth"].iter().any(|k| style.get(k).is_some_and(|v| size_keyword(v).is_some())) {
+            self.limits.push(i);
+        }
         let vertical = style.writing.vertical() && matches!(kind, Kind::Box);
         if vertical {
             if matches!(style.display, Show::Flex | Show::Grid) {
@@ -2338,6 +2344,7 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
         letters: RefCell::default(),
         letter_text: RefCell::default(),
         tables: Vec::new(),
+        limits: Vec::new(),
         cell_of_table: None,
     };
     b.taffy.disable_rounding();
@@ -2392,14 +2399,26 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
     // shrink-to-fit, for a line wide enough).
     // Tables' columns are sized from what their cells hold before the
     // page too, in the same order: a table in a box in a line, or a box
-    // in a line in a table, is ready before what holds it.
+    // in a line in a table, is ready before what holds it. So are least
+    // and greatest widths sized by content, after a table's columns.
     let mut order: Vec<usize> = (0..b.atomics.len()).collect();
     order.sort_by_key(|&k| std::cmp::Reverse(b.atomics[k].2));
-    let mut ready: Vec<(usize, u8, usize)> = b.atomics.iter().enumerate().map(|(k, a)| (a.2, 1, k)).chain(b.tables.iter().enumerate().map(|(t, table)| (table.item, 0, t))).collect();
+    let mut ready: Vec<(usize, u8, usize)> = b
+        .atomics
+        .iter()
+        .enumerate()
+        .map(|(k, a)| (a.2, 2, k))
+        .chain(b.tables.iter().enumerate().map(|(t, table)| (table.item, 0, t)))
+        .chain(b.limits.iter().map(|&i| (i, 1, i)))
+        .collect();
     ready.sort_by_key(|&(item, kind, _)| (std::cmp::Reverse(item), kind));
     for &(_, kind, k) in &ready {
         if kind == 0 {
             b.size_table(text, k)?;
+            continue;
+        }
+        if kind == 1 {
+            b.size_limits(text, k)?;
             continue;
         }
         let (t, span, a) = b.atomics[k];
@@ -2693,6 +2712,78 @@ fn places(b: &Builder, top: &[usize], boxes: &HashMap<usize, (f32, f32)>, shift:
 /// Lays out item `a`, a box standing in a line of text, on its own within
 /// `room` (and `tall`, the height of the block the line is in, if known):
 /// its size and baseline, for the line.
+/// The sizing keywords `min-width` and `max-width` can be.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum SizeKeyword {
+    MinContent,
+    MaxContent,
+    FitContent,
+    Stretch,
+}
+
+fn size_keyword(v: &str) -> Option<SizeKeyword> {
+    Some(match v.trim() {
+        "min-content" | "-webkit-min-content" => SizeKeyword::MinContent,
+        "max-content" | "-webkit-max-content" => SizeKeyword::MaxContent,
+        "fit-content" | "-webkit-fit-content" => SizeKeyword::FitContent,
+        "stretch" | "-webkit-fill-available" => SizeKeyword::Stretch,
+        _ => return None,
+    })
+}
+
+impl Builder<'_, '_> {
+    /// Item `i`'s least and greatest widths where they are sized by what
+    /// it holds: its narrowest and widest (measured with no width of its
+    /// own), and for `fit-content` and `stretch`, what its containing
+    /// block leaves it, worked out as Taffy resolves the percentage.
+    fn size_limits(&mut self, text: &mut Text, i: usize) -> Result<(), String> {
+        let node = self.items[i].node;
+        let style = self.taffy.style(node).map_err(|e| e.to_string())?.clone();
+        let mut probe = style.clone();
+        probe.size.width = Dimension::auto();
+        probe.min_size.width = LengthPercentageAuto::auto();
+        probe.max_size.width = LengthPercentageAuto::auto();
+        self.taffy.set_style(node, probe).map_err(|e| e.to_string())?;
+        let mut laid = |b: &mut Builder, room: AvailableSpace| -> Result<taffy::Layout, String> {
+            let items = &b.items;
+            let viewport = b.viewport;
+            b.taffy
+                .compute_layout_with_measure(node, Size { width: room, height: AvailableSpace::MaxContent }, |inputs, _id, ctx, style| leaf(text, items, viewport, inputs, ctx, style))
+                .map_err(|e| e.to_string())?;
+            b.taffy.layout(node).map(|l| *l).map_err(|e| e.to_string())
+        };
+        let narrowest = laid(self, AvailableSpace::MinContent)?;
+        let widest = laid(self, AvailableSpace::MaxContent)?;
+        // Taffy adds padding and borders to a content box's limits.
+        let edges = if style.box_sizing == taffy::BoxSizing::ContentBox { widest.padding.left + widest.padding.right + widest.border.left + widest.border.right } else { 0.0 };
+        let (min, max) = (narrowest.size.width.min(widest.size.width) - edges, widest.size.width - edges);
+        let s = self.items[i].style.clone();
+        let u = s.units(self.viewport);
+        // What the containing block leaves it: its width less the margins.
+        let margin = |k: &str| match s.get(k).map(str::trim) {
+            None | Some("auto") => "0px".to_string(),
+            Some(v) => v.to_string(),
+        };
+        let room = format!("100% - ({}) - ({}) - {edges}px", margin("marginLeft"), margin("marginRight"));
+        let value = |k: &str| -> Option<LengthPercentageAuto> {
+            Some(match size_keyword(s.get(k)?)? {
+                SizeKeyword::MinContent => LengthPercentageAuto::length(min),
+                SizeKeyword::MaxContent => LengthPercentageAuto::length(max),
+                SizeKeyword::FitContent => self.calcs.lpa(&format!("clamp({min}px, {room}, {max}px)"), &u)?,
+                SizeKeyword::Stretch => self.calcs.lpa(&format!("calc({room})"), &u)?,
+            })
+        };
+        let mut style = style;
+        if let Some(v) = value("minWidth") {
+            style.min_size.width = v;
+        }
+        if let Some(v) = value("maxWidth") {
+            style.max_size.width = v;
+        }
+        self.taffy.set_style(node, style).map_err(|e| e.to_string())
+    }
+}
+
 fn lay_atomic(b: &mut Builder, text: &mut Text, a: usize, room: AvailableSpace, tall: Option<f32>) -> Result<display::Atomic, String> {
     // A marker brings its own line box to the line, as a line of its
     // text has it; outside the item, only the part above the baseline
@@ -2731,7 +2822,7 @@ fn leaf(text: &mut Text, items: &[Item], viewport: (f32, f32), inputs: taffy::La
         Some(Measure::Text(i)) => Some(*i),
         _ => None,
     };
-    let mut out = taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, |known, available| match ctx {
+    let mut out = taffy::compute_leaf_layout(inputs, style, paint::calc_value, |known, available| match ctx {
         Some(Measure::Text(i)) if items[*i].style.writing.vertical() => measure_vertical(text, &items[*i], viewport, known, available, inputs.axis),
         Some(Measure::Text(i)) => measure_text(text, &items[*i], known, available),
         Some(Measure::Natural(w, h)) => measure_natural(known, *w, *h),
@@ -3022,8 +3113,8 @@ mod tests {
         assert!(lower(r##"[{"t":"div","s":{"float":"none","cursor":"pointer","transition":"all 1s"}}]"##).is_ok());
         // Least and greatest sizes are lengths in Taffy; sizes take the
         // keywords.
-        let e = lower(r##"[{"t":"div","s":{"minWidth":"min-content"}}]"##).unwrap_err();
-        assert!(e.contains("min-width: min-content"), "{e}");
+        let e = lower(r##"[{"t":"div","s":{"minHeight":"min-content"}}]"##).unwrap_err();
+        assert!(e.contains("min-height: min-content"), "{e}");
         assert!(lower(r##"[{"t":"div","s":{"width":"fit-content","height":"max-content","wordBreak":"break-all","textWrap":"balance","textIndent":"2em hanging"}}]"##).is_ok());
         assert!(lower(r##"[{"t":"div","s":{"wordSpacing":"10%"},"c":["x"]}]"##).unwrap_err().contains("word-spacing"));
         // Grids Taffy can't lay out.
@@ -3807,6 +3898,62 @@ mod tests {
         let mut out = Vec::new();
         walk(nodes, Affine::IDENTITY, &mut out);
         out
+    }
+
+    #[test]
+    fn math_with_percentages_in_sizes() {
+        // min(), max() and clamp() of a percentage aren't a line in it,
+        // and a box with nothing in it resolves calc() too (as a leaf, it
+        // had no tree to ask: a calc() max width made it 0 wide).
+        fn widths(nodes: &[Node], out: &mut Vec<f64>) {
+            for n in nodes {
+                match n {
+                    Node::Group(g) => widths(&g.children, out),
+                    Node::Rect { width, .. } => out.push(*width),
+                    _ => {}
+                }
+            }
+        }
+        let bar = |k: &str, v: &str| format!(r##"{{"t":"div","s":{{"background":"#f00","height":30,"{k}":"{v}"}}}}"##);
+        let json = format!(
+            r##"[{{"t":"div","s":{{"width":380}},"c":[{},{},{},{},{}]}}]"##,
+            bar("maxWidth", "calc(90% - 10px)"),
+            bar("width", "min(90%, 250px)"),
+            bar("maxWidth", "max(10%, 250px)"),
+            bar("width", "clamp(100px, 50%, 150px)"),
+            bar("maxWidth", "min(90%, 400px)"),
+        );
+        let mut w = Vec::new();
+        widths(&lowered(&json), &mut w);
+        assert_eq!(w, [332.0, 250.0, 250.0, 150.0, 342.0]);
+    }
+
+    #[test]
+    fn sizes_by_content_in_least_and_greatest_widths() {
+        fn widths(nodes: &[Node], out: &mut Vec<f64>) {
+            for n in nodes {
+                match n {
+                    Node::Group(g) => widths(&g.children, out),
+                    Node::Rect { width, .. } => out.push(*width),
+                    _ => {}
+                }
+            }
+        }
+        let width = |json: &str| {
+            let mut w = Vec::new();
+            widths(&lowered(json), &mut w);
+            w[0]
+        };
+        let text = |s: &str| format!(r##"[{{"t":"div","s":{{"width":300,"fontSize":20}},"c":[{{"t":"div","s":{{"background":"#f00",{s}}},"c":["Two words"]}}]}}]"##);
+        let widest = width(&text(r#""maxWidth":"max-content""#));
+        let narrowest = width(&text(r#""maxWidth":"min-content""#));
+        assert!(widest > narrowest && widest < 300.0, "{widest} {narrowest}");
+        // fit-content is the widest within the room left.
+        assert_eq!(width(&text(r#""maxWidth":"fit-content""#)), widest);
+        // A least width keeps a box from being as narrow as it is told.
+        assert_eq!(width(&text(r#""width":10,"minWidth":"min-content""#)), narrowest);
+        // stretch: the containing block less the margins.
+        assert_eq!(width(&text(r#""width":10,"minWidth":"stretch","marginRight":40"#)), 260.0);
     }
 
     #[test]

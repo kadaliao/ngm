@@ -31,11 +31,34 @@ fn resolve_calc(ptr: *const (), basis: f32) -> f32 {
     b.length.px(&b.units, basis).unwrap_or(0.0)
 }
 
+/// What a calc() handle comes to against `basis`, as `TaffyTree` resolves
+/// one: for a measure function, which has no tree to ask.
+pub fn calc_value(h: taffy::style::CalcHandle, basis: f32) -> f32 {
+    let ptr = h.ptr();
+    if ptr.is_null() {
+        return 0.0;
+    }
+    // SAFETY: the handles Taffy is given point at boxes in `Calcs`, whose
+    // first field is the function that resolves them.
+    let b = unsafe { &*(ptr as *const CalcBox) };
+    (b.resolve)(ptr, basis)
+}
+
 /// The calc() values of a frame's layout.
 #[derive(Default)]
 pub struct Calcs(std::cell::RefCell<Vec<Box<CalcBox>>>);
 
 impl Calcs {
+    /// A length or calc() as Taffy takes a least or greatest size.
+    pub(super) fn lpa(&self, v: &str, u: &Units) -> Option<LengthPercentageAuto> {
+        Some(match laid(Some(v), u, self)? {
+            Laid::Auto => LengthPercentageAuto::auto(),
+            Laid::Percent(p) => LengthPercentageAuto::percent(p),
+            Laid::Px(px) => LengthPercentageAuto::length(px),
+            Laid::Calc(h) => LengthPercentageAuto::calc(h),
+        })
+    }
+
     fn handle(&self, length: Length, units: &Units) -> taffy::style::CalcHandle {
         let b = Box::new(CalcBox { resolve: resolve_calc, length, units: *units });
         let ptr = &*b as *const CalcBox as *const ();

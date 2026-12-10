@@ -267,6 +267,7 @@ way are fine; update the table.
 | Shaped | bench/remotion | 0 | 0.11 | 0.11 |
 | Animations | bench/remotion | 15 | 0.06 | 0.06 |
 | Tables | bench/remotion | 0 | 0.42 | 0.42 |
+| Limits | bench/remotion | 0 | 0.10 | 0.10 |
 
 By default the largest are Motifs, Dense and Cards: a filter over the
 whole frame folded into the colors, gradients from samples, the whole
@@ -1933,6 +1934,24 @@ machine are noise: look at `uptime` first.
   sign (an `<svg>` with `height: inherit`) was as tall as its own
   content. A style using it is kept from the frame before only if its
   parent's declarations are as they were.
+- **Least and greatest widths sized by content are lengths by the time
+  Taffy sees them** (`Builder::size_limits`): before the page, as tables
+  and boxes in lines are, a box whose `min-width` or `max-width` is
+  `min-content`, `max-content`, `fit-content` or `stretch` is measured
+  at its narrowest and widest with no width of its own, and they are
+  given as lengths; `fit-content` as `clamp(narrowest, 100% − margins,
+  widest)` and `stretch` as `calc(100% − margins)`, which Taffy works
+  out against the containing block as it does a percentage. Ten cases,
+  within 0.22/255 of Chromium each (Limits).
+- **min(), max() and clamp() of a percentage aren't a line**
+  (`Length::split`, `Expr::linear`). A size was made a length plus a
+  percentage by reading it at 0 and at 100; `width: min(100%, 600px)`
+  read as 100%, `clamp(100px, 50%, 150px)` as something else again, until
+  December 2026. Now they go to Taffy as calc(), worked out where the
+  basis is known. And a box with nothing in it works calc() out too
+  (`paint::calc_value`): Taffy lays it out through ngm's measure
+  function, which had no tree to ask and made every calc() 0, so a bar
+  with `max-width: calc(100% - 40px)` was 0 wide.
 - **List markers, measured from Chromium** (`Builder::marker`,
   `list.rs`, `Lowering::marker`). A list item's number is its `value`,
   or one on from the item before in its list (the nearest `<ol>`,
@@ -1961,8 +1980,8 @@ machine are noise: look at `uptime` first.
 
 ## Not done yet
 
-Likely next, in that order: `min-content` and the other keywords in
-`min-` and `max-` sizes, then the rest below.
+Likely next, in that order: absolutely positioned boxes in inline
+elements, then the rest below.
 
 - SVG filters: a shadow or glow cast by another, `arithmetic` other
   than an inner shadow's, `feTurbulence`'s noise
@@ -2024,7 +2043,8 @@ Likely next, in that order: `min-content` and the other keywords in
   or quote trimmed at a line's start); they stop the render.
 - A line broken at a soft hyphen (Chromium adds the hyphen and makes room
   for it), `hyphens: auto`; `min-content` and the other keywords in
-  `min-`/`max-` sizes (Taffy takes lengths there). All stop the render.
+  `min-height` and `max-height` (they would need the width the box
+  gets). All stop the render.
 - `word-break: keep-all` in Japanese: ICU4X breaks between 々 and a
   small kana, Chromium doesn't.
 - Boxes in `preserve-3d` that cut through each other, a box in

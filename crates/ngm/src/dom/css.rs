@@ -128,6 +128,16 @@ impl Expr {
         })
     }
 
+    /// Whether it is a line in the percentage basis: no min(), max() or
+    /// clamp() of a percentage in it.
+    pub fn linear(&self) -> bool {
+        match self {
+            Expr::Dim(..) | Expr::Number(_) => true,
+            Expr::Sum(a, b) | Expr::Difference(a, b) | Expr::Product(a, b) | Expr::Quotient(a, b) => a.linear() && b.linear(),
+            Expr::Min(_) | Expr::Max(_) | Expr::Clamp(..) => !self.has_percent(),
+        }
+    }
+
     /// Whether any part is a percentage.
     pub fn has_percent(&self) -> bool {
         match self {
@@ -355,6 +365,9 @@ impl Length {
         match self {
             Length::Percent(p) => Some((0.0, *p)),
             Length::Auto => None,
+            // min(), max() and clamp() of a percentage aren't a line:
+            // `min(100%, 600px)` is 100% only up to 600px.
+            Length::Calc(e) if e.has_percent() && !e.linear() => None,
             Length::Calc(e) if e.has_percent() => {
                 let at0 = self.px(u, 0.0)?;
                 let at100 = self.px(u, 100.0)?;
@@ -1283,6 +1296,10 @@ mod tests {
         let l = length("calc(100% - 2rem)").unwrap();
         assert_eq!(l.px(&u, 200.0), Some(168.0));
         assert_eq!(l.split(&u), Some((-32.0, 100.0)));
+        // Not a line: worked out where the basis is known.
+        let l = length("min(100%, 600px)").unwrap();
+        assert_eq!(l.split(&u), None);
+        assert_eq!((l.px(&u, 400.0), l.px(&u, 1000.0)), (Some(400.0), Some(600.0)));
         assert_eq!(length("calc(infinity * 1px)").unwrap().px(&u, 0.0), Some(1e7));
         assert_eq!(length("clamp(1rem, 5vw, 40px)").unwrap().px(&u, 0.0), Some(40.0));
         assert_eq!(length("max(10px, 2em)").unwrap().px(&u, 0.0), Some(40.0));

@@ -44,6 +44,7 @@ import { Blended } from "./Blended";
 import { Shaped } from "./Shaped";
 import { Animations } from "./Animations";
 import { Tables } from "./Tables";
+import { Limits } from "./Limits";
 import { Decorations } from "./Decorations";
 import { Compositing } from "./Compositing";
 import { Dense } from "./Dense";
@@ -102,6 +103,7 @@ export const Root = () => (
     <Composition id="Shaped" component={Shaped} durationInFrames={30} fps={30} width={1240} height={460} />
     <Composition id="Animations" component={Animations} durationInFrames={30} fps={30} width={1240} height={720} />
     <Composition id="Tables" component={Tables} durationInFrames={30} fps={30} width={1240} height={720} />
+    <Composition id="Limits" component={Limits} durationInFrames={30} fps={30} width={1200} height={660} />
     <Composition id="Decorations" component={Decorations} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Typography" component={Typography} durationInFrames={90} fps={30} width={1920} height={1080} />
   </>

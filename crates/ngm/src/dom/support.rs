@@ -321,8 +321,10 @@ pub fn check(name: &str, value: &str, cx: &Context) -> Result<(), String> {
                 Ok(())
             }
         }
-        // Taffy's least and greatest sizes are lengths: not sized by
-        // what the box holds.
+        // Least and greatest widths sized by what the box holds are
+        // measured before the page (`Builder::size_limits`); heights,
+        // which would need the width the box gets, aren't yet.
+        "minWidth" | "maxWidth" | "minInlineSize" | "maxInlineSize" if !lower.contains('(') => Ok(()),
         "minWidth" | "minHeight" | "maxWidth" | "maxHeight" | "minInlineSize" | "minBlockSize" | "maxInlineSize" | "maxBlockSize" => {
             if words.iter().any(|w| w.contains("content") || matches!(*w, "stretch" | "-webkit-fill-available")) {
                 cant("give it as a length")
