@@ -418,15 +418,20 @@ impl BufferSizes {
         // well as paris-30k. These should instead get derived from the scene layout using
         // reasonable heuristics.
         //
-        // ngm: at least the room given (what a frame was found to need).
+        // ngm: at least the room given (what a frame was found to need),
+        // from an eighth of Vello's sizes (about 22 MB at 1080p instead of
+        // 165): a frame that needs more is drawn again with more
+        // (`verify`). The tile commands start with 64 words a tile, then
+        // room for more.
         let bin_data = BufferSize::new((1 << 18).max(layout.bin_data_start + room.binning));
-        let tiles = BufferSize::new((1 << 21).max(room.tile));
-        let lines = BufferSize::new((1 << 21).max(room.lines));
-        let seg_counts = BufferSize::new((1 << 21).max(room.seg_counts));
-        let segments = BufferSize::new((1 << 21).max(room.segments));
-        // 16 * 16 (1 << 8) is one blend spill, so this allows for 4096 spills.
-        let blend_spill = BufferSize::new((1 << 20).max(room.blend));
-        let ptcl = BufferSize::new((1 << 23).max(room.ptcl));
+        let tiles = BufferSize::new((1 << 18).max(room.tile));
+        let lines = BufferSize::new((1 << 18).max(room.lines));
+        let seg_counts = BufferSize::new((1 << 18).max(room.seg_counts));
+        let segments = BufferSize::new((1 << 18).max(room.segments));
+        // 16 * 16 (1 << 8) is one blend spill, so this allows for 512 spills.
+        let blend_spill = BufferSize::new((1 << 17).max(room.blend));
+        let n_tiles = width_in_bins * height_in_bins * 256;
+        let ptcl = BufferSize::new((n_tiles * 64 + (1 << 19)).max(room.ptcl));
         Self {
             path_reduced,
             path_reduced2,

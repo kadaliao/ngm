@@ -1527,6 +1527,12 @@ machine are noise: look at `uptime` first.
   that needs more comes out black or with shapes missing. Its counters
   come back with each frame (`vendor/vello`, `Renderer::verify`), and a
   frame that ran out is drawn again with the room it was found to need.
+  So they start small (about 22 MB a renderer at 1080p; Vello's sizes
+  were 165 MB, three drawing threads half a gigabyte), but the tile
+  commands can't run out quietly: coarse, out of room, jumps to word 0,
+  and fine went round that for ever, holding the GPU at 100% past the
+  process being killed (macOS kept it for over ten minutes). Fine now
+  stops a tile where the commands can't be followed (vendor/README.md).
   In a render the frame drawn last is held while the next is run and
   laid out, then checked and sent (`Held` in `pipeline.rs`); waiting for
   the GPU after each frame cost Dense a fifth of its speed, holding costs
@@ -1794,6 +1800,5 @@ Likely next, in that order: `min-content` and the other keywords in
 - In a stacking context, the flow is painted box by box (background, then
   its text); Chromium paints all block backgrounds first, then all text.
   They differ only where a later block overlaps earlier text.
-- Effect layers of a kind aren't batched into one dispatch; each Vello
-  renderer reserves about 165 MB whatever the scene.
+- Effect layers of a kind aren't batched into one dispatch.
 - Other platforms.

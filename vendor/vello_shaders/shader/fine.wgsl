@@ -1339,8 +1339,15 @@ fn main(
     var cmd_ix = tile_ix * PTCL_INITIAL_ALLOC;
     let blend_offset = ptcl[cmd_ix];
     cmd_ix += 1u;
+    // ngm: what coarse wrote when it ran out of room can't be followed
+    // (the frame is drawn again with more, `Renderer::verify`): a jump to 0
+    // (`alloc_cmd`), more jumps than there are blocks, a tag that isn't
+    // one or the buffer's end stops the tile, where it would go round for
+    // ever.
+    var stop = false;
+    var jumps = 0u;
     // main interpretation loop
-    while true {
+    while !stop && cmd_ix < config.ptcl_size {
         let tag = ptcl[cmd_ix];
         if tag == CMD_END {
             break;
@@ -1468,6 +1475,8 @@ fn main(
             }
             case CMD_JUMP: {
                 cmd_ix = ptcl[cmd_ix + 1u];
+                jumps += 1u;
+                stop = cmd_ix == 0u || jumps > config.ptcl_size / PTCL_INCREMENT;
             }
             case CMD_BLUR_RECT: {
                 /// Approximation for the convolution of a gaussian filter with a rounded rectangle.
@@ -1699,7 +1708,9 @@ fn main(
 #endif
                 cmd_ix += 2u;
             }
-            default: {}
+            default: {
+                stop = true;
+            }
         }
     }
     let xy_uint = vec2<u32>(xy);

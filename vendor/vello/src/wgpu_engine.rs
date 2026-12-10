@@ -111,6 +111,42 @@ struct BindMap {
     buf_map: HashMap<ResourceId, BindMapBuffer>,
     image_map: HashMap<ResourceId, (Texture, TextureView)>,
     pending_clears: HashSet<ResourceId>,
+    /// ngm: images freed, kept to be used again (the ramps, the atlas):
+    /// destroying a texture waits for every thread recording on the device.
+    free_images: Vec<(Texture, TextureView)>,
+}
+
+/// ngm: the most images `BindMap::free_images` keeps.
+const FREE_IMAGES: usize = 8;
+
+/// ngm: a texture for an image, one freed before if one is of its size
+/// and format, else a new one.
+fn new_image(free: &mut Vec<(Texture, TextureView)>, device: &Device, width: u32, height: u32, format: wgpu::TextureFormat) -> (Texture, TextureView) {
+    if let Some(i) = free.iter().position(|(t, _)| t.width() == width && t.height() == height && t.format() == format) {
+        return free.remove(i);
+    }
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        format,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        label: None,
+        usage: None,
+        dimension: Some(TextureViewDimension::D2),
+        aspect: TextureAspect::All,
+        mip_level_count: None,
+        base_mip_level: 0,
+        base_array_layer: 0,
+        array_layer_count: None,
+        format: Some(format),
+    });
+    (texture, view)
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -396,7 +432,28 @@ impl WgpuEngine {
             device.create_command_encoder(&CommandEncoderDescriptor { label: Some(label) });
         #[cfg(feature = "wgpu-profiler")]
         let query = profiler.begin_query(label, &mut encoder);
+        // ngm: dispatches one after another go in one compute pass (wgpu
+        // orders them): on Metal a pass is an encoder, and making one for
+        // each of a frame's dispatches took a tenth of a drawing thread's
+        // time. A command that records into the encoder ends it.
+        let mut cpass: Option<wgpu::ComputePass<'static>> = None;
         for command in &recording.commands {
+            let in_pass = match command {
+                Command::Upload(..)
+                | Command::UploadUniform(..)
+                | Command::UploadImage(..)
+                | Command::FreeBuffer(..)
+                | Command::FreeImage(..) => true,
+                // Binding a buffer cleared before it was made clears it.
+                Command::Dispatch(_, _, bindings) | Command::DispatchIndirect(_, _, _, bindings) => !bindings.iter().any(|b| match b {
+                    ResourceProxy::Buffer(p) | ResourceProxy::BufferRange { proxy: p, .. } => self.bind_map.pending_clears.contains(&p.id),
+                    ResourceProxy::Image(_) => false,
+                }),
+                _ => false,
+            };
+            if !in_pass {
+                cpass = None;
+            }
             match command {
                 Command::Upload(buf_proxy, bytes) => {
                     transient_map
@@ -432,31 +489,7 @@ impl WgpuEngine {
                     let block_size = format
                         .block_copy_size(None)
                         .expect("ImageFormat must have a valid block size");
-                    let texture = device.create_texture(&wgpu::TextureDescriptor {
-                        label: None,
-                        size: wgpu::Extent3d {
-                            width: image_proxy.width,
-                            height: image_proxy.height,
-                            depth_or_array_layers: 1,
-                        },
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
-                        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                        format,
-                        view_formats: &[],
-                    });
-                    let texture_view = texture.create_view(&wgpu::TextureViewDescriptor {
-                        label: None,
-                        dimension: Some(TextureViewDimension::D2),
-                        usage: None,
-                        aspect: TextureAspect::All,
-                        mip_level_count: None,
-                        base_mip_level: 0,
-                        base_array_layer: 0,
-                        array_layer_count: None,
-                        format: Some(format),
-                    });
+                    let (texture, texture_view) = new_image(&mut self.bind_map.free_images, device, image_proxy.width, image_proxy.height, format);
                     queue.write_texture(
                         wgpu::TexelCopyTextureInfo {
                             texture: &texture,
@@ -567,11 +600,12 @@ impl WgpuEngine {
                                 &wgpu_shader.bind_group_layout,
                                 bindings,
                             );
-                            let mut cpass =
-                                encoder.begin_compute_pass(&ComputePassDescriptor::default());
+                            let cpass = cpass.get_or_insert_with(|| {
+                                encoder.begin_compute_pass(&ComputePassDescriptor::default()).forget_lifetime()
+                            });
                             #[cfg(feature = "wgpu-profiler")]
                             let query = profiler
-                                .begin_query(shader.label, &mut cpass)
+                                .begin_query(shader.label, cpass)
                                 .with_parent(Some(&query));
                             #[cfg_attr(
                                 not(feature = "debug_layers"),
@@ -587,7 +621,7 @@ impl WgpuEngine {
                             cpass.set_bind_group(0, &bind_group, &[]);
                             cpass.dispatch_workgroups(x, y, z);
                             #[cfg(feature = "wgpu-profiler")]
-                            profiler.end_query(&mut cpass, query);
+                            profiler.end_query(cpass, query);
                         }
                     }
                 }
@@ -625,11 +659,12 @@ impl WgpuEngine {
                                 queue,
                                 proxy,
                             );
-                            let mut cpass =
-                                encoder.begin_compute_pass(&ComputePassDescriptor::default());
+                            let cpass = cpass.get_or_insert_with(|| {
+                                encoder.begin_compute_pass(&ComputePassDescriptor::default()).forget_lifetime()
+                            });
                             #[cfg(feature = "wgpu-profiler")]
                             let query = profiler
-                                .begin_query(shader.label, &mut cpass)
+                                .begin_query(shader.label, cpass)
                                 .with_parent(Some(&query));
                             #[cfg_attr(
                                 not(feature = "debug_layers"),
@@ -648,7 +683,7 @@ impl WgpuEngine {
                             )?;
                             cpass.dispatch_workgroups_indirect(buf, *offset);
                             #[cfg(feature = "wgpu-profiler")]
-                            profiler.end_query(&mut cpass, query);
+                            profiler.end_query(cpass, query);
                         }
                     }
                 }
@@ -781,6 +816,7 @@ impl WgpuEngine {
                 }
             }
         }
+        drop(cpass);
         #[cfg(feature = "wgpu-profiler")]
         profiler.end_query(&mut encoder, query);
         // TODO: This only actually needs to happen once per frame, but run_recording happens two or three times
@@ -800,9 +836,13 @@ impl WgpuEngine {
             }
         }
         for id in free_images {
-            if let Some((texture, _view)) = self.bind_map.image_map.remove(&id) {
-                // TODO: have a pool to avoid needless re-allocation
-                texture.destroy();
+            if let Some(image) = self.bind_map.image_map.remove(&id) {
+                // ngm: kept to be used again.
+                let free = &mut self.bind_map.free_images;
+                free.push(image);
+                if free.len() > FREE_IMAGES {
+                    free.remove(0).0.destroy();
+                }
             }
         }
         Ok(())
@@ -977,37 +1017,10 @@ impl BindMap {
         proxy: ImageProxy,
         device: &Device,
     ) -> &(Texture, TextureView) {
+        let free = &mut self.free_images;
         match self.image_map.entry(proxy.id) {
             Entry::Occupied(occupied) => occupied.into_mut(),
-            Entry::Vacant(vacant) => {
-                let format = proxy.format.to_wgpu();
-                let texture = device.create_texture(&wgpu::TextureDescriptor {
-                    label: None,
-                    size: wgpu::Extent3d {
-                        width: proxy.width,
-                        height: proxy.height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                    format,
-                    view_formats: &[],
-                });
-                let texture_view = texture.create_view(&wgpu::TextureViewDescriptor {
-                    label: None,
-                    usage: None,
-                    dimension: Some(TextureViewDimension::D2),
-                    aspect: TextureAspect::All,
-                    mip_level_count: None,
-                    base_mip_level: 0,
-                    base_array_layer: 0,
-                    array_layer_count: None,
-                    format: Some(proxy.format.to_wgpu()),
-                });
-                vacant.insert((texture, texture_view))
-            }
+            Entry::Vacant(vacant) => vacant.insert(new_image(free, device, proxy.width, proxy.height, proxy.format.to_wgpu())),
         }
     }
 }
@@ -1173,33 +1186,7 @@ impl<'a> TransientBindMap<'a> {
                         continue;
                     }
                     if let Entry::Vacant(v) = bind_map.image_map.entry(proxy.id) {
-                        let format = proxy.format.to_wgpu();
-                        let texture = device.create_texture(&wgpu::TextureDescriptor {
-                            label: None,
-                            size: wgpu::Extent3d {
-                                width: proxy.width,
-                                height: proxy.height,
-                                depth_or_array_layers: 1,
-                            },
-                            mip_level_count: 1,
-                            sample_count: 1,
-                            dimension: wgpu::TextureDimension::D2,
-                            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                            format,
-                            view_formats: &[],
-                        });
-                        let texture_view = texture.create_view(&wgpu::TextureViewDescriptor {
-                            label: None,
-                            usage: None,
-                            dimension: Some(TextureViewDimension::D2),
-                            aspect: TextureAspect::All,
-                            mip_level_count: None,
-                            base_mip_level: 0,
-                            base_array_layer: 0,
-                            array_layer_count: None,
-                            format: Some(proxy.format.to_wgpu()),
-                        });
-                        v.insert((texture, texture_view));
+                        v.insert(new_image(&mut bind_map.free_images, device, proxy.width, proxy.height, proxy.format.to_wgpu()));
                     }
                 }
             }

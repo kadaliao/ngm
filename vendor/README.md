@@ -134,10 +134,29 @@ its working buffers checked (changes marked `ngm:`):
   without saying), and it says to render again (`vello/src/lib.rs`).
 - `RenderConfig::with_room` and `BufferSizes::with_room` make the buffers
   at least that big (`vello_encoding/src/config.rs`); `Render::room`
-  carries it there (`vello/src/render.rs`).
+  carries it there (`vello/src/render.rs`). They start at an eighth of
+  Vello's sizes, the tile commands at 64 words a tile and 2 MB more:
+  about 22 MB a renderer at 1080p, where Vello's took 165 whatever the
+  scene, and a frame that needs more is drawn again.
+- What coarse writes when the tile commands run out can't be followed:
+  it jumps to word 0 (`alloc_cmd`), and fine, following that, went round
+  for ever, holding the GPU at 100% after the process was killed. Fine
+  now stops a tile at a jump to 0, at more jumps than the buffer has
+  blocks, and at a tag it doesn't know (`default`, which didn't move on
+  either) (`vello_shaders/shader/fine.wgsl`).
 - The engine keeps the index of its last submission, to wait for it alone
   (the queue is shared with other threads), and lends downloads out and
   takes them back into its pool (`vello/src/wgpu_engine.rs`).
+- A recording's dispatches go in one compute pass until a command records
+  into the encoder (a copy, a clear): on Metal each pass is an encoder,
+  and making them took a tenth of a drawing thread's time. Images freed
+  (the gradient ramps, the picture atlas) are kept, up to eight, to be
+  used again: destroying a texture waits for every thread recording on
+  the device (`wgpu_engine.rs`, `new_image`).
+- The glyph cache prunes when it has doubled since the last prune, or
+  every 64 resolves; Vello pruned every resolve once it held 256 glyphs,
+  which text changing size each frame keeps it above
+  (`vello_encoding/src/glyph_cache.rs`).
 - Gradients: `RenderParams::dither` turns the dither on and gives the
   height of the raster tiles (`ConfigUniform::dither`, `dither_rows`);
   the ramp cache writes stops instead of samples (`make_ramp`), and keeps

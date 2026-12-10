@@ -39,6 +39,8 @@ pub(crate) struct GlyphCache {
     hinting: HintCache,
     serial: u64,
     last_prune_serial: u64,
+    /// ngm: how many were cached after the last prune.
+    pruned_count: usize,
 }
 
 impl GlyphCache {
@@ -125,9 +127,12 @@ impl GlyphCache {
         let free_list = &mut self.free_list;
         let serial = self.serial;
         self.serial += 1;
-        // Don't iterate over the whole cache every frame
+        // Don't iterate over the whole cache every frame. ngm: nor once it
+        // holds more than the threshold, which text that changes size each
+        // frame keeps it above: only when it has doubled since the last
+        // prune.
         if serial - self.last_prune_serial < PRUNE_FREQUENCY
-            && self.cached_count < CACHED_COUNT_THRESHOLD
+            && self.cached_count < CACHED_COUNT_THRESHOLD.max(2 * self.pruned_count)
         {
             return;
         }
@@ -157,6 +162,7 @@ impl GlyphCache {
             });
             !map.is_empty()
         });
+        self.pruned_count = self.cached_count;
     }
 }
 

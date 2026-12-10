@@ -267,5 +267,5 @@ python3 bench/compare.py Showcase --project bench/tailwind --frames 60
 - 日文的 `word-break: keep-all`：ICU4X 会在 々 和小假名之间断开，Chromium 不会。
 - `preserve-3d` 里互相穿插的盒子、透视中跑到观察者身后的盒子、浮动（见 [README](../README.zh-CN.md)）。
 - 在层叠上下文里，常规流是逐个盒子画的（先背景，再它的文字）；Chromium 是先画所有块的背景，再画所有文字。只有后面的块盖住前面的文字时两者才不同。
-- 同类特效层没有合并成一次 dispatch；每个 Vello 渲染器不论场景都预留约 165 MB。
+- 同类特效层没有合并成一次 dispatch。
 - 其他平台。
