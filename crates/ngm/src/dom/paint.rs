@@ -1329,9 +1329,43 @@ pub(super) fn color_matrix(name: &str, amount: f64) -> Option<[f64; 12]> {
 fn filters(c: &Computed, u: &Units) -> Result<Vec<Effect>, String> {
     let Some(v) = c.get("filter").filter(|v| *v != "none") else { return Ok(Vec::new()) };
     if css::split(v, ' ').iter().any(|f| css::function(f).is_some_and(|(name, _)| name == "url")) {
-        return Err(format!("ngm can't apply an SVG <filter> (url()) to an element outside an <svg> yet (`filter: {v}`); use filter functions such as blur() or drop-shadow()"));
+        return Err(format!("ngm can't chain an SVG <filter> (url()) with other filters, or take one from another file, yet (`filter: {v}`); one url(#id) alone is applied"));
     }
     Ok(filter_functions(v, c.color, u))
+}
+
+/// The `<filter>` that `filter: url(#id)` on a box names, the first of
+/// that id in the document, and whether its `<svg>` is shown: then it is
+/// the styled copy of it; else the element as written (`display: none`,
+/// or in something that is), which Chromium applies too. None names
+/// nothing, and the box is drawn as it is.
+fn filter_named<'a>(items: &'a [Item<'_>], written: &HashMap<String, &'a Element>, id: &str) -> Option<(&'a Element, bool)> {
+    /// What stands for `target` in `copy`, a copy of `from` child for child.
+    fn copy_of<'e>(from: &Element, copy: &'e Element, target: &Element) -> Option<&'e Element> {
+        if std::ptr::eq(from, target) {
+            return Some(copy);
+        }
+        from.c.iter().zip(&copy.c).find_map(|pair| match pair {
+            (super::DomNode::Element(a), super::DomNode::Element(b)) => copy_of(a, b, target),
+            _ => None,
+        })
+    }
+    let first = written.get(id).copied()?;
+    let styled = items.iter().find_map(|item| match &item.kind {
+        Kind::Svg(copy, from) => copy_of(from, copy, first),
+        _ => None,
+    });
+    Some(styled.map_or((first, false), |f| (f, true)))
+}
+
+/// The id a `filter` names, when it is one `url(#id)` and nothing else.
+fn filter_url(v: &str) -> Option<&str> {
+    let v = v.trim();
+    if css::split(v, ' ').len() != 1 {
+        return None;
+    }
+    let (name, inner) = css::function(v)?;
+    (name == "url").then(|| inner.trim().trim_matches(|c| c == '"' || c == '\'').strip_prefix('#')).flatten()
 }
 
 /// A canvas's `filter`, as its steps in the canvas's pixels, each to be
@@ -1746,6 +1780,8 @@ pub struct Lowering<'a, 'd> {
     pub lefts: Vec<f64>,
     /// SVG files used as background and mask pictures, styled, by path.
     pub svgs: &'a HashMap<String, Rc<SvgDoc>>,
+    /// The page's `<filter>` elements as written, by id.
+    pub filters: &'a HashMap<String, &'d Element>,
 }
 
 /// A background or mask picture: a file of pixels and its size, or an
@@ -1888,7 +1924,7 @@ impl Lowering<'_, '_> {
             if item.style.writing.vertical() {
                 return self.vertical_text(item, node, b, out);
             }
-            if !decos.is_empty() && item.style.visible {
+            if !decos.is_empty() {
                 self.inline_boxes(item, node, decos, b, out)?;
             }
             self.text_nodes(item, node, b, out, true);
@@ -1993,7 +2029,7 @@ impl Lowering<'_, '_> {
                     self.picture(&s, &u, path, (*nw as f64, *nh as f64), content_p, o, &r_content, &mut content);
                 }
             }
-            Kind::Svg(el) => {
+            Kind::Svg(el, _) => {
                 if s.visible {
                     let nodes = svg::lower(el, content_p, s.color, &s.decls, u, self.text).map_err(|e| format!("{e} in {}", super::describe(el)))?;
                     // An <svg> is a viewport, which clips to its content
@@ -2080,7 +2116,41 @@ impl Lowering<'_, '_> {
         let mut g = group(children);
         let m4 = self.placement(i, &s, &u, (x, y), (w, h))?;
         g.opacity = s.opacity as f64;
-        g.effects = filters(&s, &u)?;
+        match s.get("filter").and_then(filter_url) {
+            // An SVG filter: what its primitives come to for this box,
+            // whose border box is its bounding box.
+            Some(id) => {
+                let (items, written) = (self.items, self.filters);
+                if let Some((f, shown)) = filter_named(items, written, id) {
+                    let cut = |children: Vec<Node>, region: Option<KRect>| match region {
+                        Some(r) => {
+                            let mut within = group(children);
+                            within.clip = Some(Clip { x: r.x0, y: r.y0, width: r.width(), height: r.height(), radii: [0.0; 4], exclude: false, path: None, even_odd: false });
+                            vec![Node::Group(within)]
+                        }
+                        None => children,
+                    };
+                    let children = std::mem::take(&mut g.children);
+                    g.children = match svg::filter_on_box(f, shown, bx, &children, s.color, u, self.text)? {
+                        svg::Filtered::Nothing => Vec::new(),
+                        svg::Filtered::Unchanged => children,
+                        svg::Filtered::Cut(r) => cut(children, Some(r)),
+                        svg::Filtered::Made(src, r) => vec![Node::Image { src, x: r.x0, y: r.y0, width: r.width(), height: r.height(), opacity: 1.0, repeat: None, pixelated: false, area: None, smoothing: None, upload: None, snap: None }],
+                        // The region cuts what comes out; what goes in
+                        // is the whole box (measured: a blur at the
+                        // region's edge takes in what is outside it,
+                        // where in an <svg> the input is cut too).
+                        svg::Filtered::By { effects, linear, region } => {
+                            let mut inner = group(children);
+                            inner.effects = effects;
+                            inner.linear = linear;
+                            cut(vec![Node::Group(inner)], region)
+                        }
+                    };
+                }
+            }
+            None => g.effects = filters(&s, &u)?,
+        }
         g.blend = s.get("mixBlendMode").filter(|v| *v != "normal").map(str::to_string);
         g.isolate = sc && crate::display::blends(&g.children);
         if let Some(v) = s.get("clipPath") {
@@ -2243,7 +2313,7 @@ impl Lowering<'_, '_> {
         let ((x, y), w, h) = (self.location(i, &l), l.size.width as f64, l.size.height as f64);
         if let Kind::Text(node, _) = &item.kind {
             let mut solid = node.clone();
-            for s in &mut solid.spans {
+            for s in solid.spans.iter_mut().filter(|s| !s.hidden) {
                 s.color = Some("#000000ff".into());
                 // Decorations are of the text the background shows
                 // through, whatever their color.
@@ -2280,6 +2350,9 @@ impl Lowering<'_, '_> {
         let fragments = self.text.fragments(&placed);
         for (d, spans) in decos {
             let s = self.decos[*d].clone();
+            if !s.visible {
+                continue;
+            }
             let u = s.units(self.viewport);
             let px = |k: &str| s.get(k).and_then(css::length).and_then(|l| l.px(&u, 0.0)).unwrap_or(0.0) as f64;
             let bw = |side: &str| if matches!(s.get(&format!("border{side}Style")), None | Some("none" | "hidden")) { 0.0 } else { px(&format!("border{side}Width")) };
@@ -2443,7 +2516,9 @@ impl Lowering<'_, '_> {
 
     fn text_nodes(&mut self, item: &Item, node: &TextNode, b: KRect, out: &mut Vec<Node>, shadows: bool) {
         let s = &item.style;
-        if !s.visible {
+        // Visibility is each span's: a hidden word in a sentence, a
+        // visible one in a hidden block.
+        if if node.spans.is_empty() { !s.visible } else { node.spans.iter().all(|s| s.hidden) } {
             return;
         }
         let n = placed(s, node, b);
@@ -2465,7 +2540,7 @@ impl Lowering<'_, '_> {
                     d.color = ink.clone();
                 }
                 if px(&sh.blur) <= 0.0 {
-                    for span in &mut copy.spans {
+                    for span in copy.spans.iter_mut().filter(|s| !s.hidden) {
                         span.color = Some(hex(color));
                     }
                     let mut g = group(vec![Node::Text(copy)]);
@@ -2473,7 +2548,7 @@ impl Lowering<'_, '_> {
                     g.y = px(&sh.y);
                     out.push(Node::Group(g));
                 } else {
-                    for span in &mut copy.spans {
+                    for span in copy.spans.iter_mut().filter(|s| !s.hidden) {
                         span.color = Some("#000000ff".into());
                     }
                     copy.blurred = true;

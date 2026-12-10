@@ -329,8 +329,9 @@ enum Kind<'d> {
     /// A picture: its file and natural size.
     Image(&'d Element, String, (u32, u32)),
     /// An `<svg>`, its elements' style sheet declarations in their `s`
-    /// (`Builder::svg_styled`).
-    Svg(Box<Element>),
+    /// (`Builder::svg_styled`): a copy, child for child, of the element
+    /// as written, which comes with it.
+    Svg(Box<Element>, &'d Element),
     /// A picture that is an SVG file.
     Picture(Box<SvgPicture>),
     /// A canvas: its bitmap's size.
@@ -1256,7 +1257,7 @@ impl<'d> Builder<'d, '_> {
             "svg" => {
                 let (w, h) = svg::natural_size(el);
                 let styled = self.svg_styled(el, &style).map_err(|e| format!("{e} in {}", describe(el)))?;
-                (Kind::Svg(Box::new(styled)), Some(Measure::Natural(w, h)))
+                (Kind::Svg(Box::new(styled), el), Some(Measure::Natural(w, h)))
             }
             "canvas" => {
                 // As big as its bitmap: the width and height it was given
@@ -1618,12 +1619,16 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
         // A soft hyphen is no place to break with `hyphens: none`.
         let text = if s.hyphens { text } else { text.replace('\u{AD}', "") };
         let fill = s.text_fill.unwrap_or(s.color);
+        // Text that isn't visible keeps its room: drawn in no color,
+        // with no stroke and no lines.
+        let shown = if s.visible { p.alpha } else { 0.0 };
         out.push(display::Span {
             text,
+            hidden: !s.visible,
             size: Some(s.font_size),
             weight: Some(s.font_weight),
             font: Some(s.font_family.to_string()),
-            color: Some(css::hex([fill[0], fill[1], fill[2], fill[3] * p.alpha])),
+            color: Some(css::hex([fill[0], fill[1], fill[2], fill[3] * shown])),
             italic: Some(s.italic),
             letter_spacing: Some(s.letter_spacing),
             word_spacing: s.word_spacing,
@@ -1632,13 +1637,14 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
             features: s.features()?,
             variations: s.variations(),
             stretch: Some(s.font_stretch),
-            stroke: (s.stroke_width > 0.0).then(|| {
+            stroke: (s.stroke_width > 0.0 && s.visible).then(|| {
                 let c = s.stroke_color.unwrap_or(s.color);
                 display::TextStroke { width: s.stroke_width, color: css::hex([c[0], c[1], c[2], c[3] * p.alpha]), first: s.stroke_first }
             }),
             decorations: s
                 .decorations
                 .iter()
+                .filter(|_| s.visible)
                 .map(|d| display::Decoration {
                     under: d.under,
                     over: d.over,
@@ -2010,7 +2016,7 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
             let what = match &item.kind {
                 Kind::Box => "box".to_string(),
                 Kind::Image(..) => "img".to_string(),
-                Kind::Svg(_) => "svg".to_string(),
+                Kind::Svg(..) => "svg".to_string(),
                 Kind::Picture(_) => "img (svg)".to_string(),
                 Kind::Marker(_) => "marker".to_string(),
                 Kind::Canvas(..) => "canvas".to_string(),
@@ -2052,8 +2058,25 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
     }
     let places = places(&b, &top, &boxes)?;
     let seq = sequence(&b.items);
-    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places, seq: &seq, contexts: Vec::new(), origin: (0.0, 0.0), lefts: vec![0.0; b.items.len()], svgs: &b.svg_docs };
+    // Every <filter> of the page as written, by id: one in an <svg> that
+    // isn't shown still filters what names it.
+    let mut filters = HashMap::new();
+    collect_filters(dom, &mut filters);
+    let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places, seq: &seq, contexts: Vec::new(), origin: (0.0, 0.0), lefts: vec![0.0; b.items.len()], svgs: &b.svg_docs, filters: &filters };
     painter.page(&top)
+}
+
+/// The `<filter>` elements with an id under `nodes`, the first of each id.
+fn collect_filters<'d>(nodes: &'d [DomNode], out: &mut HashMap<String, &'d Element>) {
+    for n in nodes {
+        let DomNode::Element(el) = n else { continue };
+        if el.t == "filter" {
+            if let Some(id) = el.attr("id") {
+                out.entry(id).or_insert(el);
+            }
+        }
+        collect_filters(&el.c, out);
+    }
 }
 
 /// The text of a block made of `spans`; `first`: its first line is the
@@ -2749,6 +2772,91 @@ mod tests {
         assert_eq!(group(&outer.children[1]).blend.as_deref(), Some("multiply"));
         // Nothing inside blends: no need to draw it on its own.
         assert!(!group(&nodes[1]).isolate);
+    }
+
+    #[test]
+    fn svg_filters_on_boxes() {
+        use display::Effect;
+        // Each group with effects: they, and whether in linear light; and
+        // the clips there are.
+        fn found(nodes: &[Node], out: &mut (Vec<(Vec<Effect>, bool)>, Vec<[f64; 4]>)) {
+            for n in nodes {
+                let Node::Group(g) = n else { continue };
+                if !g.effects.is_empty() {
+                    out.0.push((g.effects.clone(), g.linear));
+                }
+                if let Some(c) = &g.clip {
+                    out.1.push([c.x, c.y, c.width, c.height]);
+                }
+                found(&g.children, out);
+            }
+        }
+        let page = |svg: &str, primitives: &str, filter: &str| {
+            let json = format!(
+                r##"[{{"t":"svg","a":{{"width":0,"height":0}},"s":{{{svg}}},"c":[{{"t":"filter","a":{{"id":"f","y":"-20%","height":"140%"}},"c":[{primitives}]}}]}},
+                     {{"t":"div","s":{{"width":100,"height":50,"background":"red","filter":"{filter}"}}}}]"##
+            );
+            let mut text = Text::default();
+            let assets = Assets::new(PathBuf::from("/nonexistent"));
+            lower(&dom(&json), &mut text, &assets, &Styles::default(), 400.0, 200.0).map(|nodes| {
+                let mut out = (Vec::new(), Vec::new());
+                found(&nodes, &mut out);
+                out
+            })
+        };
+        let blur = r#"{"t":"feGaussianBlur","a":{"stdDeviation":"0 6"}}"#;
+        // A blur down the page only, in linear light, cut to the filter's
+        // region about the border box.
+        let (effects, clips) = page("", blur, "url(#f)").unwrap();
+        assert!(matches!(&effects[..], [(e, true)] if matches!(&e[..], [Effect::BlurBy { x, y }] if *x == 0.0 && *y == 12.0)), "{effects:?}");
+        assert!(clips.iter().any(|c| (c[0] + 10.0).abs() < 1e-6 && (c[1] + 10.0).abs() < 1e-6 && (c[2] - 120.0).abs() < 1e-6 && (c[3] - 70.0).abs() < 1e-6), "{clips:?}");
+        // From an <svg> that isn't shown: applied, with no style, so in
+        // sRGB; one that needs a style for its color isn't applied.
+        let (effects, _) = page(r#""display":"none""#, blur, "url(#f)").unwrap();
+        assert!(matches!(&effects[..], [(_, false)]), "{effects:?}");
+        let shadow = r##"{"t":"feDropShadow","a":{"dx":3,"dy":4,"stdDeviation":2,"floodColor":"#ff0000"}}"##;
+        assert_eq!(page("", shadow, "url(#f)").unwrap().0.len(), 1);
+        assert!(page(r#""display":"none""#, shadow, "url(#f)").unwrap().0.is_empty());
+        // Naming nothing: drawn as it is.
+        assert!(page("", blur, "url(#nope)").unwrap().0.is_empty());
+        // With other filters: not yet.
+        assert!(page("", blur, "url(#f) blur(2px)").unwrap_err().contains("chain"));
+    }
+
+    #[test]
+    fn visibility_is_each_spans() {
+        fn spans(nodes: &[Node], out: &mut Vec<(String, bool, String)>) {
+            for n in nodes {
+                match n {
+                    Node::Group(g) => spans(&g.children, out),
+                    Node::Text(t) => out.extend(t.spans.iter().map(|s| (s.text.clone(), s.hidden, s.color.clone().unwrap_or_default()))),
+                    _ => {}
+                }
+            }
+        }
+        let of = |json: &str| {
+            let mut out = Vec::new();
+            spans(&lowered(json), &mut out);
+            out
+        };
+        // A hidden word keeps its room and isn't drawn.
+        let s = of(r##"[{"t":"div","s":{"color":"#ff0000"},"c":["a",{"t":"span","s":{"visibility":"hidden"},"c":["b"]}]}]"##);
+        assert_eq!(s.len(), 2, "{s:?}");
+        assert!(!s[0].1 && s[0].2.ends_with("ff") && s[1].1 && s[1].2.ends_with("00"), "{s:?}");
+        // A visible one in a hidden block is.
+        let s = of(r##"[{"t":"div","s":{"visibility":"hidden"},"c":["a",{"t":"span","s":{"visibility":"visible"},"c":["b"]}]}]"##);
+        assert!(s.len() == 2 && s[0].1 && !s[1].1, "{s:?}");
+        // All hidden: no text at all.
+        assert!(of(r##"[{"t":"div","s":{"visibility":"hidden"},"c":["a",{"t":"span","c":["b"]}]}]"##).is_empty());
+    }
+
+    #[test]
+    fn a_filtered_word_stays_in_its_line() {
+        let nodes = lowered(r##"[{"t":"div","s":{"width":300,"fontSize":20},"c":["one ",{"t":"span","s":{"filter":"blur(2px)"},"c":["two"]}," three"]}]"##);
+        let t = texts(&nodes);
+        let two = t.iter().find(|t| t.0 == "two").unwrap_or_else(|| panic!("{t:?}"));
+        // After "one", on the first line (as a block it was a line down).
+        assert!(two.1 > 20.0 && two.2 < 10.0, "{t:?}");
     }
 
     #[test]

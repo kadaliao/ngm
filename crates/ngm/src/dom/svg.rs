@@ -418,6 +418,9 @@ struct Lower<'e, 't> {
     /// is in bounding-box units on it (a filter, clip path or mask). Taken
     /// by the first element drawn, which is the `<svg>`.
     outer: Cell<Option<Rect>>,
+    /// A filter being read is from an `<svg>` that isn't shown: its
+    /// elements have no style in Chromium, only attributes.
+    unstyled: bool,
 }
 
 /// The font a text element has, as cascaded (`Builder::svg_styled` puts
@@ -1498,7 +1501,14 @@ impl Lower<'_, '_> {
             return Ok(Filtered::Nothing);
         }
         // The primitives, each on the one before unless it names its input.
-        let space = |el: &Element| prop(el, "colorInterpolationFilters").map(|v| v.trim().to_string());
+        // In an <svg> that isn't shown (display: none), measured: its
+        // elements have no computed style, so a primitive that needs one
+        // for its color can't be made and the element is drawn without
+        // the filter; the color space is the attribute's, else sRGB.
+        if self.unstyled && f.c.iter().any(|c| matches!(c, DomNode::Element(c) if matches!(c.t.as_str(), "feFlood" | "feDropShadow" | "feDiffuseLighting" | "feSpecularLighting"))) {
+            return Ok(Filtered::Unchanged);
+        }
+        let space = |el: &Element| if self.unstyled { el.attr("colorInterpolationFilters") } else { prop(el, "colorInterpolationFilters") }.map(|v| v.trim().to_string());
         let filter_space = space(f);
         let mut linear: Option<bool> = None;
         let mut results: HashMap<String, Fx> = HashMap::new();
@@ -1515,7 +1525,7 @@ impl Lower<'_, '_> {
                 return Err(bad("ngm can't do a primitive's own subregion (x, y, width, height) yet"));
             }
             // Its color space: linearRGB unless it or the filter says sRGB.
-            let lin = space(c).or_else(|| filter_space.clone()).is_none_or(|v| !matches!(v.as_str(), "sRGB" | "auto"));
+            let lin = space(c).or_else(|| filter_space.clone()).map_or(!self.unstyled, |v| !matches!(v.as_str(), "sRGB" | "auto"));
             if !matches!(c.t.as_str(), "feOffset" | "feMerge") {
                 match linear {
                     Some(l) if l != lin => return Err(bad("ngm can't mix color-interpolation-filters spaces in one filter yet")),
@@ -1538,14 +1548,20 @@ impl Lower<'_, '_> {
                     Some(v) => v.trim().parse::<f64>().map_err(|_| bad(&format!("ngm can't read {k}=\"{v}\""))),
                 }
             };
-            let sigma = || -> Result<f64, String> {
+            // The deviation each way: one number is both.
+            let sigmas = || -> Result<(f64, f64), String> {
                 let v = c.attr("stdDeviation").unwrap_or_else(|| if c.t == "feDropShadow" { "2".into() } else { "0".into() });
                 let n: Vec<f64> = v.split(|ch: char| ch == ',' || ch.is_whitespace()).filter(|t| !t.is_empty()).map(|t| t.parse::<f64>()).collect::<Result<_, _>>().map_err(|_| bad(&format!("ngm can't read stdDeviation=\"{v}\"")))?;
                 match n.as_slice() {
-                    [s] => Ok(s.max(0.0)),
-                    [x, y] if (x - y).abs() < 1e-9 => Ok(x.max(0.0)),
-                    [_, _] => Err(bad("ngm can't blur more one way than the other yet")),
+                    [s] => Ok((s.max(0.0), s.max(0.0))),
+                    [x, y] => Ok((x.max(0.0), y.max(0.0))),
                     _ => Err(bad(&format!("ngm can't read stdDeviation=\"{v}\""))),
+                }
+            };
+            let sigma = || -> Result<f64, String> {
+                match sigmas()? {
+                    (x, y) if (x - y).abs() < 1e-9 => Ok(x),
+                    _ => Err(bad("ngm can't blur a shadow more one way than the other yet")),
                 }
             };
             let flood = || -> Result<Fx, String> {
@@ -1563,7 +1579,10 @@ impl Lower<'_, '_> {
                     if c.attr("edgeMode").is_some_and(|m| m.trim() != "none") {
                         return Err(bad("ngm can't do edgeMode yet"));
                     }
-                    Fx::Blur(sigma()?, Box::new(input("in")?))
+                    match sigmas()? {
+                        (x, y) if (x - y).abs() < 1e-9 => Fx::Blur(x, Box::new(input("in")?)),
+                        (x, y) => Fx::BlurBy(x, y, Box::new(input("in")?)),
+                    }
                 }
                 "feOffset" => Fx::Offset(num("dx", 0.0)?, num("dy", 0.0)?, Box::new(input("in")?)),
                 "feFlood" => flood()?,
@@ -1777,7 +1796,7 @@ enum Masked {
 }
 
 /// What a filter does to the element.
-enum Filtered {
+pub enum Filtered {
     /// Nothing is drawn.
     Nothing,
     /// The element as it is.
@@ -1812,6 +1831,8 @@ enum Fx {
     /// feColorMatrix: rows for red, green and blue (r, g, b, offset) and
     /// alpha times a number.
     Matrix([f64; 12], f64, Box<Fx>),
+    /// feGaussianBlur with a deviation of its own each way.
+    BlurBy(f64, f64, Box<Fx>),
     /// feTurbulence: noise, whatever the element draws.
     Noise(Turbulence),
     /// feColorMatrix, whole (four rows of r, g, b, a and an offset), over
@@ -1825,7 +1846,7 @@ impl Fx {
         match self {
             Fx::Noise(_) => true,
             Fx::Source | Fx::Alpha | Fx::Flood(_) => false,
-            Fx::Blur(_, x) | Fx::Offset(_, _, x) | Fx::Matrix(_, _, x) | Fx::Full(_, x) => x.noisy(),
+            Fx::Blur(_, x) | Fx::BlurBy(_, _, x) | Fx::Offset(_, _, x) | Fx::Matrix(_, _, x) | Fx::Full(_, x) => x.noisy(),
             Fx::In(a, b) | Fx::Out(a, b) => a.noisy() || b.noisy(),
             Fx::Merge(items) => items.iter().any(Fx::noisy),
         }
@@ -1846,7 +1867,7 @@ impl Fx {
             Fx::Merge(items) => Made::Over(items.iter().map(Fx::made).collect::<Option<_>>()?),
             Fx::In(a, b) => Made::In(Box::new(a.made()?), Box::new(b.made()?)),
             Fx::Out(a, b) => Made::Out(Box::new(a.made()?), Box::new(b.made()?)),
-            Fx::Source | Fx::Alpha | Fx::Blur(..) | Fx::Offset(..) => return None,
+            Fx::Source | Fx::Alpha | Fx::Blur(..) | Fx::BlurBy(..) | Fx::Offset(..) => return None,
         })
     }
 }
@@ -1945,6 +1966,12 @@ fn effects_of(fx: &Fx, linear: bool, opaque: bool) -> Result<Vec<Effect>, String
             if *s > 0.0 {
                 e.push(Effect::Blur { radius: 2.0 * s });
             }
+            Ok(e)
+        }
+        // A deviation of none one way blurs the other way only.
+        Fx::BlurBy(sx, sy, x) => {
+            let mut e = effects_of(x, linear, opaque)?;
+            e.push(Effect::BlurBy { x: 2.0 * sx, y: 2.0 * sy });
             Ok(e)
         }
         Fx::Matrix(m, a, x) => {
@@ -2107,14 +2134,23 @@ fn fit(el: &Element, w: f64, h: f64) -> Affine {
     Affine::translate((free_x * ax, free_y * ay)) * Affine::scale(s) * Affine::translate((-x, -y))
 }
 
-/// An `<svg>` element drawn into its content box `b`; `color` is what
-/// currentColor means.
-pub fn lower(el: &Element, b: Rect, color: Rgba, style: &super::style::HashMap<String, String>, units: css::Units, text: &mut Text) -> Result<Vec<Node>, String> {
-    let mut ids = HashMap::new();
-    collect_ids(&el.c, &mut ids);
-    let mut gradients = HashMap::new();
-    collect_gradients(&ids, &mut gradients)?;
-    let p = Paints {
+/// An SVG `<filter>` on a box of the page (`filter: url(#id)` on an
+/// element outside an `<svg>`): what it comes to, for `own`, the box's
+/// border box in its own space (its bounding box, and where its user
+/// space starts), drawing `drawn`. `color` is the box's. `shown`: the
+/// filter's `<svg>` is (not `display: none`, nor in something that is).
+pub fn filter_on_box(filter: &Element, shown: bool, own: Rect, drawn: &[Node], color: Rgba, units: css::Units, text: &mut Text) -> Result<Filtered, String> {
+    let id = filter.attr("id").unwrap_or_default();
+    let ids = HashMap::from([(id.clone(), filter)]);
+    let p = initial(color);
+    let viewport = (units.viewport.0 as f64, units.viewport.1 as f64);
+    let l = Lower { gradients: HashMap::new(), ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), outer: Cell::new(None), unstyled: !shown };
+    l.filter(&format!("url(#{id})"), &p, viewport, own, drawn)
+}
+
+/// The painting properties everything starts from.
+fn initial(color: Rgba) -> Paints {
+    Paints {
         fill: Some("black".into()),
         stroke: None,
         stroke_width: 1.0,
@@ -2131,7 +2167,17 @@ pub fn lower(el: &Element, b: Rect, color: Rgba, style: &super::style::HashMap<S
         color,
         anchor: "start".into(),
         baseline: "auto".into(),
-    };
+    }
+}
+
+/// An `<svg>` element drawn into its content box `b`; `color` is what
+/// currentColor means.
+pub fn lower(el: &Element, b: Rect, color: Rgba, style: &super::style::HashMap<String, String>, units: css::Units, text: &mut Text) -> Result<Vec<Node>, String> {
+    let mut ids = HashMap::new();
+    collect_ids(&el.c, &mut ids);
+    let mut gradients = HashMap::new();
+    collect_gradients(&ids, &mut gradients)?;
+    let p = initial(color);
     // The svg's own painting attributes apply to its children.
     let mut root = el.clone();
     // Style sheets' painting properties (`fill-current`, `stroke-2`) beat
@@ -2159,7 +2205,7 @@ pub fn lower(el: &Element, b: Rect, color: Rgba, style: &super::style::HashMap<S
     let viewport = view_box(el).map_or((b.width(), b.height()), |v| (v.2, v.3));
     let fitted = fit(el, b.width(), b.height());
     let outer = (fitted.determinant().abs() > 1e-12).then(|| fitted.inverse().transform_rect_bbox(Rect::new(0.0, 0.0, b.width(), b.height())));
-    let l = Lower { gradients, ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), outer: Cell::new(outer) };
+    let l = Lower { gradients, ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), outer: Cell::new(outer), unstyled: false };
     let mut out = Vec::new();
     l.element(&root, &p, viewport, &mut out)?;
     let place = Affine::translate((b.x0, b.y0)) * fitted;
@@ -2232,6 +2278,10 @@ mod tests {
         let nodes = with(figma, r#","colorInterpolationFilters":"sRGB""#).unwrap();
         let e = &effects(&nodes).unwrap().0.effects;
         assert!(matches!(&e[..], [Effect::Shadow { x, y, blur, color, cut: true, .. }] if *x == 0.0 && *y == 4.0 && *blur == 4.0 && color == "#00000040"), "{e:?}");
+        // A blur of its own amount each way (a digit rolling by).
+        let nodes = with(r#"{"t":"feGaussianBlur","a":{"stdDeviation":"0 6"}}"#, "").unwrap();
+        let e = &effects(&nodes).unwrap().0.effects;
+        assert!(matches!(&e[..], [Effect::BlurBy { x, y }] if *x == 0.0 && *y == 12.0), "{e:?}");
         // A url() naming nothing: drawn without it. No primitives: not drawn.
         let plain = draw(r##"{"t":"svg","c":[{"t":"rect","a":{"width":10,"height":10,"filter":"url(#none)"}}]}"##).unwrap();
         assert!(effects(&plain).is_none() && !format!("{plain:?}").contains("clip: Some"));
@@ -2240,7 +2290,7 @@ mod tests {
         // What ngm can't do stops.
         for (f, says) in [
             (r#"{"t":"feGaussianBlur","a":{"in":"BackgroundImage","stdDeviation":2}}"#, "BackgroundImage"),
-            (r#"{"t":"feGaussianBlur","a":{"stdDeviation":"2 4"}}"#, "one way"),
+            (r#"{"t":"feDropShadow","a":{"dx":3,"dy":4,"stdDeviation":"2 4"}}"#, "one way"),
             (r#"{"t":"feComposite","a":{"operator":"arithmetic"}}"#, "arithmetic"),
             (r#"{"t":"feDropShadow","a":{"result":"a"}},{"t":"feDropShadow","a":{"in":"SourceGraphic","result":"b"}},{"t":"feMerge","c":[{"t":"feMergeNode","a":{"in":"a"}},{"t":"feMergeNode","a":{"in":"b"}}]}"#, "can't draw"),
         ] {

@@ -221,6 +221,7 @@ way are fine; update the table.
 | Scenes | bench/remotion | 15 | 0.08 | 0.10 |
 | Grain | bench/remotion | 0 | 0.59 | 0.28 |
 | Tiles | bench/remotion | 0 | 0.64 | 0.63 |
+| Filtered | bench/remotion | 0 | 0.37 | 0.36 |
 
 By default the largest are Dense and Cards: a filter over the whole
 frame folded into the colors, gradients from samples, the whole frame
@@ -1043,13 +1044,49 @@ machine are noise: look at `uptime` first.
   grows with the scale, a shadow's offset turns and scales with the box
   (as Skia runs a filter: scaled, then turned). Drawn in the frame's
   pixels as given, `blur(4px)` on a box at `scale(2)` was half as soft as
-  Chromium's. A blur under an uneven scale (anisotropic in Chromium)
-  stops the render, unless the two are within a tenth of each other (a
-  box turned a little in perspective, or squashed a little as it moves):
-  then it is blurred with their geometric mean, as an edge moves by at
-  most 0.242·Δσ/σ, 3/255 at a tenth apart (1% until December 2026; a
-  real project stopped at 0.808 by 0.831). `drop-shadow()`'s blur length is the standard
-  deviation (measured: σ ≈ 8 for 8px), twice a box or text shadow's.
+  Chromium's. Under an uneven scale a blur alone has its own amount
+  each way, as Chromium's (`Effect::BlurBy`, below), where the box is
+  upright or on its side. A shadow or a glow there, or a blur on a box
+  turned otherwise, stops the render, unless the two scales are within
+  a tenth of each other (a box turned a little in perspective, or
+  squashed a little as it moves): then it is blurred with their
+  geometric mean, as an edge moves by at most 0.242·Δσ/σ, 3/255 at a
+  tenth apart (1% until December 2026; a real project stopped at 0.808
+  by 0.831). `drop-shadow()`'s blur length is the standard deviation
+  (measured: σ ≈ 8 for 8px), twice a box or text shadow's.
+- **An SVG filter on a box of the page, measured from Chromium**
+  (`filter: url(#id)`; `paint::filter_named`, `svg::filter_on_box`). It
+  is read as on an element in an `<svg>`: the box's border box is its
+  bounding box, user space starts at that box's corner, and what the
+  primitives come to goes on a group inside the box's own (so opacity
+  and blending are outside it). The region cuts what comes out, not
+  what goes in: a blur at the region's edge takes in the box beyond it
+  (in an `<svg>` ngm cuts both). A name with no filter leaves the box
+  as it is. A filter in an `<svg>` that isn't shown (`display: none`,
+  or inside something that is) is applied too, but its elements have no
+  style there: the work is in sRGB unless the attribute says
+  `linearRGB` (an element in a shown `<svg>` defaults to linear), and a
+  filter with a primitive that takes its color from style (`feFlood`,
+  `feDropShadow`, lighting) isn't applied at all. `visibility: hidden`
+  counts as shown. The filter is the first of its id in the document,
+  taken as styled from the shown `<svg>`s' copies, else as written
+  (`Lowering::filters`). `stdDeviation="0 6"` is a blur down the page
+  only (`Effect::BlurBy`: the two passes of the blur each take their own
+  σ, drawn smaller by the lesser), how a counter's rolling digits are
+  given motion blur: the one video of 48 written by an AI that still
+  stopped in December 2026. An inline element with a filter stands in
+  its line as an inline-block would (it was laid out as a block, on a
+  line by itself). Chromium keeps a filter's linear-light work in 8
+  bits, so `#111` comes back 13: a level of mean on a dark box, not
+  chased. `url()` with other filters in one list, a blur of two amounts
+  as a shadow's or on a box turned other than by quarter turns, and
+  `feOffset` alone stop the render.
+- **Visibility is each span's** (`display::Span::hidden`): a word with
+  `visibility: hidden` in a line keeps its room and nothing of it is
+  drawn (no shadow, decoration line or background either), and a
+  visible one in a hidden block is. It went by the block's alone, so
+  the hidden digit that gives a rolling counter's column its width was
+  drawn over the strip rolling behind it.
 - **A box shadow with one radius all round is worked out per pixel**
   (`outer_shadows`, `Style::blur`): Vello's blurred rounded rect
   (Raph Levien's approximation of the gaussian), out to 3σ, no layer
@@ -1374,8 +1411,11 @@ steps don't, so it needs the effects pass), then the rest below.
   blurred, moved or put together with the element's picture (a
   displacement map, noise cut to the element's shape),
   `feMorphology`, `feComponentTransfer`, lighting, displacement, blends
-  other than normal, subregions; an SVG filter on an element outside an
-  `<svg>` (`filter: url(#…)`). All stop the render.
+  other than normal, subregions, `feOffset` alone; on a box of the
+  page, an SVG filter chained with others (`filter: url(#a) blur(2px)`);
+  a blur of two amounts (`stdDeviation="2 6"`) as a shadow's, or on a
+  box turned other than by quarter turns; a shadow or a glow on a box
+  scaled more one way than the other. All stop the render.
 - A box that fills its clip, between pixels (an `<svg>` moved by
   `translate(0.5px)`, a rect or a filter's picture as big as it): its
   edge pixels are covered twice, by the clip and by the fill (a quarter

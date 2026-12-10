@@ -293,6 +293,7 @@ impl Effects {
             }
             let (radius, kind, offset, color, strength) = match effect {
                 Effect::Blur { radius } => (*radius, 0.0, (0.0, 0.0), None, 1.0),
+                Effect::BlurBy { x, y } => (x.max(*y), 0.0, (0.0, 0.0), None, 1.0),
                 Effect::Shadow { x, y, blur, color, only, cut } => {
                     let kind = match (only, cut) {
                         (true, _) => 3.0,
@@ -311,6 +312,11 @@ impl Effects {
             };
             let s = scale as f64;
             let sigma = radius.max(0.0) / 2.0 / s;
+            // Across and down: the same, but for a blur by its own amount each way.
+            let (across, down) = match effect {
+                Effect::BlurBy { x, y } => (x.max(0.0) / 2.0 / s, y.max(0.0) / 2.0 / s),
+                _ => (sigma, sigma),
+            };
             let offset = (offset.0 / s, offset.1 / s);
             // Drawing smaller boxes the content, and drawing the result back
             // larger (bilinear) blurs it: both spend some of the blur, in
@@ -320,14 +326,16 @@ impl Effects {
             let (blurred, region, factor) = if sigma < 0.3 {
                 (cur, (w, h), 1u32)
             } else {
-                let d = factor_for(sigma);
+                // Reduced only as far as the lesser way allows: reducing
+                // blurs both ways.
+                let d = factor_for(across.min(down));
                 let df = d as f64;
                 // The box averages and the bilinear way back up blur a little already.
                 let spent = prescaled + if d > 1 { (df * df - 1.0) / 12.0 + df * df / 6.0 } else { 0.0 };
-                let low = ((sigma * sigma - spent).max(0.0).sqrt() / df) as f32;
+                let low = |sigma: f64| ((sigma * sigma - spent).max(0.0).sqrt() / df) as f32;
                 if d == 1 {
-                    self.push(Kernel::Blur, cur, cur, Tex::FullTmp, [[w, h, w, h], zero, zero, [low, 0.0, 1.0, 0.0], zero, zero])?;
-                    self.push(Kernel::Blur, Tex::FullTmp, Tex::FullTmp, Tex::Full, [[w, h, w, h], zero, zero, [low, 1.0, 1.0, 0.0], zero, zero])?;
+                    self.push(Kernel::Blur, cur, cur, Tex::FullTmp, [[w, h, w, h], zero, zero, [low(across), 0.0, 1.0, 0.0], zero, zero])?;
+                    self.push(Kernel::Blur, Tex::FullTmp, Tex::FullTmp, Tex::Full, [[w, h, w, h], zero, zero, [low(down), 1.0, 1.0, 0.0], zero, zero])?;
                     (Tex::Full, (w, h), 1)
                 } else {
                     let (mut from, mut fw, mut fh) = (cur, w, h);
@@ -339,8 +347,8 @@ impl Effects {
                         n += 1;
                     }
                     let level = n - 1;
-                    self.push(Kernel::Blur, Tex::Level(level), Tex::Level(level), Tex::LevelTmp(level), [[fw, fh, fw, fh], zero, zero, [low, 0.0, 1.0, 0.0], zero, zero])?;
-                    self.push(Kernel::Blur, Tex::LevelTmp(level), Tex::LevelTmp(level), Tex::Level(level), [[fw, fh, fw, fh], zero, zero, [low, 1.0, 1.0, 0.0], zero, zero])?;
+                    self.push(Kernel::Blur, Tex::Level(level), Tex::Level(level), Tex::LevelTmp(level), [[fw, fh, fw, fh], zero, zero, [low(across), 0.0, 1.0, 0.0], zero, zero])?;
+                    self.push(Kernel::Blur, Tex::LevelTmp(level), Tex::LevelTmp(level), Tex::Level(level), [[fw, fh, fw, fh], zero, zero, [low(down), 1.0, 1.0, 0.0], zero, zero])?;
                     (Tex::Level(level), (fw, fh), d)
                 }
             };

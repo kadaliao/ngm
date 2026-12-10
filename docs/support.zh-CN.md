@@ -60,7 +60,7 @@
 
 - `opacity`；`transform`、`translate`、`rotate` 和 `scale`，支持 `transform-origin`。
 - 3D：变换和 Chromium 一样压平到页面上，或者以透视呈现（父元素的 `perspective` 和 `perspective-origin`，或 `perspective()`）；用 `transform-style: preserve-3d` 共享同一个 3D 空间的盒子，从后往前画；`backface-visibility`。
-- `filter`：`blur`、`drop-shadow`、`brightness`、`contrast`、`saturate`、`grayscale`、`sepia`、`invert`、`hue-rotate`、`opacity`。
+- `filter`：`blur`、`drop-shadow`、`brightness`、`contrast`、`saturate`、`grayscale`、`sepia`、`invert`、`hue-rotate`、`opacity`；用 `url(#id)` 引用的 SVG 滤镜（ngm 能画的那些，见下文），包括两个方向模糊量不同的模糊（`stdDeviation="0 8"`，运动模糊）。
 - `mix-blend-mode`（所有混合模式）和 `isolation`。
 - `clip-path`，支持 `inset()`、`rect()`、`xywh()`、`circle()`、`ellipse()`、`polygon()`、`path()` 和盒子。
 - 蒙版：用渐变或图片做 `mask-image`，`mask-size`、`-position`、`-repeat`、`-origin`、`-clip`、`-composite` 和 `-mode`，`mask` 简写，以及 `-webkit-` 前缀的写法。
@@ -82,7 +82,7 @@
 - 形状、路径、分组、嵌套视口、变换；描边的端点、连接、斜接和虚线（包括 `pathLength`，用来做线条逐渐画出的效果）；`paint-order`。
 - 线性和径向渐变（支持焦点）、`<pattern>` 图案填充、裁剪路径、蒙版、`<use>`、`<symbol>` 和 `<image>`。
 - 带 `<tspan>` 的文字、`text-anchor` 和 `dominant-baseline`，字体特性（`tabular-nums` 等）和可变字体设置同样生效。
-- 滤镜：模糊、发光和阴影（`feDropShadow`、用基本滤镜拼出的同样效果、Figma 导出的写法），颜色矩阵，CSS 的滤镜函数；`feTurbulence` 的噪声（胶片颗粒、纸张质感），可以直接用，也可以再过颜色矩阵、填色和合并。
+- 滤镜：模糊（两个方向可以各用各的模糊量）、发光和阴影（`feDropShadow`、用基本滤镜拼出的同样效果、Figma 导出的写法），颜色矩阵，CSS 的滤镜函数；`feTurbulence` 的噪声（胶片颗粒、纸张质感），可以直接用，也可以再过颜色矩阵、填色和合并。
 - 样式表规则和 Tailwind 类对 SVG 里的元素同样生效；CSS 变换以 `transform-origin` 为原点。
 
 ## 画布
@@ -115,7 +115,8 @@
 - `preserve-3d` 里互相穿插的盒子；透视中跑到观察者身后的盒子。
 - 更多竖排情形：竖排文字里的盒子、flex 或 grid，多行 `vertical-lr`，`text-combine-upright`。
 - `text-spacing-trim: space-first` 和 `trim-start`。
-- ngm 画不了的背景图或蒙版图（`image-set()`、`cross-fade()`），`<svg>` 之外的 `clip-path: url(#…)` 和 `filter: url(#…)`。
+- ngm 画不了的背景图或蒙版图（`image-set()`、`cross-fade()`），`<svg>` 之外的 `clip-path: url(#…)`，和其他滤镜串在一起的 SVG 滤镜（`filter: url(#a) blur(2px)`）。
+- 两个方向模糊量不同的模糊，用在旋转了非 90 度整数倍的盒子上，或用作阴影的模糊；横竖缩放比例不同的盒子上的阴影或发光。
 - 超过 168 个色标的渐变。
 - Chromium 用系统外观绘制的元素：表单控件，以及自身没有背景或边框的 `<button>`。
 
@@ -164,7 +165,7 @@
 | `::before`、`::after`、列表标记 | [`Generated.tsx`](../bench/remotion/src/Generated.tsx), [`Lists.tsx`](../bench/remotion/src/Lists.tsx) |
 | 合成自身的布局 | [`Stage.tsx`](../bench/remotion/src/Stage.tsx) |
 | 图片、SVG 文件做背景 | [`Pictures.tsx`](../bench/remotion/src/Pictures.tsx), [`Patterns.tsx`](../bench/remotion/src/Patterns.tsx) |
-| 内联 SVG | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx) |
+| 内联 SVG、图案、噪声、页面元素上的 SVG 滤镜 | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx)、[`Tiles.tsx`](../bench/remotion/src/Tiles.tsx)、[`Grain.tsx`](../bench/remotion/src/Grain.tsx)、[`Filtered.tsx`](../bench/remotion/src/Filtered.tsx) |
 | 画布 | [`Canvas.tsx`](../bench/remotion/src/Canvas.tsx), [`CanvasText.tsx`](../bench/remotion/src/CanvasText.tsx), [`CanvasImages.tsx`](../bench/remotion/src/CanvasImages.tsx), [`CanvasFilters.tsx`](../bench/remotion/src/CanvasFilters.tsx) |
 | 视频、声音、画在画布上的视频帧 | [`bench/media`](../bench/media)（素材由 `./make-assets.sh` 生成） |
 | 数据、`fetch`、`calculateMetadata`、图表 | [`bench/data`](../bench/data) |

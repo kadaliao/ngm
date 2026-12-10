@@ -201,6 +201,7 @@ python3 bench/compare.py Showcase --project bench/tailwind --frames 60
 - `::before` 和 `::after` 在排版前生成为元素
 - 列表标记（实测）
 - 盒子自身的不透明度归它的组，文字不重复淡化
+- `visibility` 按每段文字算：隐藏的词占位不画，隐藏块里可见的词照画
 - Chromium 把盒子对齐到整像素绘制
 - 带变换的盒子从整像素开始
 - 图片缩放照 Chromium：放大双线性，缩小用逐级减半的副本
@@ -227,6 +228,9 @@ python3 bench/compare.py Showcase --project bench/tailwind --frames 60
 - SVG 的裁剪路径和蒙版作用于组
 - 作为图片的 SVG 文件是独立的文档
 - SVG 滤镜按原语组合出的效果来识别
+- `feTurbulence` 是逐像素算出来的图
+- `<pattern>` 是把图块的内容一份份复制出来；长路径只解析一次
+- 页面元素上的 SVG 滤镜（`filter: url(#id)`，实测）；模糊两个方向各用各的量
 - SVG 文字是一行 span
 
 **音视频与输出**
@@ -248,7 +252,7 @@ python3 bench/compare.py Showcase --project bench/tailwind --frames 60
 
 接下来按顺序大概是：画布阴影（`shadowBlur`、`shadowOffsetX/Y`；源码里 Blink 把它做成每次绘制上的一个图像滤镜，见 `CanvasRenderingContext2DState`，所以 `__draw` 可以像加 `filter` 那样加上它；模糊量还要实测），画布图案（`createPattern`），SVG 的 `feComponentTransfer`（`display::Transfer` 已有 Blink 的查找表；SVG 滤镜在线性光下计算，图层的步骤做不到，所以要走特效 pass），然后是下面其余各项。
 
-- SVG 滤镜：同一图片下多个阴影或发光（Figma 的叠加阴影）、内阴影（`arithmetic`）、`feTurbulence` 的噪声再做模糊、位移，或和元素自己的画面合在一起（置换贴图、按元素形状裁出的噪声）、`feMorphology`、`feComponentTransfer`、光照、置换、normal 以外的混合、子区域；`<svg>` 之外的元素上的 SVG 滤镜（`filter: url(#…)`）。都会让渲染停下并报错。
+- SVG 滤镜：同一图片下多个阴影或发光（Figma 的叠加阴影）、内阴影（`arithmetic`）、`feTurbulence` 的噪声再做模糊、位移，或和元素自己的画面合在一起（置换贴图、按元素形状裁出的噪声）、`feMorphology`、`feComponentTransfer`、光照、置换、normal 以外的混合、子区域、单独的 `feOffset`；页面元素上和其他滤镜串在一起的 SVG 滤镜（`filter: url(#a) blur(2px)`）；两个方向模糊量不同的模糊（`stdDeviation="2 6"`）用作阴影的模糊，或用在旋转了非 90 度整数倍的盒子上；横竖缩放比例不同的盒子上的阴影或发光。都会让渲染停下并报错。
 - 画布上：`strokeText`；字号或字重相对画布元素而定的字体（`em`、`%`、`larger`、`bolder`），或带 small-caps、stretch、从右到左的文字；画在画布上的 SVG 图片或 ImageBitmap（`drawImage`）、图案、阴影、SVG 滤镜（`url()`）、`isPointInPath`，以及 `clip()` 内的 `source-in`、`source-out` 或 `destination-atop`：都会让渲染停下并报错。读回像素做不到。Chromium 的解码缓存会跨帧保留图片的上传结果（`canvas.js` `uploadFor`）；ngm 每帧都会忘掉，所以在 Chromium 里复用前面帧上传结果的那次绘制，在 ngm 里会按该帧第一次绘制它来画。
 - 计数器（`content` 里的 `counter()`，以及作用于 `list-item` 的 `counter-reset`、`-increment` 或 `-set`，它们会给列表项重新编号）、`content` 里的图片、`::first-line`、`::first-letter`、英语以外的 `lang` 的引号：都会让渲染停下并报错。图片列表标记（`list-style-image`）、其他计数器样式（armenian、cjk……）、从右到左、伪元素上的列表标记，以及找不到第一行的列表项外侧的标记（以 flex 盒子或图片开头，或者只有空块的项）也一样。
 - `subgrid` 和 `masonry`（Taffy 都没有）；会让渲染停下并报错。

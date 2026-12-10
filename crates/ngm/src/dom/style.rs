@@ -1533,7 +1533,13 @@ impl Computed {
             Display::Inline | Display::InlineBlock if out_of_flow => Display::Block,
             d => d,
         };
-        let atomic = !out_of_flow && matches!(get("display"), Some("inline-block" | "inline-flex" | "inline-grid" | "inline-table"));
+        // A filter on an inline element: Chromium filters it where it
+        // stands in its line. It stands there as a box of its own (as an
+        // inline-block, so it can't break across lines): as a block, a
+        // word blurred in its sentence was on a line by itself.
+        let filtered = display == Display::Inline && !out_of_flow && get("filter").is_some_and(|v| v != "none");
+        let display = if filtered { Display::InlineBlock } else { display };
+        let atomic = !out_of_flow && (filtered || matches!(get("display"), Some("inline-block" | "inline-flex" | "inline-grid" | "inline-table")));
         // A length is inherited as the length, a number as the number. A
         // percentage is a whole one (Blink reads it as an integer: 107.5%
         // is 107%).

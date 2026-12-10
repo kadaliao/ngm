@@ -1338,26 +1338,47 @@ fn in_frame(effects: &[Effect], t: Affine) -> Result<Vec<Effect>, String> {
     let [a, b, c, d, _, _] = t.as_coeffs();
     let (sx, sy) = (a.hypot(b), c.hypot(d));
     let s = (sx * sy).sqrt();
-    let blurs = effects.iter().any(|e| match e {
-        Effect::Blur { radius } | Effect::Glow { radius, .. } => *radius > 0.0,
+    // Whether the box's sides are along the frame's: upright (Some(false))
+    // or on its side (Some(true)). Then a blur can have its own amount
+    // each way; turned otherwise, it would be a blur along a slant.
+    let along = if b.abs() <= 1e-9 * sx && c.abs() <= 1e-9 * sy {
+        Some(false)
+    } else if a.abs() <= 1e-9 * sx && d.abs() <= 1e-9 * sy {
+        Some(true)
+    } else {
+        None
+    };
+    let even = (sx - sy).abs() <= 0.1 * sx.max(sy);
+    // What has one amount of blur both ways in the frame.
+    let round = effects.iter().any(|e| match e {
+        Effect::Blur { radius } => *radius > 0.0 && along.is_none(),
+        Effect::Glow { radius, .. } => *radius > 0.0,
         Effect::Shadow { blur, .. } => *blur > 0.0,
-        Effect::Color { .. } | Effect::Table { .. } => false,
+        Effect::BlurBy { .. } | Effect::Color { .. } | Effect::Table { .. } => false,
     });
     // Blurred with the mean of the two: an edge's value moves by at most
     // 0.242 Δσ/σ (at a σ from it), so scales 10% apart (each σ 5% off the
     // mean) are within 3/255 of Chromium's blur, which has one σ each
     // way: a blur a little rounder than it should be, where the look of
     // it is the same. Further apart it would show.
-    if blurs && (sx - sy).abs() > 0.1 * sx.max(sy) {
+    if round && !even {
         return Err(format!(
-            "ngm can't blur a box scaled this much more one way than the other yet ({:.3} across, {:.3} down; up to a tenth apart is drawn): \
-             scale it evenly, or blur an element inside or outside the scaled one",
+            "ngm can't blur a box scaled this much more one way than the other yet ({:.3} across, {:.3} down; up to a tenth apart is drawn, \
+             and any amount for a blur alone on a box that isn't turned): scale it evenly, or blur an element inside or outside the scaled one",
             sx, sy
         ));
     }
+    if along.is_none() && effects.iter().any(|e| matches!(e, Effect::BlurBy { x, y } if x != y)) {
+        return Err("ngm can't blur more one way than the other on a box turned other than by quarter turns yet".into());
+    }
+    // Each way in the frame: across, down.
+    let each = |x: f64, y: f64| if along == Some(true) { Effect::BlurBy { x: y * sy, y: x * sx } } else { Effect::BlurBy { x: x * sx, y: y * sy } };
     Ok(effects
         .iter()
         .map(|e| match e {
+            Effect::Blur { radius } if !even && along.is_some() => each(*radius, *radius),
+            Effect::BlurBy { x, y } if x == y => Effect::Blur { radius: x * s },
+            Effect::BlurBy { x, y } => each(*x, *y),
             Effect::Blur { radius } => Effect::Blur { radius: radius * s },
             Effect::Glow { radius, color, strength } => Effect::Glow { radius: radius * s, color: color.clone(), strength: *strength },
             Effect::Shadow { x, y, blur, color, only, cut } => Effect::Shadow { x: a * x + c * y, y: b * x + d * y, blur: blur * s, color: color.clone(), only: *only, cut: *cut },
@@ -1514,12 +1535,27 @@ mod tests {
         // Turned a quarter: the shadow's offset turns too.
         let out = in_frame(&e, Affine::rotate(std::f64::consts::FRAC_PI_2)).unwrap();
         assert!(matches!(out[1], Effect::Shadow { x, y, .. } if x.abs() < 1e-9 && (y - 6.0).abs() < 1e-9));
-        // A blur under an uneven scale can't be drawn yet; scales up to a
-        // tenth apart are blurred with their mean.
+        // A shadow under an uneven scale can't be drawn yet; scales up to
+        // a tenth apart are blurred with their mean.
         assert!(in_frame(&e, Affine::scale_non_uniform(2.0, 1.0)).is_err());
         assert!(in_frame(&e, Affine::scale_non_uniform(1.0, 0.88)).is_err());
         let out = in_frame(&e, Affine::scale_non_uniform(0.808, 0.831)).unwrap();
         assert!(matches!(out[0], Effect::Blur { radius } if (radius - 8.0 * (0.808f64 * 0.831).sqrt()).abs() < 1e-9));
+        // A blur alone has its own amount each way, on a box that is
+        // upright or on its side.
+        let blur = [Effect::Blur { radius: 8.0 }];
+        let out = in_frame(&blur, Affine::scale_non_uniform(2.0, 1.0)).unwrap();
+        assert!(matches!(out[0], Effect::BlurBy { x, y } if x == 16.0 && y == 8.0));
+        let down = [Effect::BlurBy { x: 0.0, y: 6.0 }];
+        let out = in_frame(&down, Affine::scale_non_uniform(1.25, 0.5)).unwrap();
+        assert!(matches!(out[0], Effect::BlurBy { x, y } if x == 0.0 && y == 3.0));
+        let out = in_frame(&down, Affine::rotate(std::f64::consts::FRAC_PI_2) * Affine::scale(2.0)).unwrap();
+        assert!(matches!(out[0], Effect::BlurBy { x, y } if x == 12.0 && y == 0.0));
+        // Turned otherwise, only where it is the same both ways.
+        assert!(in_frame(&down, Affine::rotate(0.5)).unwrap_err().contains("quarter turns"));
+        assert!(in_frame(&blur, Affine::rotate(0.5) * Affine::scale_non_uniform(2.0, 1.0)).is_err());
+        let out = in_frame(&[Effect::BlurBy { x: 4.0, y: 4.0 }], Affine::rotate(0.5) * Affine::scale(2.0)).unwrap();
+        assert!(matches!(out[0], Effect::Blur { radius } if (radius - 8.0).abs() < 1e-9));
     }
 
     #[test]

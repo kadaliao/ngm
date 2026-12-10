@@ -536,6 +536,10 @@ pub struct Span {
     /// and its parents' then place it, rather than `valign`.
     #[serde(default)]
     pub inline: Option<usize>,
+    /// `visibility: hidden`: it takes its room and nothing of it is
+    /// drawn, its shadow neither.
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 /// A line height, as CSS computes it: the font's (`normal`), a multiple
@@ -854,6 +858,14 @@ pub enum Effect {
     Blur {
         radius: f64,
     },
+    /// A blur of its own amount each way (an feGaussianBlur with two
+    /// deviations: a rolling digit blurred down the page only; or a blur
+    /// on a box scaled more one way than the other). Each as `Blur`'s
+    /// radius.
+    BlurBy {
+        x: f64,
+        y: f64,
+    },
     Shadow {
         #[serde(default)]
         x: f64,
@@ -945,6 +957,7 @@ impl Effect {
     pub fn reach(&self) -> f64 {
         match self {
             Effect::Blur { radius } | Effect::Glow { radius, .. } => radius * 1.5,
+            Effect::BlurBy { x, y } => x.max(*y) * 1.5,
             Effect::Shadow { x, y, blur, .. } => blur * 1.5 + x.abs().max(y.abs()),
             Effect::Color { .. } | Effect::Table { .. } => 0.0,
         }

@@ -111,7 +111,9 @@ pixel. The current difference for each is in
   `perspective()`); boxes sharing one 3D space with `transform-style:
   preserve-3d`, drawn back to front; `backface-visibility`.
 - `filter`: `blur`, `drop-shadow`, `brightness`, `contrast`, `saturate`,
-  `grayscale`, `sepia`, `invert`, `hue-rotate`, `opacity`.
+  `grayscale`, `sepia`, `invert`, `hue-rotate`, `opacity`; an SVG filter
+  by `url(#id)`, with what ngm draws of SVG filters (below), a blur of
+  its own amount each way too (`stdDeviation="0 8"`, a motion blur).
 - `mix-blend-mode` (every mode) and `isolation`.
 - `clip-path` with `inset()`, `rect()`, `xywh()`, `circle()`, `ellipse()`,
   `polygon()`, `path()` and boxes.
@@ -150,8 +152,9 @@ pixel. The current difference for each is in
   clip paths, masks, `<use>`, `<symbol>` and `<image>`.
 - Text with `<tspan>`s, `text-anchor` and `dominant-baseline`, with its
   font's features (`tabular-nums`…) and variation settings.
-- Filters: blurs, glows and shadows (`feDropShadow`, the same made of
-  primitives, Figma's), color matrices, CSS's filter functions;
+- Filters: blurs (each way its own amount, too), glows and shadows
+  (`feDropShadow`, the same made of primitives, Figma's), color
+  matrices, CSS's filter functions;
   `feTurbulence`'s noise for film grain and paper, as it is or through
   color matrices, floods and merges.
 - Style sheet rules and Tailwind classes on the elements in it; CSS
@@ -203,8 +206,11 @@ planned; none is drawn wrong instead.
   several lines of `vertical-lr`, `text-combine-upright`.
 - `text-spacing-trim: space-first` and `trim-start`.
 - Background or mask pictures ngm can't draw (`image-set()`,
-  `cross-fade()`), `clip-path: url(#…)` and `filter: url(#…)` outside an
-  `<svg>`.
+  `cross-fade()`), `clip-path: url(#…)` outside an `<svg>`, an SVG
+  filter chained with others (`filter: url(#a) blur(2px)`).
+- A blur of different amounts each way on a box turned other than by
+  quarter turns, or as a shadow's; a shadow or a glow on a box scaled
+  more one way than the other.
 - A gradient of more than 168 color stops.
 - Elements Chromium draws with the system's look: form controls, a
   `<button>` with no background or border of its own.
@@ -266,7 +272,7 @@ planned; none is drawn wrong instead.
 | `::before`, `::after`, list markers | [`Generated.tsx`](../bench/remotion/src/Generated.tsx), [`Lists.tsx`](../bench/remotion/src/Lists.tsx) |
 | The composition's own layout | [`Stage.tsx`](../bench/remotion/src/Stage.tsx) |
 | Pictures, SVG files as backgrounds | [`Pictures.tsx`](../bench/remotion/src/Pictures.tsx), [`Patterns.tsx`](../bench/remotion/src/Patterns.tsx) |
-| Inline SVG | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx) |
+| Inline SVG, patterns, noise, SVG filters on boxes | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx), [`Tiles.tsx`](../bench/remotion/src/Tiles.tsx), [`Grain.tsx`](../bench/remotion/src/Grain.tsx), [`Filtered.tsx`](../bench/remotion/src/Filtered.tsx) |
 | Canvas | [`Canvas.tsx`](../bench/remotion/src/Canvas.tsx), [`CanvasText.tsx`](../bench/remotion/src/CanvasText.tsx), [`CanvasImages.tsx`](../bench/remotion/src/CanvasImages.tsx), [`CanvasFilters.tsx`](../bench/remotion/src/CanvasFilters.tsx) |
 | Video, sound, video frames on a canvas | [`bench/media`](../bench/media) (`./make-assets.sh` makes its files) |
 | Data, `fetch`, `calculateMetadata`, charts | [`bench/data`](../bench/data) |

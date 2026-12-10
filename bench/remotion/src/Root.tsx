@@ -24,6 +24,7 @@ import { Motifs } from "./Motifs";
 import { Scenes } from "./Scenes";
 import { Grain } from "./Grain";
 import { Tiles } from "./Tiles";
+import { Filtered } from "./Filtered";
 import { Decorations } from "./Decorations";
 import { Compositing } from "./Compositing";
 import { Dense } from "./Dense";
@@ -62,6 +63,7 @@ export const Root = () => (
     <Composition id="Scenes" component={Scenes} durationInFrames={60} fps={30} width={1920} height={1080} />
     <Composition id="Grain" component={Grain} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Tiles" component={Tiles} durationInFrames={30} fps={30} width={1920} height={1080} />
+    <Composition id="Filtered" component={Filtered} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Decorations" component={Decorations} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Typography" component={Typography} durationInFrames={90} fps={30} width={1920} height={1080} />
   </>
