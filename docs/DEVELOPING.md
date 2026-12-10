@@ -1730,7 +1730,11 @@ machine are noise: look at `uptime` first.
   (`base_fonts`: the system's index is shared), and the still draws
   with the instance that gave the metadata: 0.09 to 0.12 s. Renders
   start sooner by some of it too, and the tests run in a fifth of the
-  time.
+  time. The preview keeps its GPU from one version of the code to the
+  next, has a renderer made while the code loads again (`gpu::ready`),
+  and draws with the instance that gave the metadata (it made three a
+  save): a save is redrawn in 0.1 s of work, not 0.16 to 0.18, and the
+  page asks every 200 ms whether the code changed (500 before).
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma

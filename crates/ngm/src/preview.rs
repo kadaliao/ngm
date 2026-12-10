@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::display::Meta;
 use crate::encode::pipeline::{self, Preview, Settings};
+use crate::gpu::Gpu;
 use crate::script::{Instance, Script};
 
 const PAGE: &str = include_str!("preview.html");
@@ -52,6 +53,11 @@ struct State {
     metas: HashMap<(Option<String>, Option<String>), Result<Meta, String>>,
     /// The composition being looked at, drawing.
     preview: Option<((String, Option<String>), Result<Preview, String>)>,
+    /// The GPU, kept from one version of the code to the next.
+    gpu: Option<Gpu>,
+    /// An instance of this version that has only given metadata: the
+    /// next preview draws with it (each instance runs all the code).
+    spare: Option<Instance>,
     job: Arc<Mutex<Job>>,
     first: Option<String>,
     props: Option<String>,
@@ -68,6 +74,8 @@ pub fn serve(o: Options) -> Result<(), String> {
         checked: Instant::now(),
         metas: HashMap::new(),
         preview: None,
+        gpu: None,
+        spare: None,
         job: Arc::default(),
         first: o.composition,
         props: o.props,
@@ -129,7 +137,7 @@ impl State {
 
     /// Loads the code again if a file it read has changed since.
     fn check(&mut self) {
-        if self.checked.elapsed() < Duration::from_millis(250) {
+        if self.checked.elapsed() < Duration::from_millis(100) {
             return;
         }
         self.checked = Instant::now();
@@ -137,10 +145,15 @@ impl State {
         let old: HashMap<&PathBuf, &Option<SystemTime>> = self.seen.iter().map(|(p, t)| (p, t)).collect();
         let changed = now.iter().any(|(p, t)| old.get(p).is_some_and(|o| *o != t)) || old.len() > now.len() && old.keys().any(|p| !now.iter().any(|(q, _)| q == *p));
         if changed {
+            // A renderer for the next preview, made while the code loads.
+            if let Some(gpu) = &self.gpu {
+                crate::gpu::ready(gpu);
+            }
             self.script = Script::load(&self.entry);
             self.version += 1;
             self.metas.clear();
             self.preview = None;
+            self.spare = None;
             self.seen = self.files();
             println!("reloaded ({})", time_of_day());
         } else {
@@ -155,7 +168,16 @@ impl State {
         }
         let script = self.script.clone()?;
         let exact = self.exact;
-        let m = Instance::new(&script).and_then(|i| i.meta(key.0.as_deref(), key.1.as_deref())).map(|m| Meta { exact, ..m });
+        let instance = match self.spare.take() {
+            Some(i) => Ok(i),
+            None => Instance::new(&script),
+        };
+        let m = instance.and_then(|i| {
+            let m = i.meta(key.0.as_deref(), key.1.as_deref());
+            self.spare = Some(i);
+            m
+        });
+        let m = m.map(|m| Meta { exact, ..m });
         // Files loaded for the first time are watched from now on.
         self.seen = self.files();
         self.metas.insert(key, m.clone());
@@ -167,7 +189,11 @@ impl State {
         if self.preview.as_ref().is_none_or(|(k, _)| *k != key) {
             let meta = self.meta(Some(key.0.clone()), key.1.clone())?;
             let script = self.script.clone()?;
-            self.preview = Some((key.clone(), Preview::new(&script, &meta)));
+            if self.gpu.is_none() {
+                self.gpu = Some(Gpu::new()?);
+            }
+            let gpu = self.gpu.as_ref().unwrap();
+            self.preview = Some((key.clone(), Preview::new(gpu, &script, &meta, self.spare.take())));
             self.seen = self.files();
         }
         let preview = match &mut self.preview {

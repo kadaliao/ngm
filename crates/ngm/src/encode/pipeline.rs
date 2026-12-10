@@ -682,9 +682,17 @@ pub struct Preview {
 }
 
 impl Preview {
-    pub fn new(script: &Script, meta: &Meta) -> Result<Preview, String> {
-        let gpu = Gpu::new()?;
-        let drawer = Drawer::new(gpu.clone(), script, meta)?;
+    /// On `gpu`, with `instance` if there is one (any composition picked
+    /// on it before: this one is picked again).
+    pub fn new(gpu: &Gpu, script: &Script, meta: &Meta, instance: Option<Instance>) -> Result<Preview, String> {
+        let gpu = gpu.clone();
+        let drawer = match instance {
+            Some(i) => {
+                i.meta(meta.id.as_deref(), meta.props.as_deref())?;
+                Drawer::with(gpu.clone(), script, meta, i)?
+            }
+            None => Drawer::new(gpu.clone(), script, meta)?,
+        };
         let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("preview"),
             size: drawer.output.rgba_buffer.size(),

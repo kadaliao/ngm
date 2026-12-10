@@ -221,7 +221,7 @@ async function poll() {
   } catch {
     // The server is away (restarting); try again.
   }
-  setTimeout(poll, 500);
+  setTimeout(poll, 200);
 }
 
 function renderStatus(r) {

@@ -323,6 +323,7 @@ fn render(o: &Options) -> Result<(), String> {
 /// code as it changes.
 fn preview(o: &Options) -> Result<(), String> {
     o.check(&["port", "open", "props", "composition", "exact"])?;
+    ngm::gpu::warm();
     let props = match o.get("props") {
         None => None,
         Some(v) if v.trim_start().starts_with('{') => Some(v.to_string()),

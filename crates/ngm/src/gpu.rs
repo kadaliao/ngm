@@ -16,8 +16,12 @@ pub struct Gpu {
 /// (`warm`).
 type Warm = std::thread::JoinHandle<Result<(Gpu, vello::Renderer), String>>;
 static WARM: std::sync::Mutex<Option<Warm>> = std::sync::Mutex::new(None);
-/// The renderer `warm` made, for the first painter on its device.
-static SPARE: std::sync::Mutex<Option<(wgpu::Device, vello::Renderer)>> = std::sync::Mutex::new(None);
+/// A renderer for the next painter on a device: made, or being made.
+enum Spare {
+    Made(wgpu::Device, vello::Renderer),
+    Making(wgpu::Device, std::thread::JoinHandle<Result<vello::Renderer, String>>),
+}
+static SPARE: std::sync::Mutex<Option<Spare>> = std::sync::Mutex::new(None);
 
 /// Starts making the GPU and a renderer while the code loads: a still
 /// is ready sooner by the time that takes (Vello's shaders, about 50 ms).
@@ -33,10 +37,28 @@ pub fn warm() {
     }
 }
 
-/// The renderer `warm` made, if it is on `device` and not taken.
+/// Starts making a renderer on `gpu` for the next painter, unless one is
+/// made or being made: the preview, after the code changed, while the
+/// code loads again.
+pub fn ready(gpu: &Gpu) {
+    let mut spare = SPARE.lock().unwrap();
+    if spare.is_none() {
+        let device = gpu.device.clone();
+        *spare = Some(Spare::Making(gpu.device.clone(), std::thread::spawn(move || crate::render::renderer(&device))));
+    }
+}
+
+/// The renderer `warm` or `ready` made, if it is on `device`.
 pub fn spare(device: &wgpu::Device) -> Option<vello::Renderer> {
     let mut spare = SPARE.lock().unwrap();
-    if spare.as_ref().is_some_and(|(d, _)| d == device) { spare.take().map(|(_, r)| r) } else { None }
+    match spare.take() {
+        Some(Spare::Made(d, r)) if d == *device => Some(r),
+        Some(Spare::Making(d, h)) if d == *device => h.join().ok()?.ok(),
+        other => {
+            *spare = other;
+            None
+        }
+    }
 }
 
 impl Gpu {
@@ -46,7 +68,7 @@ impl Gpu {
         match warm {
             Some(w) => {
                 let (gpu, renderer) = w.join().map_err(|_| "setting up the GPU panicked".to_string())??;
-                *SPARE.lock().unwrap() = Some((gpu.device.clone(), renderer));
+                *SPARE.lock().unwrap() = Some(Spare::Made(gpu.device.clone(), renderer));
                 Ok(gpu)
             }
             None => Gpu::made(),
