@@ -308,7 +308,7 @@ impl Walk<'_, '_> {
                 let decls: Vec<(String, String)> = self.styles.cascade_pseudo(self.tree, node, PseudoElement::FirstLetter).into_iter().filter(|(k, _)| for_first_letter(k)).collect();
                 if !decls.is_empty() {
                     let pseudo = Pseudo { decls, origin: node, of: of.clone(), quotes: None, counters: None };
-                    let letter = Element { t: "::first-letter".into(), s: Map::new(), a: Map::new(), c: Vec::new(), v: None, k: None, pseudo: Some(Box::new(pseudo)) };
+                    let letter = Element { t: "::first-letter".into(), s: Map::new(), a: Map::new(), c: Vec::new(), v: None, k: None, i: None, pseudo: Some(Box::new(pseudo)) };
                     self.out.letters.insert(el as *const Element, letter);
                 }
             }
@@ -444,7 +444,7 @@ impl Walk<'_, '_> {
             _ => None,
         };
         let pseudo = Pseudo { decls, origin: node, of: of.to_string(), quotes, counters };
-        Ok(Some(Element { t: format!("::{}", name(pe)), s: Map::new(), a: Map::new(), c: Vec::new(), v: None, k: None, pseudo: Some(Box::new(pseudo)) }))
+        Ok(Some(Element { t: format!("::{}", name(pe)), s: Map::new(), a: Map::new(), c: Vec::new(), v: None, k: None, i: None, pseudo: Some(Box::new(pseudo)) }))
     }
 }
 

@@ -6,7 +6,7 @@
 import { createContext } from "react";
 import Reconciler from "react-reconciler";
 import { CanvasElement, ImageElement } from "./canvas.js";
-import { Element, body, head, roots } from "./element.js";
+import { Element, body, changed, deliverResizes, head, laidOut, roots } from "./element.js";
 import { CLOCK } from "./video.js";
 import { DefaultEventPriority, LegacyRoot } from "react-reconciler/constants";
 
@@ -74,7 +74,7 @@ const config = {
   getChildHostContext: (context) => context,
   getPublicInstance: (instance) => instance,
   prepareForCommit: () => null,
-  resetAfterCommit() {},
+  resetAfterCommit: changed,
   preparePortalMount() {},
   detachDeletedInstance() {},
   scheduleTimeout: (f, ms) => setTimeout(f, ms),
@@ -132,10 +132,14 @@ export function createRoot() {
   // timers: those due now run (a few rounds, as each commit may schedule
   // effects), as they would in the browser before its screenshot.
   const flush = () => {
+    // Then what observes sizes is told of them, which may change more.
+    let resized = 0;
     for (let i = 0; i < 1000; i++) {
       reconciler.flushSyncWork();
       reconciler.flushPassiveEffects();
-      if (!globalThis.__ngm_run_timer?.(false)) break;
+      if (globalThis.__ngm_run_timer?.(false)) continue;
+      if (resized++ < 16 && deliverResizes()) continue;
+      break;
     }
     reconciler.flushSyncWork();
     raise();
@@ -155,7 +159,10 @@ export function createRoot() {
 // handlers, refs or children.
 const SKIPPED = new Set(["children", "style", "key", "ref", "dangerouslySetInnerHTML"]);
 
-function serializeNode(node, out) {
+// `numbered`, when the page is to be measured: each element is numbered
+// (`i`) in document order, `nodes` has it by its number and `ends` the
+// number after all it holds.
+function serializeNode(node, out, numbered) {
   if (node.hidden) return;
   if (node.text !== undefined) {
     if (node.text !== "") out.push(String(node.text));
@@ -165,12 +172,16 @@ function serializeNode(node, out) {
   // a clock inside hasn't stamped.
   if (node.type === CLOCK) {
     const start = out.length;
-    for (const child of node.children) serializeNode(child, out);
+    for (const child of node.children) serializeNode(child, out, numbered);
     for (let i = start; i < out.length; i++) if (typeof out[i] === "object" && out[i].k === undefined) out[i].k = node.props.time;
     return;
   }
   const props = node.props;
   const element = { t: node.type };
+  if (numbered) {
+    element.i = numbered.nodes.length;
+    numbered.nodes.push(node);
+  }
   for (const _ in node.__style) {
     element.s = node.__style;
     break;
@@ -190,10 +201,53 @@ function serializeNode(node, out) {
   // A canvas's bitmap: its size and what is drawn on it.
   if (node instanceof CanvasElement) element.v = node.__serialized;
   const children = [];
-  for (const child of node.children) serializeNode(child, children);
+  for (const child of node.children) serializeNode(child, children, numbered);
   if (children.length) element.c = children;
+  if (numbered) numbered.ends[element.i] = numbered.nodes.length;
   out.push(element);
 }
+
+// What holds no laid-out content of its own: what is in it isn't drawn.
+const REPLACED = new Set(["canvas", "video", "audio", "img", "iframe", "object", "embed", "select", "textarea"]);
+
+/**
+ * The page laid out (`__ngm_layout`): each rendered element's box, by
+ * element, kept until something changes (`laidOut.changes`).
+ */
+let measured = null;
+laidOut.measure = () => {
+  if (measured?.changes === laidOut.changes) return measured;
+  const page = { changes: laidOut.changes, boxes: new Map(), numbered: new Set(), unboxed: new Set(), inSvg: new Set() };
+  for (const container of roots) {
+    if (!container.viewport) continue;
+    const out = [];
+    for (const place of [head, body]) {
+      for (const child of place.children) if (child.type === "style" || child.type === "link") serializeNode(child, out);
+    }
+    const numbered = { nodes: [], ends: [] };
+    for (const child of container.children) serializeNode(child, out, numbered);
+    const { nodes, ends } = numbered;
+    const laid = JSON.parse(globalThis.__ngm_layout(JSON.stringify(out), container.viewport[0], container.viewport[1]));
+    for (const node of nodes) page.numbered.add(node);
+    const inside = (i, set) => {
+      for (let k = i + 1; k < ends[i]; k++) set.add(nodes[k]);
+    };
+    for (const i of laid.none) {
+      page.unboxed.add(nodes[i]);
+      inside(i, page.unboxed);
+    }
+    for (const i of laid.contents) page.unboxed.add(nodes[i]);
+    for (const b of laid.boxes) {
+      const node = nodes[b.i];
+      b.parent = b.parent === null || b.parent === undefined ? null : nodes[b.parent];
+      page.boxes.set(node, b);
+      if (node.type === "svg") inside(b.i, page.inSvg);
+      else if (REPLACED.has(node.type)) inside(b.i, page.unboxed);
+    }
+  }
+  measured = page;
+  return page;
+};
 
 /**
  * The committed tree under `container`, as JSON, after the sheets code

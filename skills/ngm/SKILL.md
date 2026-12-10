@@ -26,6 +26,11 @@ one), so it moves the same in every render. They suit what depends only
 on time (a loader turning, a badge pulsing, an entrance); a value that
 depends on anything else is `interpolate()`'s.
 
+Code can measure the page as in a browser: `getBoundingClientRect()`,
+`offsetWidth` and the like give Chromium's numbers, and a
+`ResizeObserver` is told sizes before the frame is drawn. Sizes worked
+out from `useVideoConfig()` are still simpler.
+
 A new video needs no project: one `.tsx` file is enough (React is built
 in), and `public/` beside it holds its files.
 
@@ -123,7 +128,7 @@ nothing in a video.
 | Stops the render | Write |
 |---|---|
 | `@remotion/*` packages other than `transitions`, `google-fonts` and `fonts` (`paths`, `shapes`, `noise`, `media-utils`, `motion-blur`, `three`, `lottie`…) | the SVG or the arithmetic in the project's own code (next section) |
-| `getBoundingClientRect`, `offsetWidth`, `getBBox` of a group or text | sizes from constants and `useVideoConfig()`; flex or grid to place things (a shape's `getTotalLength()`, `getPointAtLength()` and `getBBox()` work) |
+| `getBBox` of a group or text, `getBoundingClientRect()` of an element inside an `<svg>` | `getBoundingClientRect()` of the `<svg>`, or of an HTML element holding the text; a shape's own `getBBox()`; sizes from constants and `useVideoConfig()` |
 | Floats, multi-column layout, `subgrid` | flex or grid |
 | Form controls; a `<button>` with no background or border of its own | a `<div>` styled as the control, or the button with its own background or border |
 | `font-family: -apple-system` alone | `system-ui` (headless Chromium doesn't know `-apple-system` either) |

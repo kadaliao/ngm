@@ -1762,6 +1762,87 @@ pub struct Lowering<'a, 'd> {
     pub defs: &'a svg::Defs<'a>,
 }
 
+/// What a script reads of an element's box (`dom::measure`), in the
+/// page's pixels.
+#[derive(Debug, serde::Serialize)]
+pub struct Measured {
+    /// The element (`Element::i`).
+    pub i: u32,
+    /// Its border box, transforms left out: x, y, width, height.
+    pub at: [f64; 4],
+    /// What its border box covers, transforms in: left, top, right, bottom.
+    pub covers: [f64; 4],
+    /// Its borders' widths and its padding: top, right, bottom, left.
+    pub border: [f64; 4],
+    pub padding: [f64; 4],
+    /// How far what it holds reaches, from its corner: for `scrollWidth`.
+    pub content: [f64; 2],
+    /// The element its offsets are from (its `offsetParent`); None: the
+    /// page, or none for a fixed box.
+    pub parent: Option<u32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fixed: bool,
+    /// An inline element's box on each of its lines, transforms in (its
+    /// client rects); None for a box.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines: Option<Vec<[f64; 4]>>,
+}
+
+/// A page measured: its numbered elements' boxes, and those with none,
+/// not shown (`display: none`, with all in them) or only their
+/// children's (`display: contents`).
+#[derive(Debug, serde::Serialize)]
+pub struct Page {
+    pub boxes: Vec<Measured>,
+    pub none: Vec<u32>,
+    pub contents: Vec<u32>,
+}
+
+/// An inline element's box on each line it is on, in the text's parent's
+/// units: its fragments there joined (`spans` says which spans are in
+/// it), as tall as the content area of its own text (`own`), padding and
+/// borders above and below, margins taken off the first and last.
+fn inline_lines(fragments: &[crate::text::Fragment], spans: impl Fn(usize) -> bool, own: impl Fn(usize) -> bool, s: &Computed, u: &Units) -> Vec<KRect> {
+    let px = |k: &str| s.get(k).and_then(css::length).and_then(|l| l.px(u, 0.0)).unwrap_or(0.0) as f64;
+    let bw = |side: &str| if matches!(s.get(&format!("border{side}Style")), None | Some("none" | "hidden")) { 0.0 } else { px(&format!("border{side}Width")) };
+    let mut lines: Vec<(usize, KRect, Option<(f64, f64)>, Option<(f64, f64)>)> = Vec::new();
+    for f in fragments.iter().filter(|f| spans(f.span)) {
+        let at = match lines.iter().position(|l| l.0 == f.line) {
+            Some(at) => at,
+            None => {
+                lines.push((f.line, KRect::new(f.x0, f.line_box.0, f.x1, f.line_box.1), None, None));
+                lines.len() - 1
+            }
+        };
+        let l = &mut lines[at];
+        l.1.x0 = l.1.x0.min(f.x0);
+        l.1.x1 = l.1.x1.max(f.x1);
+        let join = |a: Option<(f64, f64)>, b: (f64, f64)| Some(a.map_or(b, |a| (a.0.min(b.0), a.1.max(b.1))));
+        if let Some(g) = f.glyphs {
+            l.3 = join(l.3, g);
+            if own(f.span) {
+                l.2 = join(l.2, g);
+            }
+        }
+    }
+    let n = lines.len();
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(i, (_, r, own, any))| {
+            let l = match own.or(any) {
+                Some((top, bottom)) => KRect::new(r.x0, top, r.x1, bottom),
+                None => r,
+            };
+            // Margins are outside the box; padding and borders reach
+            // above and below the text without moving the lines.
+            let x0 = if i == 0 { l.x0 + px("marginLeft") } else { l.x0 };
+            let x1 = if i == n - 1 { l.x1 - px("marginRight") } else { l.x1 };
+            KRect::new(x0, l.y0 - px("paddingTop") - bw("Top"), x1, l.y1 + px("paddingBottom") + bw("Bottom"))
+        })
+        .collect()
+}
+
 /// A background or mask picture: a file of pixels and its size, or an
 /// SVG document.
 pub enum Source {
@@ -1855,6 +1936,121 @@ impl Lowering<'_, '_> {
             self.item(i, &mut flow, &mut layered, false)?;
         }
         Ok(stack(flow, layered, None))
+    }
+
+    /// The boxes of the page's numbered elements (`Measured`), the
+    /// numbered inline elements of each run of text given by its item.
+    pub fn measure(&mut self, top: &[usize], inlines: &HashMap<usize, Vec<(usize, u32, Rc<Computed>)>>) -> Result<Vec<Measured>, String> {
+        let mut out = Vec::new();
+        for &i in top {
+            self.measure_item(i, None, (0.0, 0.0), &css::IDENTITY4, inlines, &mut out)?;
+        }
+        Ok(out)
+    }
+
+    /// The element the offsets of what is in box `up` are from (its
+    /// `offsetParent`): the nearest box that would hold an absolutely
+    /// positioned one (positioned, or transformed, filtered…, measured);
+    /// None for the page, and for what is `fixed`.
+    fn offset_parent(&self, s: &Computed, mut up: Option<usize>) -> Option<u32> {
+        if matches!(s.get("position"), Some("fixed")) {
+            return None;
+        }
+        while let Some(p) = up {
+            let ps = &self.items[p].style;
+            if ps.positioned || contains_fixed(ps) {
+                return self.items[p].of;
+            }
+            up = self.items[p].parent;
+        }
+        None
+    }
+
+    /// Box `i` and what it holds: it is in box `host`, whose corner is at
+    /// `origin` in the page and whose space `m` takes there.
+    fn measure_item(&mut self, i: usize, host: Option<usize>, origin: (f64, f64), m: &css::M4, inlines: &HashMap<usize, Vec<(usize, u32, Rc<Computed>)>>, out: &mut Vec<Measured>) -> Result<(), String> {
+        // What a rectangle covers in the page, taken there by `m`.
+        let page = |m: &css::M4, r: KRect| {
+            let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+            for (px, py) in [(r.x0, r.y0), (r.x1, r.y0), (r.x0, r.y1), (r.x1, r.y1)] {
+                let at = |row: usize| m[row][0] * px + m[row][1] * py + m[row][3];
+                let (cx, cy) = (at(0) / at(3), at(1) / at(3));
+                (x0, y0, x1, y1) = (x0.min(cx), y0.min(cy), x1.max(cx), y1.max(cy));
+            }
+            [x0, y0, x1, y1]
+        };
+        let items = self.items;
+        let item = &items[i];
+        match &item.kind {
+            // The boxes in its lines are placed from the text's parent, and
+            // so are its inline elements' lines.
+            Kind::Text(node, ..) => {
+                if let Some(list) = inlines.get(&i) {
+                    let l = *self.taffy.layout(item.node).map_err(|e| e.to_string())?;
+                    let (x, y) = self.location(i, &l);
+                    let placed = placed(&item.style, node, KRect::new(x, y, x + l.size.width as f64, y + l.size.height as f64));
+                    let fragments = self.text.fragments(&placed);
+                    for (at, of, s) in list {
+                        let within = |span: usize| {
+                            let mut e = placed.spans[span].inline;
+                            while let Some(k) = e {
+                                if k == *at {
+                                    return true;
+                                }
+                                e = placed.inlines[k].parent;
+                            }
+                            false
+                        };
+                        let own = |span: usize| within(span) && placed.spans[span].size.unwrap_or(placed.size) == s.font_size;
+                        let lines = inline_lines(&fragments, within, own, s, &s.units(self.viewport));
+                        let Some(first) = lines.first() else { continue };
+                        let all = lines.iter().fold(*first, |a, r| a.union(*r));
+                        // Its offsets are its first line's, its size all of them.
+                        out.push(Measured {
+                            i: *of,
+                            at: [origin.0 + first.x0, origin.1 + first.y0, all.width(), all.height()],
+                            covers: page(m, all),
+                            border: [0.0; 4],
+                            padding: [0.0; 4],
+                            content: [0.0; 2],
+                            parent: self.offset_parent(s, host),
+                            fixed: false,
+                            lines: Some(lines.iter().map(|r| page(m, *r)).collect()),
+                        });
+                    }
+                }
+                for &c in &item.children {
+                    self.measure_item(c, host, origin, m, inlines, out)?;
+                }
+                return Ok(());
+            }
+            Kind::Marker(_) => return Ok(()),
+            _ => {}
+        }
+        let l = *self.taffy.layout(item.node).map_err(|e| e.to_string())?;
+        let ((x, y), w, h) = (self.location(i, &l), l.size.width as f64, l.size.height as f64);
+        let s = &item.style;
+        let u = s.units(self.viewport);
+        let m = css::mul4(m, &self.placement(i, s, &u, (x, y), (w, h))?);
+        let o = (origin.0 + x, origin.1 + y);
+        if let Some(of) = item.of {
+            let overflow = l.scrollable_overflow_rect;
+            out.push(Measured {
+                i: of,
+                at: [o.0, o.1, w, h],
+                covers: page(&m, KRect::new(0.0, 0.0, w, h)),
+                border: [l.border.top, l.border.right, l.border.bottom, l.border.left].map(f64::from),
+                padding: [l.padding.top, l.padding.right, l.padding.bottom, l.padding.left].map(f64::from),
+                content: [overflow.right().abs() as f64, overflow.bottom().abs() as f64],
+                parent: self.offset_parent(s, host),
+                fixed: matches!(s.get("position"), Some("fixed")),
+                lines: None,
+            });
+        }
+        for &c in &item.children {
+            self.measure_item(c, Some(i), o, &m, inlines, out)?;
+        }
+        Ok(())
     }
 
     /// How box `i`, at `at` in its parent, is placed in its parent's
@@ -2386,52 +2582,14 @@ impl Lowering<'_, '_> {
             // as tall as the content area of its own text (not that of
             // text in it with a box of its own, or of another size),
             // whatever the line's height.
-            let own = |span: &usize| {
-                let innermost = decos.iter().filter(|(_, list)| list.contains(span)).min_by_key(|(_, list)| list.len()).map(|(e, _)| *e);
-                innermost == Some(*d) && placed.spans[*span].size.unwrap_or(placed.size) == s.font_size
+            let own = |span: usize| {
+                let innermost = decos.iter().filter(|(_, list)| list.contains(&span)).min_by_key(|(_, list)| list.len()).map(|(e, _)| *e);
+                innermost == Some(*d) && placed.spans[span].size.unwrap_or(placed.size) == s.font_size
             };
-            let mut lines: Vec<(usize, KRect, Option<(f64, f64)>, Option<(f64, f64)>)> = Vec::new();
-            for f in fragments.iter().filter(|f| spans.contains(&f.span)) {
-                let at = match lines.iter().position(|l| l.0 == f.line) {
-                    Some(at) => at,
-                    None => {
-                        lines.push((f.line, KRect::new(f.x0, f.line_box.0, f.x1, f.line_box.1), None, None));
-                        lines.len() - 1
-                    }
-                };
-                let l = &mut lines[at];
-                l.1.x0 = l.1.x0.min(f.x0);
-                l.1.x1 = l.1.x1.max(f.x1);
-                let join = |a: Option<(f64, f64)>, b: (f64, f64)| Some(a.map_or(b, |a| (a.0.min(b.0), a.1.max(b.1))));
-                if let Some(g) = f.glyphs {
-                    l.3 = join(l.3, g);
-                    if own(&f.span) {
-                        l.2 = join(l.2, g);
-                    }
-                }
-            }
-            let lines: Vec<KRect> = lines
-                .into_iter()
-                .map(|(_, r, own, any)| match own.or(any) {
-                    Some((top, bottom)) => KRect::new(r.x0, top, r.x1, bottom),
-                    None => r,
-                })
-                .collect();
-            if lines.is_empty() {
+            let boxes = inline_lines(&fragments, |span| spans.contains(&span), own, &s, &u);
+            if boxes.is_empty() {
                 continue;
             }
-            let n = lines.len();
-            let boxes: Vec<KRect> = lines
-                .iter()
-                .enumerate()
-                .map(|(i, l)| {
-                    // Margins are outside the box; padding and borders reach
-                    // above and below the text without moving the lines.
-                    let x0 = if i == 0 { l.x0 + px("marginLeft") } else { l.x0 };
-                    let x1 = if i == n - 1 { l.x1 - px("marginRight") } else { l.x1 };
-                    KRect::new(x0, l.y0 - px("paddingTop") - bw("Top"), x1, l.y1 + px("paddingBottom") + bw("Bottom"))
-                })
-                .collect();
             let clip_text = s.get("backgroundClip") == Some("text");
             let area = boxes.iter().skip(1).fold(boxes[0], |a, r| a.union(*r));
             let mut back = Vec::new();

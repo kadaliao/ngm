@@ -99,7 +99,7 @@ fn file_element(n: roxmltree::Node, sheets: &mut Vec<String>) -> Element {
             c.push(DomNode::Text(text.to_string()));
         }
     }
-    Element { t, s, a, c, v: None, k: None, pseudo: None }
+    Element { t, s, a, c, v: None, k: None, i: None, pseudo: None }
 }
 
 impl File {
@@ -312,7 +312,7 @@ pub fn measure(tag: &str, props: &str, at: f64) -> Result<[f64; 7], String> {
         Some(Value::Object(s)) => s,
         _ => serde_json::Map::new(),
     };
-    let el = Element { t: tag.to_string(), s, a, c: Vec::new(), v: None, k: None, pseudo: None };
+    let el = Element { t: tag.to_string(), s, a, c: Vec::new(), v: None, k: None, i: None, pseudo: None };
     let len = |el: &Element, name: &str, _: f64| -> Result<f64, String> {
         let Some(v) = prop(el, name) else { return Ok(0.0) };
         match number(&v) {

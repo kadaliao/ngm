@@ -113,8 +113,9 @@ crates/ngm/src/
                      aac.rs (AudioToolbox)
   preview.rs .html   `ngm preview`: std-only HTTP server and the page
 runtime/src/         the embedded JS: host.js (React reconciler host),
-                     element.js (what a ref gets: live attributes and style;
-                     the document's head),
+                     element.js (what a ref gets: live attributes and style,
+                     where it is laid out; the document's head;
+                     ResizeObserver),
                      index.js (compositions, frames), video.js (Remotion API),
                      fonts.js, draw.js, canvas.js (<canvas> and its 2D
                      context, kept as the renderer's nodes), transitions.js
@@ -441,6 +442,30 @@ machine are noise: look at `uptime` first.
   render, the timers due now run until none are left (`host.js` `flush`):
   React schedules a state set in an effect on one, and Chromium has run it
   before Remotion's screenshot.
+- **Code measures the page as laid out** (`element.js` `boxOf`;
+  `host.js` `laidOut.measure`; `__ngm_layout`; `dom::measure`,
+  `Lowering::measure`). A read serializes what is rendered with each
+  element numbered (`Element::i`) and lays it out as a frame is, without
+  painting, with a text engine of its own (the one `measureText` uses);
+  what comes back is kept until something changes (`laidOut.changes`: a
+  commit, or a style, attribute, child or font set from code). Elements
+  not shown (`display: none` and what is in it, `contents`, what a
+  canvas or a video holds) have a box of nothing; one in an `<svg>`, or
+  inline with no text, stops. Measured against Chromium, every number
+  to 0.03px: Blink rounds each of `offsetWidth`, `clientWidth`,
+  `scrollWidth`, `offsetLeft` on its own (`LayoutUnit::Round`, halves
+  up; it no longer snaps a size by where the box starts: a box at 633.5
+  by 33.5 is 34 wide); `offsetParent` is the nearest box that would
+  hold an absolutely positioned one, a transformed one too; an inline
+  element's offsets are its first line's and its size its lines'
+  union, each line as tall as its font's ascent and descent, each
+  rounded, with padding and borders, and not over the space at a break.
+  Painted inline backgrounds were taller by those fractions and reached
+  over that space until December 2026. A `ResizeObserver` is told after
+  React's work and the timers due are done (`flush`), up to 16 rounds a
+  frame, the first time whatever the size. Remotion holds the
+  composition 999999px up while its first layout effects run, so a
+  probe compares x and sizes, or y with that taken off.
 - **React swallows what `onUncaughtError` throws** (it rethrows it in a
   `setTimeout`). `host.js` keeps the error and throws it after the render;
   without that, a throwing component gives a blank frame and no error.

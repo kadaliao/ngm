@@ -35,6 +35,7 @@
 - 外边距、内边距、边框、`box-sizing`；按内容定尺寸（`min-content`、`max-content`、`fit-content`、`stretch`），`min-` 和 `max-` 尺寸，`aspect-ratio`；`display: none` 和 `contents`。
 - 嵌在文字行里的 `inline-block`、`inline-flex` 和图片，支持 `vertical-align`。
 - 合成的子元素和 Remotion 一样，是一列 flex 项目，容器和视频一样大。
+- 代码可以读出元素在哪，数值和 Chromium 一致：`getBoundingClientRect()` 和 `getClientRects()`（算上变换；行内元素给出每一行的框）、`offsetLeft`、`offsetTop`、`offsetWidth`、`offsetHeight`、`offsetParent`、`clientWidth`、`clientHeight`、`scrollWidth`、`scrollHeight`；`ResizeObserver`，在这一帧画出来之前通知。SVG 图形的 `getTotalLength()`、`getPointAtLength()` 和 `getBBox()`。
 
 ## 盒子
 
@@ -138,7 +139,7 @@
 
 **代码**
 
-- 需要页面已完成布局的接口：`getBoundingClientRect`、`offsetWidth`、编组或文字的 `getBBox`，尺寸写成百分比或 `em` 的 SVG 图形的长度和包围盒；`element.animate()`；滚动。（尺寸用用户单位的图形，`getTotalLength()`、`getPointAtLength()` 和 `getBBox()` 都能用。）
+- 在页面里量 `<svg>` 里面的元素（对 `<rect>` 调 `getBoundingClientRect()`）、编组或文字的 `getBBox`、`getComputedTextLength`、里面没有文字的行内元素；尺寸写成百分比或 `em` 的 SVG 图形的长度和包围盒；`element.animate()`；滚动。
 - 不打算做：除 `@remotion/transitions`、`@remotion/google-fonts` 和 `@remotion/fonts` 以外的 `@remotion/*`
   包；转场里 fade、slide、wipe、flip、clock-wipe、iris、none 以外的效果（可以写成自定义
   presentation），以及 `motionBlur`。

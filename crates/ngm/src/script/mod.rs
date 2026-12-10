@@ -19,7 +19,9 @@ mod npm;
 pub(crate) mod styles;
 mod tailwind;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -895,8 +897,11 @@ impl Instance {
             globals.set("__ngm_svg_path", path).map_err(|e| e.to_string())?;
             let shape = Function::new(ctx.clone(), svg_shape).map_err(|e| e.to_string())?;
             globals.set("__ngm_shape", shape).map_err(|e| e.to_string())?;
-            let measure = measure_text(&ctx, handed.clone(), bytes.clone(), script.public.clone()).map_err(|e| e.to_string())?;
+            let measurer: Rc<RefCell<Option<Measurer>>> = Default::default();
+            let measure = measure_text(&ctx, measurer.clone(), handed.clone(), bytes.clone(), script.public.clone()).map_err(|e| e.to_string())?;
             globals.set("__ngm_measure_text", measure).map_err(|e| e.to_string())?;
+            let layout = measure_layout(&ctx, measurer, handed.clone(), bytes.clone(), script.clone()).map_err(|e| e.to_string())?;
+            globals.set("__ngm_layout", layout).map_err(|e| e.to_string())?;
             ctx.eval::<(), _>(PRELUDE).map_err(|e| js_error(&ctx, e))?;
             ctx.eval::<(), _>(WEB).map_err(|e| js_error(&ctx, e))?;
             ctx.eval::<(), _>(INTL).map_err(|e| js_error(&ctx, e))?;
@@ -1079,33 +1084,82 @@ fn read_faces(json: &str, bytes: &Mutex<Vec<Arc<Vec<u8>>>>) -> Result<Vec<crate:
 /// the renderer will lay it out (`Text::line_metrics`), with the fonts
 /// the code has added so far. The families come back as the fonts know
 /// them (`font`).
+/// What a script measures with (`measureText`, `getBoundingClientRect()`):
+/// a text engine of its own, with the fonts the page has, and pictures'
+/// sizes.
+struct Measurer {
+    text: crate::text::Text,
+    assets: crate::dom::Assets,
+    seen: std::collections::HashSet<String>,
+}
+
+impl Measurer {
+    /// The measurer, with the fonts handed over so far and those waiting
+    /// in the script (`__ngm_fonts`), and `more`.
+    fn ready<'a>(
+        slot: &'a mut Option<Measurer>,
+        ctx: &Ctx<'_>,
+        handed: &Mutex<Vec<crate::fonts::Face>>,
+        bytes: &Mutex<Vec<Arc<Vec<u8>>>>,
+        public: &Path,
+        more: Vec<crate::fonts::Face>,
+    ) -> Result<&'a mut Measurer, String> {
+        let waiting: String = ctx.eval("JSON.stringify(globalThis.__ngm_fonts || [])").map_err(|e| js_error(ctx, e))?;
+        let mut faces = handed.lock().unwrap().clone();
+        faces.extend(read_faces(&waiting, bytes)?);
+        faces.extend(more);
+        let m = slot.get_or_insert_with(|| Measurer { text: crate::text::Text::default(), assets: crate::dom::Assets::new(public.to_path_buf()), seen: Default::default() });
+        let new: Vec<crate::fonts::Face> = faces
+            .into_iter()
+            .filter(|f| m.seen.insert(format!("{}|{}|{}|{}|{}", f.family, f.src, f.weight, f.style, f.unicode_range)))
+            .collect();
+        if !new.is_empty() {
+            m.text.add_faces(new, public)?;
+        }
+        Ok(m)
+    }
+}
+
+/// `__ngm_layout(page, width, height)`: the page (a frame's JSON, its
+/// elements numbered) laid out in a video of that size, as JSON
+/// (`dom::measure`).
+fn measure_layout<'js>(
+    ctx: &Ctx<'js>,
+    measurer: Rc<RefCell<Option<Measurer>>>,
+    handed: Arc<Mutex<Vec<crate::fonts::Face>>>,
+    bytes: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
+    script: Script,
+) -> rquickjs::Result<Function<'js>> {
+    Function::new(ctx.clone(), move |ctx: Ctx<'_>, page: String, width: f64, height: f64| -> rquickjs::Result<String> {
+        let run = || -> Result<String, String> {
+            let files: Vec<String> = ctx.eval("globalThis.__ngm_css_files || []").map_err(|e| js_error(&ctx, e))?;
+            let files: Vec<PathBuf> = files.into_iter().map(PathBuf::from).collect();
+            let viewport = (width as f32, height as f32);
+            let styles = script.styles(&files, viewport)?;
+            let mut slot = measurer.borrow_mut();
+            let m = Measurer::ready(&mut slot, &ctx, &handed, &bytes, &script.public, styles.font_faces())?;
+            let dom: Vec<crate::dom::DomNode> = serde_json::from_str(&page).map_err(|e| format!("the page to measure: {e}"))?;
+            let boxes = crate::dom::measure(&dom, &mut m.text, &m.assets, &styles, viewport.0, viewport.1)?;
+            if let Some(e) = m.text.take_error() {
+                return Err(e);
+            }
+            serde_json::to_string(&boxes).map_err(|e| e.to_string())
+        };
+        run().map_err(|e| rquickjs::Exception::throw_message(&ctx, &e))
+    })
+}
+
 fn measure_text<'js>(
     ctx: &Ctx<'js>,
+    measurer: Rc<RefCell<Option<Measurer>>>,
     handed: Arc<Mutex<Vec<crate::fonts::Face>>>,
     bytes: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
     public: PathBuf,
 ) -> rquickjs::Result<Function<'js>> {
-    struct Measurer {
-        text: crate::text::Text,
-        seen: std::collections::HashSet<String>,
-    }
-    let measurer: std::rc::Rc<std::cell::RefCell<Option<Measurer>>> = Default::default();
     Function::new(ctx.clone(), move |ctx: Ctx<'_>, spec: String| -> rquickjs::Result<String> {
         let run = || -> Result<String, String> {
-            let waiting: String = ctx
-                .eval("JSON.stringify(globalThis.__ngm_fonts || [])")
-                .map_err(|e| js_error(&ctx, e))?;
-            let mut faces = handed.lock().unwrap().clone();
-            faces.extend(read_faces(&waiting, &bytes)?);
             let mut slot = measurer.borrow_mut();
-            let m = slot.get_or_insert_with(|| Measurer { text: crate::text::Text::default(), seen: Default::default() });
-            let new: Vec<crate::fonts::Face> = faces
-                .into_iter()
-                .filter(|f| m.seen.insert(format!("{}|{}|{}|{}|{}", f.family, f.src, f.weight, f.style, f.unicode_range)))
-                .collect();
-            if !new.is_empty() {
-                m.text.add_faces(new, &public)?;
-            }
+            let m = Measurer::ready(&mut slot, &ctx, &handed, &bytes, &public, Vec::new())?;
             let mut node: crate::display::TextNode = serde_json::from_str(&spec).map_err(|e| format!("measureText: {e}"))?;
             node.font = node.font.map(|f| crate::dom::style::font_family(&f));
             let metrics = m.text.line_metrics(&node)?;
@@ -1321,6 +1375,59 @@ mod tests {
         let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
         let text = serde_json::to_string(&dom).unwrap();
         assert!(text.contains("\"70 30 5 30 40\""), "{text}");
+    }
+
+    #[test]
+    fn refs_measure_the_page() {
+        // Boxes as laid out (a turned one's bounds, offsets from a
+        // positioned box), an inline element's lines, nothing for one not
+        // shown; and a ResizeObserver told the size, which then sizes
+        // something else, before the frame is read.
+        let dir = temp("layout");
+        let path = write(
+            &dir,
+            "L.tsx",
+            r##"import { useEffect, useLayoutEffect, useRef, useState } from "react";
+            import { Composition, registerRoot } from "remotion";
+            const C = () => {
+              const a = useRef<HTMLDivElement>(null);
+              const b = useRef<HTMLDivElement>(null);
+              const s = useRef<HTMLSpanElement>(null);
+              const n = useRef<HTMLDivElement>(null);
+              const o = useRef<HTMLDivElement>(null);
+              const [m, setM] = useState("");
+              const [w, setW] = useState(0);
+              useLayoutEffect(() => {
+                const r = b.current!.getBoundingClientRect();
+                const parts = [a.current!.offsetLeft, a.current!.offsetTop, a.current!.offsetWidth, a.current!.clientWidth, a.current!.offsetParent === b.current, Math.round(r.width), s.current!.getClientRects().length, n.current!.getBoundingClientRect().width];
+                setM(parts.join(" "));
+              }, []);
+              useEffect(() => {
+                const ro = new ResizeObserver(([e]) => setW(e.contentRect.width));
+                ro.observe(o.current!);
+                return () => ro.disconnect();
+              }, []);
+              return (
+                <div style={{ fontFamily: "Arial", fontSize: 20 }}>
+                  <div ref={b} style={{ position: "relative", margin: 10, width: 100, height: 40, border: "2px solid", transform: "rotate(90deg)" }}>
+                    <div ref={a} style={{ marginLeft: 5.5, width: 30, height: 10, border: "3px solid" }} />
+                  </div>
+                  <p style={{ width: 60 }}><span ref={s}>a few words in it</span></p>
+                  <div ref={n} style={{ display: "none" }} />
+                  <div ref={o} style={{ width: "50%", padding: 4 }}>{m}</div>
+                  <div style={{ width: w }}>{w}</div>
+                </div>
+              );
+            };
+            registerRoot(() => <Composition id="L" component={C} width={200} height={200} fps={30} durationInFrames={1} />);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(Some("L"), None).unwrap();
+        let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
+        let text = serde_json::to_string(&dom).unwrap();
+        assert!(text.contains("\"6 0 30 24 true 40 3 0\""), "{text}");
+        assert!(text.contains("\"92\""), "{text}");
     }
 
     #[test]

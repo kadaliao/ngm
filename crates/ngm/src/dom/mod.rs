@@ -90,6 +90,9 @@ pub struct Element {
     /// innermost sequence it is in, where that changes (`animate`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub k: Option<f64>,
+    /// Its number, in a page sent to be measured (`measure`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub i: Option<u32>,
     /// For a `::before` or `::after`, made by `generated`: its style and
     /// where it comes from.
     #[serde(skip)]
@@ -418,11 +421,13 @@ struct Item<'d> {
     reordered: bool,
     /// The element it is in (for its `perspective`).
     parent: Option<usize>,
+    /// The element's number in a page being measured (`Element::i`).
+    of: Option<u32>,
 }
 
 impl<'d> Item<'d> {
     fn new(kind: Kind<'d>, style: Rc<Computed>, node: NodeId) -> Item<'d> {
-        Item { kind, style, node, children: Vec::new(), cb: None, probe: None, line_in: None, end: 0, reordered: false, parent: None }
+        Item { kind, style, node, children: Vec::new(), cb: None, probe: None, line_in: None, end: 0, reordered: false, parent: None, of: None }
     }
 }
 
@@ -476,7 +481,13 @@ struct InlineEl {
     style: Rc<Computed>,
     valign: display::VAlign,
     parent: Option<Rc<InlineEl>>,
+    /// The element's number in a page being measured.
+    of: Option<u32>,
 }
+
+/// The numbered inline elements of a run of text (`Element::i`): where
+/// each is in `TextNode::inlines`, its number and its style.
+type InlinesOf = Vec<(usize, u32, Rc<Computed>)>;
 
 /// An element's `vertical-align`.
 /// The elements that hold list items as a list.
@@ -551,6 +562,11 @@ struct Builder<'d, 'a> {
     calcs: paint::Calcs,
     /// Inline elements drawn with a box of their own.
     decos: Vec<Rc<Computed>>,
+    /// The numbered inline elements of each run of text, by its item.
+    inlines_of: HashMap<usize, InlinesOf>,
+    /// Numbered elements with no box: not shown (`display: none`), or
+    /// only their children's (`contents`).
+    unboxed: RefCell<(Vec<u32>, Vec<u32>)>,
     /// The boxes absolutely positioned boxes are placed in, innermost
     /// last (None: the page), and whether fixed ones are placed there too.
     cbs: Vec<(Option<usize>, bool)>,
@@ -764,7 +780,7 @@ impl<'d> Builder<'d, '_> {
         let ms = Rc::new(self.checked(el, ms, &own, style)?);
         let outside = position != "inside";
         let text_of = |b: &Self, text: String| -> Result<TextNode, String> {
-            let (mut spans, _, _, inlines, _) = spans(&[Piece::new(text, ms.clone(), &Rc::default())], &b.raised)?;
+            let (mut spans, _, _, inlines, ..) = spans(&[Piece::new(text, ms.clone(), &Rc::default())], &b.raised)?;
             // Lines drawn across the item don't reach a marker outside it.
             for s in &mut spans {
                 s.decorations.clear();
@@ -884,7 +900,7 @@ impl<'d> Builder<'d, '_> {
         // passes on as it is) under the names React gives them
         // (`floodOpacity`), which are what svg.rs reads.
         let a = el.a.iter().map(|(k, v)| (if k.contains('-') && !k.starts_with("data-") && !k.starts_with("aria-") { svg::camel(k) } else { k.clone() }, v.clone()));
-        let mut out = Element { t: el.t.clone(), s: el.s.clone(), a: a.collect(), c: Vec::with_capacity(el.c.len()), v: None, k: el.k, pseudo: None };
+        let mut out = Element { t: el.t.clone(), s: el.s.clone(), a: a.collect(), c: Vec::with_capacity(el.c.len()), v: None, k: el.k, i: None, pseudo: None };
         for c in &el.c {
             out.c.push(match c {
                 DomNode::Element(child) => {
@@ -1251,6 +1267,7 @@ impl<'d> Builder<'d, '_> {
 
     fn pseudo_child(&self, el: &'d Element, parent: &Rc<Computed>, out: &mut Vec<Child<'d>>) -> Result<(), String> {
         let s = self.style(el, parent, usize::MAX)?;
+        self.note_unboxed(el, s.display);
         match s.display {
             Show::None => {}
             Show::Contents => self.kids(el, &s, out)?,
@@ -1259,12 +1276,24 @@ impl<'d> Builder<'d, '_> {
         Ok(())
     }
 
+    /// Notes a numbered element that has no box (`unboxed`).
+    fn note_unboxed(&self, el: &Element, display: Show) {
+        if let Some(i) = el.i {
+            match display {
+                Show::None => self.unboxed.borrow_mut().0.push(i),
+                Show::Contents => self.unboxed.borrow_mut().1.push(i),
+                _ => {}
+            }
+        }
+    }
+
     fn children(&self, nodes: &'d [DomNode], parent: &Rc<Computed>, out: &mut Vec<Child<'d>>) -> Result<(), String> {
         for (slot, n) in nodes.iter().enumerate() {
             match n {
                 DomNode::Text(t) => self.text_child(t.as_ptr() as usize, Cow::Borrowed(t), parent, out)?,
                 DomNode::Element(el) => {
                     let s = self.style(el, parent, slot)?;
+                    self.note_unboxed(el, s.display);
                     match s.display {
                         Show::None => {}
                         Show::Contents => self.kids(el, &s, out)?,
@@ -1325,7 +1354,7 @@ impl<'d> Builder<'d, '_> {
             return Ok(true);
         }
         let own = valign(style, self.viewport);
-        let me = Rc::new(InlineEl { style: style.clone(), valign: own, parent: within.cloned() });
+        let me = Rc::new(InlineEl { style: style.clone(), valign: own, parent: within.cloned(), of: el.i });
         let raised = match own {
             display::VAlign::Baseline => raised,
             own => own,
@@ -1417,7 +1446,7 @@ impl<'d> Builder<'d, '_> {
             };
             p.atomic.is_none() && (p.br || flow && preserved)
         });
-        let (spans, span_decos, atomics, inlines, span_styles) = spans(&pieces, &self.raised)?;
+        let (spans, span_decos, atomics, inlines, span_styles, inlines_of) = spans(&pieces, &self.raised)?;
         if !kept && spans.iter().all(|s| s.text.trim().is_empty() && s.before == 0.0 && s.after == 0.0 && s.atomic.is_none()) {
             return Ok(None);
         }
@@ -1433,6 +1462,9 @@ impl<'d> Builder<'d, '_> {
         }
         let node = text_node(spans, inlines, block, first);
         let i = self.items.len();
+        if !inlines_of.is_empty() {
+            self.inlines_of.insert(i, inlines_of);
+        }
         let taffy_node = self.taffy.new_leaf_with_context(Style::default(), Measure::Text(i)).map_err(|e| e.to_string())?;
         self.items.push(Item::new(Kind::Text(node, decos, span_styles), block.clone(), taffy_node));
         // The boxes in the lines are drawn with the text.
@@ -1536,9 +1568,11 @@ impl<'d> Builder<'d, '_> {
                 }
             }
             self.items.push(Item::new(kind, style.clone(), NodeId::from(0u64)));
+            self.items[i].of = el.i;
             self.taffy.new_leaf_with_context(layout, m).map_err(|e| e.to_string())?
         } else {
             self.items.push(Item::new(kind, style.clone(), NodeId::from(0u64)));
+            self.items[i].of = el.i;
             // Boxes positioned inside this one, absolutely (any positioned
             // box) or fixed too (a transformed or filtered one).
             let fixed_cb = paint::contains_fixed(&style);
@@ -1765,18 +1799,21 @@ fn collect_style_elements(dom: &[DomNode], f: &mut dyn FnMut(&str)) {
 
 /// Spans, the boxed inline elements each is in, and the boxes standing in
 /// the line (span, item).
-type Spans = (Vec<display::Span>, Vec<Rc<Vec<usize>>>, Vec<(usize, usize)>, Vec<display::Inline>, Vec<Option<Rc<Computed>>>);
+type Spans = (Vec<display::Span>, Vec<Rc<Vec<usize>>>, Vec<(usize, usize)>, Vec<display::Inline>, Vec<Option<Rc<Computed>>>, InlinesOf);
 
 /// Where inline element `e` is in `table`, added (after the element it
-/// is in) if it isn't yet.
-fn inline_index(e: &Rc<InlineEl>, table: &mut Vec<display::Inline>, seen: &mut HashMap<*const InlineEl, usize>) -> usize {
+/// is in) if it isn't yet; numbered ones noted in `of`.
+fn inline_index(e: &Rc<InlineEl>, table: &mut Vec<display::Inline>, seen: &mut HashMap<*const InlineEl, usize>, of: &mut InlinesOf) -> usize {
     if let Some(&i) = seen.get(&Rc::as_ptr(e)) {
         return i;
     }
-    let parent = e.parent.as_ref().map(|p| inline_index(p, table, seen));
+    let parent = e.parent.as_ref().map(|p| inline_index(p, table, seen, of));
     let s = &e.style;
     table.push(display::Inline { size: s.font_size, weight: s.font_weight, font: s.font_family.to_string(), italic: s.italic, stretch: Some(s.font_stretch), valign: e.valign, leading: s.leading, parent });
     seen.insert(Rc::as_ptr(e), table.len() - 1);
+    if let Some(i) = e.of {
+        of.push((table.len() - 1, i, e.style.clone()));
+    }
     table.len() - 1
 }
 
@@ -1791,6 +1828,7 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
     let mut styles: Vec<Option<Rc<Computed>>> = Vec::new();
     let mut inlines = Vec::new();
     let mut seen = HashMap::new();
+    let mut of = Vec::new();
     // Whether the text so far ends in collapsible space (or is empty).
     let mut after_space = true;
     for p in pieces {
@@ -1805,7 +1843,7 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
                 italic: Some(s.italic),
                 atomic: Some(display::Atomic { width: 0.0, height: 0.0, baseline: None, min_width: 0.0 }),
                 valign: p.valign,
-                inline: p.inline.as_ref().map(|e| inline_index(e, &mut inlines, &mut seen)),
+                inline: p.inline.as_ref().map(|e| inline_index(e, &mut inlines, &mut seen, &mut of)),
                 ..Default::default()
             });
             decos.push(p.decos.clone());
@@ -1899,7 +1937,7 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
             before: p.before,
             after: p.after,
             valign: p.valign,
-            inline: p.inline.as_ref().map(|e| inline_index(e, &mut inlines, &mut seen)),
+            inline: p.inline.as_ref().map(|e| inline_index(e, &mut inlines, &mut seen, &mut of)),
             ..Default::default()
         });
         decos.push(p.decos.clone());
@@ -1929,7 +1967,7 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
     let mut k = keep.iter();
     styles.retain(|_| *k.next().unwrap());
     let atomics = boxes.iter().enumerate().filter_map(|(span, a)| a.map(|a| (span, a))).collect();
-    Ok((out, decos, atomics, inlines, styles))
+    Ok((out, decos, atomics, inlines, styles, of))
 }
 
 fn capitalize(s: &str) -> String {
@@ -2109,12 +2147,34 @@ impl Memo {
 /// Lays out one frame's elements in a `width` by `height` viewport and
 /// turns them into drawing nodes.
 pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles, width: f32, height: f32) -> Result<Vec<Node>, String> {
+    match lay(dom, text, assets, styles, width, height, false)? {
+        Laid::Nodes(nodes) => Ok(nodes),
+        Laid::Measured(_) => unreachable!("lowered"),
+    }
+}
+
+/// The boxes of the elements of `dom` numbered (`Element::i`), laid out
+/// as the page would be: what a script's `getBoundingClientRect()` and
+/// the like read.
+pub fn measure(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles, width: f32, height: f32) -> Result<paint::Page, String> {
+    match lay(dom, text, assets, styles, width, height, true)? {
+        Laid::Measured(boxes) => Ok(boxes),
+        Laid::Nodes(_) => unreachable!("measured"),
+    }
+}
+
+enum Laid {
+    Nodes(Vec<Node>),
+    Measured(paint::Page),
+}
+
+fn lay(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles, width: f32, height: f32, measuring: bool) -> Result<Laid, String> {
     // Lengths in `ch` and `ex` are of a font, which the text engine
     // knows and styles are made without: the fonts they were wanted in
     // (`style::wanted_fonts`) are measured, and the page lowered again.
     // Once for each such font and size in a render.
     for _ in 0..8 {
-        let out = lower_once(dom, text, assets, styles, width, height);
+        let out = lower_once(dom, text, assets, styles, width, height, measuring);
         let wanted = style::wanted_fonts();
         if wanted.is_empty() {
             return out;
@@ -2125,10 +2185,10 @@ pub fn lower(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles,
         }
         MEMO.with(|m| *m.borrow_mut() = Memo::default());
     }
-    lower_once(dom, text, assets, styles, width, height)
+    lower_once(dom, text, assets, styles, width, height, measuring)
 }
 
-fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles, width: f32, height: f32) -> Result<Vec<Node>, String> {
+fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles, width: f32, height: f32, measuring: bool) -> Result<Laid, String> {
     let env = Env { viewport: (width, height) };
     // <style> elements add to the page's sheets.
     let mut inline_sheets = Vec::new();
@@ -2159,6 +2219,8 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
         styles,
         calcs: paint::Calcs::default(),
         decos: Vec::new(),
+        inlines_of: HashMap::new(),
+        unboxed: RefCell::default(),
         raised: HashMap::new(),
         cbs: vec![(None, true)],
         moved: HashMap::new(),
@@ -2328,7 +2390,12 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
     let seq = sequence(&b.items);
     let defs = defs(dom, &b.items);
     let mut painter = paint::Lowering { items: &b.items, assets, taffy: &b.taffy, viewport: (width, height), text, decos: &b.decos, places: &places, seq: &seq, contexts: Vec::new(), origin: (0.0, 0.0), lefts: vec![0.0; b.items.len()], svgs: &b.svg_docs, defs: &defs };
-    painter.page(&top)
+    if measuring {
+        let boxes = painter.measure(&top, &b.inlines_of)?;
+        let (none, contents) = b.unboxed.take();
+        return Ok(Laid::Measured(paint::Page { boxes, none, contents }));
+    }
+    painter.page(&top).map(Laid::Nodes)
 }
 
 /// The `<filter>` elements with an id under `nodes`, the first of each id.

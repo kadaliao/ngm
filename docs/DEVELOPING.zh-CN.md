@@ -74,7 +74,8 @@ crates/ngm/src/
                      aac.rs（AudioToolbox）
   preview.rs .html   `ngm preview`：只用 std 的 HTTP 服务器和页面
 runtime/src/         嵌入的 JS：host.js（React reconciler 的 host）、
-                     element.js（ref 拿到的东西：活的属性和样式）、
+                     element.js（ref 拿到的东西：活的属性和样式、排版后的
+                     位置；ResizeObserver）、
                      index.js（合成、帧）、video.js（Remotion API）、
                      fonts.js、draw.js、canvas.js（<canvas> 和它的 2D
                      上下文，保存为渲染器的节点）

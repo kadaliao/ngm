@@ -4,11 +4,14 @@
 // goes to the host (__ngm_fonts), which fetches it and hands it to the
 // text engine before the frame is laid out.
 
+import { changed } from "./element.js";
+
 globalThis.__ngm_fonts ??= [];
 
 const unquote = (s) => String(s).trim().replace(/^["']|["']$/g, "");
 
 const addFace = (face) => {
+  changed();
   globalThis.__ngm_fonts.push({
     family: unquote(face.family),
     src: face.src,
@@ -98,6 +101,7 @@ export const googleFont = (importName) => {
   const load = (variable) => (style, options = {}) => {
     const r = JSON.parse(globalThis.__ngm_google_font(importName, style ?? "", JSON.stringify({ weights: options.weights ?? null, subsets: options.subsets ?? null }), variable, true));
     for (const face of r.faces) globalThis.__ngm_fonts.push(face);
+    changed();
     return { fontFamily: r.fontFamily, fonts: r.fonts, unicodeRanges: r.unicodeRanges, waitUntilDone: () => Promise.resolve(undefined) };
   };
   const getInfo = () => {

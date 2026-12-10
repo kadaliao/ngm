@@ -59,13 +59,56 @@ function declarations(text) {
   return out;
 }
 
-const layout = (what) => new Error(`ngm can't tell where or how big an element is laid out from JavaScript yet (${what}); size it with CSS, or from the composition's width and height`);
 const notDone = (what) => new Error(`ngm can't ${what} on an element yet`);
+
+/**
+ * The page as laid out, for what code reads of where elements are and how
+ * big (`getBoundingClientRect()`, `offsetWidth`, ResizeObserver). `measure`
+ * (host.js) lays out what is rendered and keeps it until `changes` moves:
+ * React commits, and code changes styles, attributes, children or fonts.
+ */
+export const laidOut = { changes: 0, measure: null };
+export const changed = () => {
+  laidOut.changes++;
+};
+
+const ZERO = { covers: [0, 0, 0, 0], at: [0, 0, 0, 0], border: [0, 0, 0, 0], padding: [0, 0, 0, 0], content: [0, 0], parent: null, none: true };
+
+/** An element's box (paint.rs `Measured`), or ZERO if it has none. */
+const boxOf = (element, what) => {
+  const page = laidOut.measure?.();
+  if (!page) return ZERO;
+  const b = page.boxes.get(element);
+  if (b) return b;
+  if (page.unboxed.has(element) || !page.numbered.has(element)) return ZERO;
+  if (page.inSvg.has(element)) throw new Error(`ngm can't tell where <${element.type}> in an <svg> is laid out from JavaScript yet (${what}); getBBox() gives a shape's box in its own units, measure the <svg> itself for the page`);
+  throw new Error(`ngm can't tell where <${element.type}> is laid out from JavaScript yet (${what}): an inline element with no text in it has no box ngm measures; give it some, or make it an inline-block`);
+};
+
+const rect = ([left, top, right, bottom]) => {
+  const r = { x: left, y: top, width: right - left, height: bottom - top, top, right, bottom, left };
+  r.toJSON = () => ({ x: r.x, y: r.y, width: r.width, height: r.height, top, right, bottom, left });
+  return r;
+};
+
+// Chromium's whole pixels: each length in 1/64 px, rounded half up
+// (LayoutUnit::Round).
+const round = (v) => Math.floor(Math.round(v * 64) / 64 + 0.5);
+
+/** A box's content box size, and its border box's, as ResizeObserver reports them. */
+export const sizesOf = (element) => {
+  const b = boxOf(element, "ResizeObserver");
+  const [, , w, h] = b.at;
+  const [bt, br, bb, bl] = b.border;
+  const [pt, pr, pb, pl] = b.padding;
+  return { content: [Math.max(0, w - bl - br - pl - pr), Math.max(0, h - bt - bb - pt - pb)], border: [w, h], at: [pl, pt] };
+};
 
 /** An element's `style`: a CSSStyleDeclaration over its inline style. */
 function styleOf(element) {
   const s = element.__style;
   const set = (name, value, priority) => {
+    changed();
     if (priority === "important") throw notDone(`set an inline declaration as important (style.setProperty(${JSON.stringify(kebab(name))}, …, "important"))`);
     if (value === null || value === undefined || String(value).trim() === "") {
       delete s[name];
@@ -84,6 +127,7 @@ function styleOf(element) {
     },
     getPropertyPriority: () => "",
     removeProperty: (name) => {
+      changed();
       const k = camel(String(name));
       const old = k in s ? cssValue(k, s[k]) : "";
       delete s[k];
@@ -138,6 +182,7 @@ export class Element {
 
   /** React's new props, applied as React DOM applies them: only what changed. */
   __update(old, props) {
+    changed();
     for (const key in old) {
       if (key === "children" || key === "style") continue;
       if (!(key in props) || props[key] === undefined) delete this.props[key];
@@ -187,11 +232,13 @@ export class Element {
   }
   setAttribute(name, value) {
     name = String(name);
+    changed();
     if (name === "style") this.style.cssText = String(value);
     else this.props[propName(name)] = String(value);
   }
   removeAttribute(name) {
     name = String(name);
+    changed();
     if (name === "style") this.style.cssText = "";
     else delete this.props[propName(name)];
   }
@@ -259,6 +306,7 @@ export class Element {
     return text(this);
   }
   set textContent(v) {
+    changed();
     delete this.props.dangerouslySetInnerHTML;
     const s = v === null || v === undefined ? "" : String(v);
     this.children = s === "" ? [] : [{ text: s }];
@@ -268,6 +316,7 @@ export class Element {
   }
   set innerText(v) {
     // Line breaks become <br>s, as the DOM makes them.
+    changed();
     delete this.props.dangerouslySetInnerHTML;
     const lines = String(v ?? "").split(/\r\n|\r|\n/);
     this.children = lines.flatMap((line, i) => [...(i ? [new Element("br", {})] : []), ...(line ? [{ text: line }] : [])]);
@@ -278,6 +327,7 @@ export class Element {
     throw notDone("read innerHTML");
   }
   set innerHTML(v) {
+    changed();
     this.children = [];
     this.props.dangerouslySetInnerHTML = { __html: String(v ?? "") };
   }
@@ -294,6 +344,7 @@ export class Element {
     const at = before === null || before === undefined ? -1 : this.children.indexOf(before);
     if (before && at < 0) throw new Error("insertBefore(): the node to put it before isn't a child of this element");
     this.__taking?.(child);
+    changed();
     child.__parent?.removeChild(child);
     this.children.splice(at < 0 ? this.children.length : at, 0, child);
     child.__parent = this;
@@ -303,6 +354,7 @@ export class Element {
   removeChild(child) {
     const at = this.children.indexOf(child);
     if (at < 0) throw new Error("removeChild(): the node isn't a child of this element");
+    changed();
     this.children.splice(at, 1);
     child.__parent = null;
     return child;
@@ -337,26 +389,86 @@ export class Element {
   scrollIntoView() {
     throw notDone("scroll (scrollIntoView)");
   }
+  get scrollTop() {
+    return 0;
+  }
   set scrollTop(_) {
     throw notDone("scroll (scrollTop)");
+  }
+  get scrollLeft() {
+    return 0;
   }
   set scrollLeft(_) {
     throw notDone("scroll (scrollLeft)");
   }
 
+  // Where it is laid out, in the frame's pixels: transforms in.
   getBoundingClientRect() {
-    throw layout("getBoundingClientRect");
+    return rect(boxOf(this, "getBoundingClientRect").covers);
   }
   getClientRects() {
-    throw layout("getClientRects");
+    const b = boxOf(this, "getClientRects");
+    if (b.none) return [];
+    return (b.lines ?? [b.covers]).map(rect);
   }
+  // Where and how big, transforms left out, in whole pixels: from its
+  // offsetParent's padding box.
+  get offsetParent() {
+    const b = boxOf(this, "offsetParent");
+    if (b.none) return null;
+    return b.parent ?? (b.fixed ? null : body);
+  }
+  get offsetLeft() {
+    return round(this.__offset("offsetLeft")[0]);
+  }
+  get offsetTop() {
+    return round(this.__offset("offsetTop")[1]);
+  }
+  get offsetWidth() {
+    return round(boxOf(this, "offsetWidth").at[2]);
+  }
+  get offsetHeight() {
+    return round(boxOf(this, "offsetHeight").at[3]);
+  }
+  // Its padding box: none for an inline element.
+  get clientLeft() {
+    return round(boxOf(this, "clientLeft").border[3]);
+  }
+  get clientTop() {
+    return round(boxOf(this, "clientTop").border[0]);
+  }
+  get clientWidth() {
+    const b = boxOf(this, "clientWidth");
+    return b.lines ? 0 : round(b.at[2] - b.border[1] - b.border[3]);
+  }
+  get clientHeight() {
+    const b = boxOf(this, "clientHeight");
+    return b.lines ? 0 : round(b.at[3] - b.border[0] - b.border[2]);
+  }
+  // What it holds, as far as it reaches: no less than its padding box.
+  get scrollWidth() {
+    const b = boxOf(this, "scrollWidth");
+    return b.lines ? 0 : round(Math.max(b.at[2] - b.border[1] - b.border[3], b.content[0]));
+  }
+  get scrollHeight() {
+    const b = boxOf(this, "scrollHeight");
+    return b.lines ? 0 : round(Math.max(b.at[3] - b.border[0] - b.border[2], b.content[1]));
+  }
+  /** Where its border box is from its offsetParent's padding box, unrounded. */
+  __offset(what) {
+    const b = boxOf(this, what);
+    if (b.none) return [0, 0];
+    const p = b.parent && boxOf(b.parent, what);
+    return p ? [b.at[0] - p.at[0] - p.border[3], b.at[1] - p.at[1] - p.border[0]] : [b.at[0], b.at[1]];
+  }
+
   getBBox() {
-    if (!GEOMETRY.has(this.type)) throw layout(`getBBox on <${this.type}>`);
+    if (!GEOMETRY.has(this.type)) throw new Error(`ngm can't tell how big <${this.type}> is from JavaScript yet (getBBox); getBBox() is measured for SVG shapes (path, rect, circle…), and getBoundingClientRect() for any element`);
     const [, , , x, y, width, height] = this.__shape("getBBox");
     return { x, y, width, height };
   }
   getComputedTextLength() {
-    throw layout("getComputedTextLength");
+    throw new Error("ngm can't measure SVG text from JavaScript yet (getComputedTextLength); getBoundingClientRect() on the <svg> measures what holds it");
   }
   getTotalLength() {
     return this.__shape("getTotalLength")[0];
@@ -386,17 +498,6 @@ export class Element {
 
 // What getTotalLength(), getPointAtLength() and getBBox() measure.
 const GEOMETRY = new Set(["path", "rect", "circle", "ellipse", "line", "polyline", "polygon"]);
-
-for (const name of ["offsetWidth", "offsetHeight", "offsetTop", "offsetLeft", "clientWidth", "clientHeight", "clientTop", "clientLeft", "scrollWidth", "scrollHeight", "scrollTop", "scrollLeft"]) {
-  const own = Object.getOwnPropertyDescriptor(Element.prototype, name);
-  Object.defineProperty(Element.prototype, name, {
-    get() {
-      throw layout(name);
-    },
-    set: own?.set,
-    configurable: true,
-  });
-}
 
 // SVG's elements keep their names' case (tagName "path", "linearGradient").
 const SVG = new Set([
@@ -481,6 +582,61 @@ const byId = (node, id) => {
     if (inside) return inside;
   }
   return null;
+};
+
+// ---------------------------------------------------------------- ResizeObserver
+
+const observers = new Set();
+
+/**
+ * Told the sizes of what it observes once they are laid out, and again
+ * when they change: before the frame is drawn, as often as what it does
+ * changes them (`deliverResizes`, from host.js's flush).
+ */
+class ResizeObserver {
+  constructor(callback) {
+    if (typeof callback !== "function") throw new TypeError("ResizeObserver: give it a function");
+    this.__callback = callback;
+    this.__targets = new Map();
+  }
+  observe(target, options) {
+    if (!(target instanceof Element)) throw new TypeError("ResizeObserver.observe(): give it an element");
+    const box = options?.box ?? "content-box";
+    if (!["content-box", "border-box", "device-pixel-content-box"].includes(box)) throw new TypeError(`ResizeObserver.observe(): no box ${JSON.stringify(box)}`);
+    this.__targets.set(target, { box, last: null });
+    observers.add(this);
+  }
+  unobserve(target) {
+    this.__targets.delete(target);
+  }
+  disconnect() {
+    this.__targets.clear();
+    observers.delete(this);
+  }
+}
+globalThis.ResizeObserver ??= ResizeObserver;
+
+/** Tells observers of the sizes that changed; whether any were told. */
+export const deliverResizes = () => {
+  let told = false;
+  for (const observer of [...observers]) {
+    const entries = [];
+    for (const [target, t] of observer.__targets) {
+      const s = sizesOf(target);
+      const size = t.box === "border-box" ? s.border : s.content;
+      if (t.last && t.last[0] === size[0] && t.last[1] === size[1]) continue;
+      t.last = size;
+      const [w, h] = s.content;
+      const contentRect = rect([s.at[0], s.at[1], s.at[0] + w, s.at[1] + h]);
+      const content = [{ inlineSize: w, blockSize: h }];
+      entries.push({ target, contentRect, contentBoxSize: content, devicePixelContentBoxSize: content, borderBoxSize: [{ inlineSize: s.border[0], blockSize: s.border[1] }] });
+    }
+    if (entries.length) {
+      told = true;
+      observer.__callback.call(observer, entries, observer);
+    }
+  }
+  return told;
 };
 
 globalThis.document ??= {};

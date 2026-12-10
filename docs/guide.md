@@ -414,13 +414,37 @@ A ref to an element is an element, as on a page: what an effect sets on it
 same thing. A state set in an effect is drawn in the same frame, as in
 Chromium's screenshot.
 
+Where an element is and how big can be read as on a page, measured as
+Chromium measures it: `getBoundingClientRect()` and `getClientRects()`
+(in the frame's pixels, transforms in; an inline element's lines),
+`offsetLeft`, `offsetTop`, `offsetWidth`, `offsetHeight`, `offsetParent`,
+`clientWidth`, `clientHeight`, `scrollWidth`, `scrollHeight`. An element
+that isn't shown has a box of nothing. A `ResizeObserver` is told the
+sizes of what it observes before the frame is drawn, and again when they
+change, so a chart that sizes itself to its box works:
+
+```tsx
+const ref = useRef<HTMLDivElement>(null);
+const [width, setWidth] = useState(0);
+useEffect(() => {
+  const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+  observer.observe(ref.current!);
+  return () => observer.disconnect();
+}, []);
+return <div ref={ref} style={{ width: "60%" }}><Chart width={width} /></div>;
+```
+
+Each read lays the page out once while nothing has changed since; set
+sizes from the video's width and height where you can.
+
 An SVG shape (`<path>`, `<circle>`, `<rect>`, `<line>`, `<polyline>`,
 `<polygon>`, `<ellipse>`) is measured from its own geometry:
 `getTotalLength()`, `getPointAtLength()` and `getBBox()` work, so a line
-can be drawn on with `strokeDasharray` set to its length. What needs the
-page laid out (`getBoundingClientRect`, `offsetWidth`, `getBBox` of a
-group or text), a shape whose sizes are percentages or `em`,
-`element.animate()` and scrolling stop the render.
+can be drawn on with `strokeDasharray` set to its length. What stops the
+render: an element inside an `<svg>` measured in the page
+(`getBoundingClientRect()` of a `<rect>`; measure the `<svg>`), `getBBox`
+of a group or text, an inline element with no text in it, a shape whose
+sizes are percentages or `em`, `element.animate()` and scrolling.
 
 ## When something isn't supported
 

@@ -1139,40 +1139,52 @@ impl Text {
         let (x, y, _, _) = self.origin(node);
         let layout = self.layout(node);
         let mut out: Vec<Fragment> = Vec::new();
+        // A font's ascent and descent, each rounded (Blink's
+        // SimpleFontData): what an inline box's content area is.
+        let extent = |rm: &parley::layout::FontMetrics| ((rm.ascent as f64).round(), (rm.descent.abs() as f64).round());
         for (line_index, line) in layout.lines().enumerate() {
             let m = line.metrics();
             let start = out.len();
             let (mut top, mut bottom) = (f64::MAX, f64::MIN);
+            // Where the line's content ends: space hanging past it at a
+            // break isn't in any box.
+            let mut end = f64::MIN;
             for item in line.items() {
-                if let PositionedLayoutItem::GlyphRun(run) = item {
-                    let rm = run.run().font_metrics();
-                    top = top.min(run.baseline() as f64 - rm.ascent as f64);
-                    bottom = bottom.max(run.baseline() as f64 + rm.descent.abs() as f64);
+                match item {
+                    PositionedLayoutItem::GlyphRun(run) => {
+                        let (ascent, descent) = extent(run.run().font_metrics());
+                        top = top.min(run.baseline() as f64 - ascent);
+                        bottom = bottom.max(run.baseline() as f64 + descent);
+                        end = end.max((run.offset() + run.advance()) as f64);
+                    }
+                    PositionedLayoutItem::InlineBox(b) => end = end.max((b.x + b.width) as f64),
                 }
             }
+            let end = x + end - m.hanging_advance as f64;
             if top > bottom {
                 (top, bottom) = (m.block_min_coord as f64, m.block_max_coord as f64);
             }
             for item in line.items() {
                 let (span, x0, x1, glyphs) = match item {
                     PositionedLayoutItem::GlyphRun(run) => {
-                        let rm = run.run().font_metrics();
+                        let (ascent, descent) = extent(run.run().font_metrics());
                         let base = run.baseline() as f64;
                         let x0 = run.offset() as f64;
-                        (run.style().brush as usize, x0, x0 + run.advance() as f64, Some((base - rm.ascent as f64, base + rm.descent.abs() as f64)))
+                        (run.style().brush as usize, x0, x0 + run.advance() as f64, Some((base - ascent, base + descent)))
                     }
                     PositionedLayoutItem::InlineBox(b) => ((b.id / 4) as usize, b.x as f64, (b.x + b.width) as f64, None),
                 };
+                let (x0, x1) = ((x + x0).min(end), (x + x1).min(end));
                 // A span's pieces on a line make one fragment.
                 match out[start..].iter_mut().find(|f| f.span == span) {
                     Some(f) => {
-                        f.x0 = f.x0.min(x + x0);
-                        f.x1 = f.x1.max(x + x1);
+                        f.x0 = f.x0.min(x0);
+                        f.x1 = f.x1.max(x1);
                         if let Some((t, b)) = glyphs {
                             f.glyphs = Some(f.glyphs.map_or((y + t, y + b), |(t0, b0)| (t0.min(y + t), b0.max(y + b))));
                         }
                     }
-                    None => out.push(Fragment { span, line: line_index, x0: x + x0, x1: x + x1, glyphs: glyphs.map(|(t, b)| (y + t, y + b)), line_box: (y + top, y + bottom) }),
+                    None => out.push(Fragment { span, line: line_index, x0, x1, glyphs: glyphs.map(|(t, b)| (y + t, y + b)), line_box: (y + top, y + bottom) }),
                 }
             }
         }

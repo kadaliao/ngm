@@ -68,6 +68,13 @@ pixel. The current difference for each is in
   `vertical-align`.
 - A composition's children are flex items in a column as big as the video,
   as in Remotion.
+- Where elements are, read from code as Chromium gives it:
+  `getBoundingClientRect()` and `getClientRects()` (transforms in; an
+  inline element's lines), `offsetLeft`, `offsetTop`, `offsetWidth`,
+  `offsetHeight`, `offsetParent`, `clientWidth`, `clientHeight`,
+  `scrollWidth`, `scrollHeight`; `ResizeObserver`, told before the frame
+  is drawn. An SVG shape's `getTotalLength()`, `getPointAtLength()` and
+  `getBBox()`.
 
 ## Boxes
 
@@ -282,11 +289,11 @@ core API and doesn't follow it further. None is drawn wrong instead.
 
 **Code**
 
-- What needs the page laid out: `getBoundingClientRect`, `offsetWidth`,
-  `getBBox` of a group or text, an SVG shape's length or box where its
-  sizes are percentages or `em`; `element.animate()`; scrolling. (A
-  shape's `getTotalLength()`, `getPointAtLength()` and `getBBox()` in
-  user units work.)
+- Measuring an element inside an `<svg>` in the page
+  (`getBoundingClientRect()` of a `<rect>`), `getBBox` of a group or
+  text, `getComputedTextLength`, an inline element with no text in it;
+  an SVG shape's length or box where its sizes are percentages or `em`;
+  `element.animate()`; scrolling.
 - Not planned: `@remotion/*` packages other than
   `@remotion/transitions`, `@remotion/google-fonts` and `@remotion/fonts`;
   of the transitions, a presentation other than fade, slide, wipe, flip,

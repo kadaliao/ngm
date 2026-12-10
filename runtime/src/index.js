@@ -175,6 +175,7 @@ globalThis.__ngm_frame = (i) => {
     return JSON.stringify({ nodes: flat([c.render(i / c.fps, info)]) });
   }
   root ??= createRoot();
+  root.container.viewport = [c.width, c.height];
   newFrame();
   const config = { id: c.id, width: c.width, height: c.height, fps: c.fps, durationInFrames: frames, defaultProps: c.defaultProps ?? {}, props: c.props };
   const timeline = { frame: i, last: frames - 1, config };

@@ -301,8 +301,22 @@ continue，超过 30 秒或已经没有可执行的东西时，渲染会停下�
 = …`、`style.setProperty()`、`textContent`、`setAttribute()`、`classList`）都会画出来，并一直保留，直到
 React 改了同一项。effect 里设置的 state 在同一帧就会画出来，和 Chromium 的截图一致。
 
-SVG 图形（`<path>`、`<circle>`、`<rect>`、`<line>`、`<polyline>`、`<polygon>`、`<ellipse>`）按它自己的几何来量：`getTotalLength()`、`getPointAtLength()` 和 `getBBox()` 都能用，所以可以把 `strokeDasharray` 设成线的长度，让线一点点画出来。需要页面完成布局才能拿到的东西（`getBoundingClientRect`、`offsetWidth`、编组或文字的 `getBBox`）、尺寸写成百分比或 `em` 的图形、`element.animate()`
-和滚动，都会让渲染停下并报错。
+元素在哪、有多大，可以和在网页里一样读出来，数值和 Chromium 量的一致：`getBoundingClientRect()` 和 `getClientRects()`（单位是这一帧的像素，算上变换；行内元素给出它每一行的框）、`offsetLeft`、`offsetTop`、`offsetWidth`、`offsetHeight`、`offsetParent`、`clientWidth`、`clientHeight`、`scrollWidth`、`scrollHeight`。不显示的元素，框是空的。`ResizeObserver` 会在这一帧画出来之前拿到它观察的元素的尺寸，尺寸变了会再通知一次，所以按自己容器定大小的图表能用：
+
+```tsx
+const ref = useRef<HTMLDivElement>(null);
+const [width, setWidth] = useState(0);
+useEffect(() => {
+  const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+  observer.observe(ref.current!);
+  return () => observer.disconnect();
+}, []);
+return <div ref={ref} style={{ width: "60%" }}><Chart width={width} /></div>;
+```
+
+页面没变的时候，多次读取只排一次版；能用视频的宽高算出尺寸的地方，还是直接算。
+
+SVG 图形（`<path>`、`<circle>`、`<rect>`、`<line>`、`<polyline>`、`<polygon>`、`<ellipse>`）按它自己的几何来量：`getTotalLength()`、`getPointAtLength()` 和 `getBBox()` 都能用，所以可以把 `strokeDasharray` 设成线的长度，让线一点点画出来。以下情况会让渲染停下并报错：在页面里量 `<svg>` 里面的元素（对 `<rect>` 调 `getBoundingClientRect()`；改成量 `<svg>` 本身）、编组或文字的 `getBBox`、里面没有文字的行内元素、尺寸写成百分比或 `em` 的图形、`element.animate()` 和滚动。
 
 ## 遇到不支持的内容时
 

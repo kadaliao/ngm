@@ -13,7 +13,7 @@
 // What isn't done throws, saying what: stroked text, SVG filters, reading
 // pixels back.
 
-import { Element, SheetElement } from "./element.js";
+import { Element, SheetElement, changed } from "./element.js";
 import { getMediaInfo } from "./video.js";
 
 const TAU = Math.PI * 2;
@@ -1778,6 +1778,7 @@ export class CanvasElement extends Element {
   }
   /** Setting width or height, even to what it is, empties the bitmap. */
   #resize() {
+    changed();
     const c = this.__context;
     if (c) {
       c.__s = defaults();
@@ -1799,12 +1800,6 @@ export class CanvasElement extends Element {
   set height(v) {
     this.__h = Math.max(0, Math.trunc(Number(v)) || 0);
     this.#resize();
-  }
-  get clientWidth() {
-    throw new Error("ngm can't tell how big an element is laid out from JavaScript yet (clientWidth); use the canvas's width");
-  }
-  get clientHeight() {
-    throw new Error("ngm can't tell how big an element is laid out from JavaScript yet (clientHeight); use the canvas's height");
   }
   getContext(kind, options) {
     if (kind === "2d") {
