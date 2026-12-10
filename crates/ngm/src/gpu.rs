@@ -12,8 +12,48 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
 }
 
+/// The GPU and a Vello renderer on it, being made on another thread
+/// (`warm`).
+type Warm = std::thread::JoinHandle<Result<(Gpu, vello::Renderer), String>>;
+static WARM: std::sync::Mutex<Option<Warm>> = std::sync::Mutex::new(None);
+/// The renderer `warm` made, for the first painter on its device.
+static SPARE: std::sync::Mutex<Option<(wgpu::Device, vello::Renderer)>> = std::sync::Mutex::new(None);
+
+/// Starts making the GPU and a renderer while the code loads: a still
+/// is ready sooner by the time that takes (Vello's shaders, about 50 ms).
+pub fn warm() {
+    let mut warm = WARM.lock().unwrap();
+    if warm.is_none() {
+        std::thread::spawn(crate::text::warm);
+        *warm = Some(std::thread::spawn(|| {
+            let gpu = Gpu::made()?;
+            let renderer = crate::render::renderer(&gpu.device)?;
+            Ok((gpu, renderer))
+        }));
+    }
+}
+
+/// The renderer `warm` made, if it is on `device` and not taken.
+pub fn spare(device: &wgpu::Device) -> Option<vello::Renderer> {
+    let mut spare = SPARE.lock().unwrap();
+    if spare.as_ref().is_some_and(|(d, _)| d == device) { spare.take().map(|(_, r)| r) } else { None }
+}
+
 impl Gpu {
+    /// The GPU `warm` made, else a new one.
     pub fn new() -> Result<Gpu, String> {
+        let warm = WARM.lock().unwrap().take();
+        match warm {
+            Some(w) => {
+                let (gpu, renderer) = w.join().map_err(|_| "setting up the GPU panicked".to_string())??;
+                *SPARE.lock().unwrap() = Some((gpu.device.clone(), renderer));
+                Ok(gpu)
+            }
+            None => Gpu::made(),
+        }
+    }
+
+    fn made() -> Result<Gpu, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::METAL,
             ..wgpu::InstanceDescriptor::new_without_display_handle()

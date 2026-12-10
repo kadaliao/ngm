@@ -165,14 +165,20 @@ impl Options {
 
     /// The composition the options pick, with its props.
     fn meta(&self, script: &Script) -> Result<ngm::display::Meta, String> {
+        self.metadata(script).map(|(_, meta)| meta)
+    }
+
+    /// The composition's metadata, and the instance that gave it.
+    fn metadata(&self, script: &Script) -> Result<(Instance, ngm::display::Meta), String> {
         let props = match self.get("props") {
             None => None,
             Some(v) if v.trim_start().starts_with('{') => Some(v.to_string()),
             Some(path) => Some(std::fs::read_to_string(path).map_err(|e| format!("--props {path}: {e}"))?),
         };
         let id = self.composition.as_deref().or(self.get("composition"));
-        let meta = Instance::new(script)?.meta(id, props.as_deref())?;
-        Ok(ngm::display::Meta { exact: self.switch("exact")?, ..meta })
+        let instance = Instance::new(script)?;
+        let meta = instance.meta(id, props.as_deref())?;
+        Ok((instance, ngm::display::Meta { exact: self.switch("exact")?, ..meta }))
     }
 
     fn check(&self, known: &[&str]) -> Result<(), String> {
@@ -264,6 +270,7 @@ fn render(o: &Options) -> Result<(), String> {
     if let Some(c) = o.get("codec").filter(|c| *c != "h264") {
         return Err(format!("--codec {c}: ngm makes H.264 videos only (--codec h264)"));
     }
+    ngm::gpu::warm();
     let script = Script::load(&o.input)?;
     let meta = o.meta(&script)?;
     let (vt, x264) = match o.get("encoder").unwrap_or(if cfg!(feature = "x264") { "hybrid" } else { "hardware" }) {
@@ -333,8 +340,9 @@ fn preview(o: &Options) -> Result<(), String> {
 
 fn still(o: &Options) -> Result<(), String> {
     o.check(&["frame", "time", "props", "composition", "exact"])?;
+    ngm::gpu::warm();
     let script = Script::load(&o.input)?;
-    let meta = o.meta(&script)?;
+    let (instance, meta) = o.metadata(&script)?;
     let frame = match o.get("time") {
         Some(t) => (t.parse::<f64>().map_err(|_| format!("--time: not a number: {t}"))? * meta.fps as f64).round() as u64,
         None => o.number("frame", 0)?,
@@ -343,11 +351,14 @@ fn still(o: &Options) -> Result<(), String> {
         return Err(format!("frame {frame} is past the end ({} frames)", meta.frames));
     }
     let out = output(o, &meta, "png", &[], "PNG stills")?;
-    let rgba = pipeline::still(&script, &meta, frame)?;
+    let rgba = pipeline::still(&script, &meta, frame, Some(instance))?;
     let file = std::fs::File::create(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), meta.width, meta.height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
+    // A 1080p frame in a sixth of the time of the default level (6), a
+    // quarter larger.
+    encoder.set_deflate_compression(png::DeflateCompression::Level(2));
     encoder.write_header().and_then(|mut w| w.write_image_data(&rgba)).map_err(|e| format!("{}: {e}", out.display()))?;
     println!("{}: frame {frame}", out.display());
     Ok(())

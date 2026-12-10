@@ -63,7 +63,11 @@ struct Dispatch {
 }
 
 pub struct Effects {
+    /// Made when a frame first needs them: each is a compile of the whole
+    /// of effects.wgsl (seven took 30 ms), and most frames need none.
     pipelines: HashMap<Kernel, wgpu::ComputePipeline>,
+    /// effects.wgsl compiled for half floats (false) and 8 bits (true).
+    modules: HashMap<bool, wgpu::ShaderModule>,
     layout_f16: wgpu::BindGroupLayout,
     layout_u8: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
@@ -181,31 +185,6 @@ impl Effects {
     pub fn new(device: &wgpu::Device, max_size: (u32, u32)) -> Effects {
         let layout_f16 = layout(device, wgpu::TextureFormat::Rgba16Float);
         let layout_u8 = layout(device, wgpu::TextureFormat::Rgba8Unorm);
-        let module = |format: &str, last: bool| {
-            let source = format!("const FINAL = {last};\n{}", WGSL.replace("<DST,", &format!("<{format},")));
-            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("effects"), source: wgpu::ShaderSource::Wgsl(source.into()) })
-        };
-        let f16 = module("rgba16float", false);
-        let u8 = module("rgba8unorm", true);
-        let pipeline = |module: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout, entry: &str| {
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(entry), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&pipeline_layout),
-                module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
-        let mut pipelines = HashMap::new();
-        pipelines.insert(Kernel::Load, pipeline(&f16, &layout_f16, "load_layer"));
-        pipelines.insert(Kernel::Down, pipeline(&f16, &layout_f16, "down"));
-        pipelines.insert(Kernel::Blur, pipeline(&f16, &layout_f16, "blur"));
-        pipelines.insert(Kernel::Morph, pipeline(&f16, &layout_f16, "morph"));
-        pipelines.insert(Kernel::Composite, pipeline(&f16, &layout_f16, "composite"));
-        pipelines.insert(Kernel::CompositeFinal, pipeline(&u8, &layout_u8, "composite"));
-        pipelines.insert(Kernel::Warp, pipeline(&u8, &layout_u8, "warp"));
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("effect uniforms"),
             size: RECORD * RECORDS,
@@ -213,7 +192,8 @@ impl Effects {
             mapped_at_creation: false,
         });
         Effects {
-            pipelines,
+            pipelines: HashMap::new(),
+            modules: HashMap::new(),
             layout_f16,
             layout_u8,
             uniforms,
@@ -226,6 +206,40 @@ impl Effects {
             records: Vec::new(),
             dispatches: Vec::new(),
         }
+    }
+
+    /// Makes `kernel`'s pipeline if it isn't made.
+    fn pipeline(&mut self, device: &wgpu::Device, kernel: Kernel) {
+        if self.pipelines.contains_key(&kernel) {
+            return;
+        }
+        // The kernels writing the frame's atlas write 8 bits; the rest
+        // work in half floats.
+        let last = matches!(kernel, Kernel::CompositeFinal | Kernel::Warp);
+        let module = self.modules.entry(last).or_insert_with(|| {
+            let format = if last { "rgba8unorm" } else { "rgba16float" };
+            let source = format!("const FINAL = {last};\n{}", WGSL.replace("<DST,", &format!("<{format},")));
+            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("effects"), source: wgpu::ShaderSource::Wgsl(source.into()) })
+        });
+        let entry = match kernel {
+            Kernel::Load => "load_layer",
+            Kernel::Down => "down",
+            Kernel::Blur => "blur",
+            Kernel::Morph => "morph",
+            Kernel::Composite | Kernel::CompositeFinal => "composite",
+            Kernel::Warp => "warp",
+        };
+        let layout = if last { &self.layout_u8 } else { &self.layout_f16 };
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(entry), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(entry),
+            layout: Some(&pipeline_layout),
+            module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        self.pipelines.insert(kernel, pipeline);
     }
 
     /// The largest layer effects are run on.
@@ -514,6 +528,9 @@ impl Effects {
     pub fn record(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder) {
         if self.dispatches.is_empty() {
             return;
+        }
+        for i in 0..self.dispatches.len() {
+            self.pipeline(device, self.dispatches[i].kernel);
         }
         queue.write_buffer(&self.uniforms, 0, &self.records);
         if !self.table_words.is_empty() {

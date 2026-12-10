@@ -1708,6 +1708,19 @@ machine are noise: look at `uptime` first.
   transform couldn't carry, and turns it about its own size's origin
   (`Lowering::item`). `rotate(180deg)` on a box at y = 506.09, 87.81
   tall, covers 505.81 to 593.81: its edges soft, not where they were.
+- **A still is mostly getting ready**, not drawing: of 0.35 s for a
+  1080p frame (December 2026), the PNG took 170 ms at the png crate's
+  default level (zlib 2 now: 35 ms, a quarter larger), Vello's shaders
+  72 (made on one thread, Vello's default on macOS; on several, 45),
+  finding the system's fonts 27, the effects' seven pipelines 30, and
+  QuickJS's runtime 28 twice (once for the metadata, once to draw). Now
+  the GPU, a Vello renderer and the fonts are made on other threads
+  while the code loads (`gpu::warm`), the effects' pipelines when a
+  frame first needs one, every `Text` copies one collection of fonts
+  (`base_fonts`: the system's index is shared), and the still draws
+  with the instance that gave the metadata: 0.09 to 0.12 s. Renders
+  start sooner by some of it too, and the tests run in a fifth of the
+  time.
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma

@@ -448,13 +448,19 @@ fn pack(sizes: &[(u32, u32)], side: u32) -> Option<(Vec<(u32, u32)>, u32, u32)> 
     (used_h <= side).then_some((cells, used_w, used_h))
 }
 
+/// A Vello renderer on `device`, its shaders made on several threads
+/// (Vello's default on macOS is one: 72 ms against 45 on an M2).
+pub fn renderer(device: &wgpu::Device) -> Result<Renderer, String> {
+    Renderer::new(device, RendererOptions { use_cpu: false, antialiasing_support: AaSupport::area_only(), num_init_threads: None, pipeline_cache: None })
+        .map_err(|e| format!("Vello: {e}"))
+}
+
 impl Painter {
     pub fn new(gpu: Gpu, meta: &Meta) -> Result<Painter, String> {
-        let vello = Renderer::new(
-            &gpu.device,
-            RendererOptions { use_cpu: false, antialiasing_support: AaSupport::area_only(), num_init_threads: std::num::NonZeroUsize::new(1), pipeline_cache: None },
-        )
-        .map_err(|e| format!("Vello: {e}"))?;
+        let vello = match crate::gpu::spare(&gpu.device) {
+            Some(r) => r,
+            None => renderer(&gpu.device)?,
+        };
         let (width, height) = (meta.width, meta.height);
         let frame = texture(&gpu, "frame", width, height, wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
         let frame_view = frame.create_view(&Default::default());

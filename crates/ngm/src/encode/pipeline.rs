@@ -135,6 +135,11 @@ impl Drawer {
     fn new(gpu: Gpu, script: &Script, meta: &Meta) -> Result<Drawer, String> {
         let instance = Instance::new(script)?;
         instance.meta(meta.id.as_deref(), meta.props.as_deref())?;
+        Drawer::with(gpu, script, meta, instance)
+    }
+
+    /// With `instance`, whose `meta()` gave `meta`.
+    fn with(gpu: Gpu, script: &Script, meta: &Meta, instance: Instance) -> Result<Drawer, String> {
         let painter = Painter::new(gpu, meta)?;
         let output = Output::new(&painter.gpu.device, &painter.frame_view, meta.width, meta.height, meta.finish);
         let assets = Assets::new(script.public.clone());
@@ -646,9 +651,12 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
 
 /// Frame `index` with the finish applied, as RGBA bytes: the picture
 /// itself, not a video frame's (no chroma shared between pixels).
-pub fn still(script: &Script, meta: &Meta, index: u64) -> Result<Vec<u8>, String> {
+pub fn still(script: &Script, meta: &Meta, index: u64, instance: Option<Instance>) -> Result<Vec<u8>, String> {
     let gpu = Gpu::new()?;
-    let mut d = Drawer::new(gpu.clone(), script, meta)?;
+    let mut d = match instance {
+        Some(i) => Drawer::with(gpu.clone(), script, meta, i)?,
+        None => Drawer::new(gpu.clone(), script, meta)?,
+    };
     d.draw(index, meta.fps)?;
     let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("still"),
@@ -741,7 +749,7 @@ mod tests {
         .unwrap();
         let script = Script::load(&path).unwrap();
         let meta = crate::display::Meta { exact: true, ..Instance::new(&script).unwrap().meta(None, None).unwrap() };
-        let rgba = still(&script, &meta, 0).unwrap();
+        let rgba = still(&script, &meta, 0, None).unwrap();
         let at = |x: u32, y: u32| rgba[((y * 96 + x) * 4) as usize];
         let level = |v: f64| (v + 0.5).floor() as u8;
         let mut wrong = Vec::new();
@@ -785,7 +793,7 @@ mod tests {
         .unwrap();
         let script = Script::load(&path).unwrap();
         let meta = crate::display::Meta { exact: true, ..Instance::new(&script).unwrap().meta(None, None).unwrap() };
-        let rgba = still(&script, &meta, 0).unwrap();
+        let rgba = still(&script, &meta, 0, None).unwrap();
         let at = |x: u32, y: u32| rgba[((y * 96 + x) * 4) as usize];
         let level = |v: f64| (v + 0.5).floor();
         let mut wrong = Vec::new();

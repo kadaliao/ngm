@@ -872,18 +872,37 @@ fn mark_ascent(data: &mut [u8]) -> bool {
     !done.is_empty()
 }
 
+/// The fonts every `Text` starts with: the system's (finding them takes
+/// 25 ms) and the marked copies of Times, Helvetica and Courier. Made
+/// once; each `Text` has a copy, which shares the system's index.
+fn base_fonts() -> parley::fontique::Collection {
+    static BASE: std::sync::OnceLock<std::sync::Mutex<parley::fontique::Collection>> = std::sync::OnceLock::new();
+    let base = BASE.get_or_init(|| {
+        let mut collection = parley::fontique::Collection::new(Default::default());
+        if cfg!(target_os = "macos") {
+            for (_, data) in chromium_mac_fonts() {
+                let data: Arc<dyn AsRef<[u8]> + Send + Sync> = data.clone();
+                collection.register_fonts(parley::fontique::Blob::new(data), None);
+            }
+        }
+        std::sync::Mutex::new(collection)
+    });
+    base.lock().unwrap().clone()
+}
+
+/// Finds the fonts ahead (on another thread, while the code loads).
+pub fn warm() {
+    let _ = base_fonts();
+}
+
 impl Default for Text {
     fn default() -> Text {
-        let mut fonts = FontContext::new();
         if cfg!(target_os = "macos") {
             // Fallback fonts and synthesis as Chromium has CoreText give them.
             parley::set_platform(&crate::coretext::FONTS);
             vello::set_outline_source(&crate::coretext::FONTS);
-            for (_, data) in chromium_mac_fonts() {
-                let data: Arc<dyn AsRef<[u8]> + Send + Sync> = data.clone();
-                fonts.collection.register_fonts(parley::fontique::Blob::new(data), None);
-            }
         }
+        let fonts = FontContext { collection: base_fonts(), source_cache: Default::default() };
         Text {
             fonts,
             layouts: LayoutContext::new(),
