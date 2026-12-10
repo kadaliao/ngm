@@ -251,6 +251,7 @@ way are fine; update the table.
 | Markers | bench/remotion | 0 | 0.19 | 0.20 |
 | FirstLetter | bench/remotion | 0 | 0.22 | 0.22 |
 | Lighting | bench/remotion | 0 | 0.23 | 0.23 |
+| Displaced | bench/remotion | 0 | 0.50 | 0.47 |
 
 By default the largest are Dense and Cards: a filter over the whole
 frame folded into the colors, gradients from samples, the whole frame
@@ -1206,6 +1207,27 @@ machine are noise: look at `uptime` first.
   bevel on text) stops the render. A box with nothing in it is drawn
   when its filter is an SVG one: a flood, noise or light needs no
   content (an empty `<div>` with paper on it was passed over).
+- **feDisplacementMap, from Skia's source and measured** (`svg.rs`
+  `Fx::Displace`, `display::Effect::Displace`; kind 8 in
+  `effects.wgsl`). Each pixel is the input's at the pixel plus the
+  scale times the map's chosen channels less a half, read from the
+  nearest pixel (no filtering: ripples have stepped edges in Chromium
+  too). The map is read unpremultiplied and in no color space: Skia
+  takes its values as numbers, so in linear light noise isn't encoded
+  and a flood is its linear value (#c88032 moves by 40 × (0.578 −
+  0.5) across, not 40 × (0.784 − 0.5)): `noise::Picture::raw`. A
+  channel selector that isn't one of R, G, B, A is blue, none is A.
+  The scale is in the element's units, made the frame's by its scale
+  each way. Skia runs it in the box's own axes, scaled only, and draws
+  what it makes turned: on a box turned other than upright (a torn
+  scrap of paper at -8°), the group is drawn flat with its effects and
+  warped into place as a group in perspective is
+  (`turned_displacements`), read bilinearly. The map is
+  what noise and floods make (heat haze, ripples, torn edges, a
+  glitch's bands), drawn in the cell beside the layer's in the atlas
+  (`Layer::map`), where the kernel reads it; one made of the element's
+  own picture stops the render. Displaced content reaches half the
+  scale past the box.
 - **A `<pattern>` is its tile's content copied** (`svg.rs`
   `Lower::pattern`): over the tiles the shape's box reaches, in the
   pattern's space (the tile at x, y, the content drawn from its corner,
@@ -1685,9 +1707,10 @@ Likely next, in that order: `min-content` and the other keywords in
 
 - SVG filters: a shadow or glow cast by another, `arithmetic` other
   than an inner shadow's, `feTurbulence`'s noise
-  blurred, moved or put together with the element's picture (a
-  displacement map, noise cut to the element's shape),
-  lighting the element's own picture (a bevel), displacement, blends
+  blurred, moved or put together with the element's picture (noise cut
+  to the element's shape), lighting the element's own picture (a
+  bevel), displacement by the element's own picture or under a shadow
+  or glow, blends
   other than normal with the element's picture, the non-separable
   blends (hue, saturation, color, luminosity), subregions, `feOffset` alone, an `feFuncA` that makes the transparent
   visible; on an element in an `<svg>`, an SVG filter chained with

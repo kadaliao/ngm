@@ -178,7 +178,8 @@ pixel. The current difference for each is in
   `feTurbulence`'s noise for film grain and paper, as it is or through
   color matrices, floods, merges and `feBlend`'s modes; lit by
   `feDiffuseLighting` and `feSpecularLighting` (distant, point and spot
-  lights) for crumpled paper, stone and relief.
+  lights) for crumpled paper, stone and relief; `feDisplacementMap`
+  by noise or a flood (ripples, heat haze, torn edges, glitches).
 - Style sheet rules and Tailwind classes on the elements in it; CSS
   transforms about `transform-origin`.
 
@@ -250,7 +251,8 @@ core API and doesn't follow it further. None is drawn wrong instead.
   a stroke or text filled with a `<pattern>`, `context-fill` or
   `context-stroke` taken from a gradient or pattern, SVG's own animations
   (`<animate>`).
-- Filter primitives ngm doesn't draw (displacement, an `feFuncA` that
+- Filter primitives ngm doesn't draw (displacement by the element's own
+  picture, an `feFuncA` that
   makes the transparent visible, lighting or `feBlend`'s modes on the
   element's own picture, as a bevel) or combines differently
   (a shadow cast by another shadow, `arithmetic` other than an inner
@@ -304,7 +306,7 @@ core API and doesn't follow it further. None is drawn wrong instead.
 | `::before`, `::after`, `::first-letter`, list markers | [`Generated.tsx`](../bench/remotion/src/Generated.tsx), [`Lists.tsx`](../bench/remotion/src/Lists.tsx), [`Counters.tsx`](../bench/remotion/src/Counters.tsx), [`FirstLetter.tsx`](../bench/remotion/src/FirstLetter.tsx) |
 | The composition's own layout | [`Stage.tsx`](../bench/remotion/src/Stage.tsx) |
 | Pictures, SVG files as backgrounds | [`Pictures.tsx`](../bench/remotion/src/Pictures.tsx), [`Patterns.tsx`](../bench/remotion/src/Patterns.tsx) |
-| Inline SVG, patterns, noise, SVG filters on boxes | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx), [`Tiles.tsx`](../bench/remotion/src/Tiles.tsx), [`Grain.tsx`](../bench/remotion/src/Grain.tsx), [`Filtered.tsx`](../bench/remotion/src/Filtered.tsx), [`Transfers.tsx`](../bench/remotion/src/Transfers.tsx), [`Morphology.tsx`](../bench/remotion/src/Morphology.tsx), [`Tspans.tsx`](../bench/remotion/src/Tspans.tsx), [`Chains.tsx`](../bench/remotion/src/Chains.tsx), [`Stacked.tsx`](../bench/remotion/src/Stacked.tsx), [`Inner.tsx`](../bench/remotion/src/Inner.tsx), [`Markers.tsx`](../bench/remotion/src/Markers.tsx), [`Lighting.tsx`](../bench/remotion/src/Lighting.tsx) |
+| Inline SVG, patterns, noise, SVG filters on boxes | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx), [`Tiles.tsx`](../bench/remotion/src/Tiles.tsx), [`Grain.tsx`](../bench/remotion/src/Grain.tsx), [`Filtered.tsx`](../bench/remotion/src/Filtered.tsx), [`Transfers.tsx`](../bench/remotion/src/Transfers.tsx), [`Morphology.tsx`](../bench/remotion/src/Morphology.tsx), [`Tspans.tsx`](../bench/remotion/src/Tspans.tsx), [`Chains.tsx`](../bench/remotion/src/Chains.tsx), [`Stacked.tsx`](../bench/remotion/src/Stacked.tsx), [`Inner.tsx`](../bench/remotion/src/Inner.tsx), [`Markers.tsx`](../bench/remotion/src/Markers.tsx), [`Lighting.tsx`](../bench/remotion/src/Lighting.tsx), [`Displaced.tsx`](../bench/remotion/src/Displaced.tsx) |
 | Canvas | [`Canvas.tsx`](../bench/remotion/src/Canvas.tsx), [`CanvasText.tsx`](../bench/remotion/src/CanvasText.tsx), [`CanvasImages.tsx`](../bench/remotion/src/CanvasImages.tsx), [`CanvasFilters.tsx`](../bench/remotion/src/CanvasFilters.tsx), [`CanvasShadows.tsx`](../bench/remotion/src/CanvasShadows.tsx), [`CanvasPatterns.tsx`](../bench/remotion/src/CanvasPatterns.tsx), [`CanvasStroke.tsx`](../bench/remotion/src/CanvasStroke.tsx) |
 | Video, sound, video frames on a canvas | [`bench/media`](../bench/media) (`./make-assets.sh` makes its files) |
 | Data, `fetch`, `calculateMetadata`, charts | [`bench/data`](../bench/data) |

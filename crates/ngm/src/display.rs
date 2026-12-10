@@ -977,6 +977,19 @@ pub enum Effect {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         blue: Option<Transfer>,
     },
+    /// SVG's feDisplacementMap: each pixel taken from where the map moves
+    /// it, `x` across and `y` down (in the group's units) times the map's
+    /// channel (0 red to 3 alpha, `channels` for each way) less a half,
+    /// from the nearest pixel. The map is a filter's picture (`map`, a
+    /// `noise::Picture`'s name, its values unencoded) over `at` (x, y,
+    /// width, height in the group's units).
+    Displace {
+        x: f64,
+        y: f64,
+        channels: [u8; 2],
+        map: String,
+        at: [f64; 4],
+    },
 }
 
 /// Each channel (premultiplied) the most (`dilate`) or the least of it
@@ -1070,6 +1083,7 @@ impl Effect {
             Effect::BlurBy { x, y } => x.max(*y) * 1.5,
             Effect::Shadow { x, y, blur, morph, .. } => blur * 1.5 + x.abs().max(y.abs()) + morph.map_or(0.0, |m| m.reach()),
             Effect::Morph(m) => m.reach(),
+            Effect::Displace { x, y, .. } => x.abs().max(y.abs()) / 2.0 + 1.0,
             Effect::Color { .. } | Effect::Table { .. } => 0.0,
         }
     }

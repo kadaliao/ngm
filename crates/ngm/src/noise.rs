@@ -173,6 +173,10 @@ impl Blend {
 pub struct Picture {
     pub made: Made,
     pub linear: bool,
+    /// Its values as made, not encoded as sRGB: a displacement map, which
+    /// Skia reads as numbers, not colors.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub raw: bool,
 }
 
 const PREFIX: &str = "ngm-noise:";
@@ -218,7 +222,7 @@ impl Picture {
                 steps
             })
             .collect();
-        let encode = self.linear.then(encoding);
+        let encode = (self.linear && !self.raw).then(encoding);
         std::thread::scope(|s| {
             for (band, chunk) in out.chunks_mut(rows * row).enumerate() {
                 let (program, tables, columns, encode) = (&program, &tables, &columns, &encode);
@@ -331,7 +335,7 @@ struct Lit {
 
 impl Lit {
     fn new(light: &Light, input: &Made, in_linear: bool, area: &Area) -> Lit {
-        let alpha: Vec<u8> = Picture { made: input.clone(), linear: false }
+        let alpha: Vec<u8> = Picture { made: input.clone(), linear: false, raw: false }
             .render(area.to_local, area.x, area.y, area.width, area.height)
             .chunks_exact(4)
             .map(|p| p[3])
@@ -685,7 +689,7 @@ mod tests {
     use super::*;
 
     fn noise(fractal: bool, frequency: (f64, f64), octaves: u32, seed: f64, tile: Option<(f64, f64)>) -> Picture {
-        Picture { made: Made::Noise(Turbulence { fractal, frequency, octaves, seed, tile }), linear: false }
+        Picture { made: Made::Noise(Turbulence { fractal, frequency, octaves, seed, tile }), linear: false, raw: false }
     }
 
     #[test]
@@ -713,7 +717,7 @@ mod tests {
     fn light_on_a_surface() {
         let flat = |lamp: Lamp, shininess: Option<f64>| {
             let light = Light { lamp, color: [1.0, 1.0, 1.0], constant: 1.0, surface: 3.0, shininess };
-            Picture { made: Made::Light(Box::new(light), Box::new(Made::Flood([0.0, 0.0, 0.0, 0.5]))), linear: false }.render(Affine::IDENTITY, 0, 0, 3, 3)[16..20].to_vec()
+            Picture { made: Made::Light(Box::new(light), Box::new(Made::Flood([0.0, 0.0, 0.0, 0.5]))), linear: false, raw: false }.render(Affine::IDENTITY, 0, 0, 3, 3)[16..20].to_vec()
         };
         // A flat surface lit from 30° up: half the light.
         let up = 30f64.to_radians();
@@ -730,14 +734,14 @@ mod tests {
         let slope = |azimuth: f64| {
             let light = Light { lamp: Lamp::Distant([azimuth.cos() * 0.5, azimuth.sin() * 0.5, 0.75f64.sqrt()]), color: [1.0; 3], constant: 1.0, surface: 10.0, shininess: None };
             let noise = Made::Noise(Turbulence { fractal: true, frequency: (0.05, 0.05), octaves: 1, seed: 0.0, tile: None });
-            Picture { made: Made::Light(Box::new(light), Box::new(noise)), linear: false }.render(Affine::IDENTITY, 0, 0, 40, 40)
+            Picture { made: Made::Light(Box::new(light), Box::new(noise)), linear: false, raw: false }.render(Affine::IDENTITY, 0, 0, 40, 40)
         };
         assert_ne!(slope(0.0), slope(std::f64::consts::PI));
     }
 
     #[test]
     fn blends_over_noise() {
-        let pair = |mode: Blend, a: [f32; 4], b: [f32; 4]| Picture { made: Made::Blend(mode, Box::new(Made::Flood(a)), Box::new(Made::Flood(b))), linear: false }.render(Affine::IDENTITY, 0, 0, 1, 1);
+        let pair = |mode: Blend, a: [f32; 4], b: [f32; 4]| Picture { made: Made::Blend(mode, Box::new(Made::Flood(a)), Box::new(Made::Flood(b))), linear: false, raw: false }.render(Affine::IDENTITY, 0, 0, 1, 1);
         assert_eq!(pair(Blend::Multiply, [0.5, 1.0, 0.0, 1.0], [0.5, 0.5, 1.0, 1.0]), [64, 128, 0, 255]);
         // Each held in 8 bits first: a half is 128.
         assert_eq!(pair(Blend::Screen, [0.5, 0.0, 0.0, 1.0], [0.5, 0.0, 1.0, 1.0]), [192, 0, 255, 255]);
@@ -753,16 +757,16 @@ mod tests {
         let t = Turbulence { fractal: true, frequency: (0.05, 0.05), octaves: 1, seed: 0.0, tile: None };
         let mut light = [0.0; 20];
         (light[4], light[9], light[14], light[15]) = (1.0, 1.0, 1.0, 1.0);
-        let picture = Picture { made: Made::Matrix(light, Box::new(Made::Noise(t.clone()))), linear: false };
+        let picture = Picture { made: Made::Matrix(light, Box::new(Made::Noise(t.clone()))), linear: false, raw: false };
         // Red as the matrix is handed it: premultiplied in 8 bits.
-        let noise = Picture { made: Made::Noise(t.clone()), linear: false }.render(Affine::IDENTITY, 3, 4, 1, 1);
+        let noise = Picture { made: Made::Noise(t.clone()), linear: false, raw: false }.render(Affine::IDENTITY, 3, 4, 1, 1);
         let red = ((noise[0] as f32 * noise[3] as f32 / 255.0).round() / noise[3] as f32 * 255.0).round() as u8;
         assert!(red.abs_diff(noise[0]) <= 1);
         assert_eq!(picture.render(Affine::IDENTITY, 3, 4, 1, 1), [255, 255, 255, red]);
-        let over = Picture { made: Made::Over(vec![Made::Flood([0.0, 0.0, 0.0, 1.0]), picture.made.clone()]), linear: false };
+        let over = Picture { made: Made::Over(vec![Made::Flood([0.0, 0.0, 0.0, 1.0]), picture.made.clone()]), linear: false, raw: false };
         assert_eq!(over.render(Affine::IDENTITY, 3, 4, 1, 1), [red, red, red, 255]);
         // In linear light the colors are encoded at the end.
-        let linear = Picture { made: Made::Noise(t), linear: true }.render(Affine::IDENTITY, 3, 4, 1, 1)[0];
+        let linear = Picture { made: Made::Noise(t), linear: true, raw: false }.render(Affine::IDENTITY, 3, 4, 1, 1)[0];
         assert!(linear.abs_diff((encoded(noise[0] as f32 / 255.0) * 255.0).round() as u8) <= 1);
     }
 }

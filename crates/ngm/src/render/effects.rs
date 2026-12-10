@@ -298,7 +298,7 @@ impl Effects {
     /// `linear`: the effects work on linear values (an SVG filter's), not
     /// on sRGB-encoded ones (CSS's, as in Chromium).
     pub fn layer(&mut self, effects: &[Effect], source: (u32, u32), size: (u32, u32), result: usize, scale: u32, linear: bool) -> Result<(), String> {
-        let lin = if linear { 8.0 } else { 0.0 };
+        let lin = if linear { 16.0 } else { 0.0 };
         let (w, h) = (size.0 as f32, size.1 as f32);
         if size.0 > self.capacity.0 || size.1 > self.capacity.1 {
             return Err(format!("an effect layer of {}x{} needs `reserve` first", size.0, size.1));
@@ -318,6 +318,24 @@ impl Effects {
                     cur,
                     dst,
                     [[w, h, w, h], [0.0, 0.0, dst_origin.0, dst_origin.1], row(0), [0.0, *opacity as f32, 1.0, 4.0 + lin], row(2), row(1)],
+                )?;
+                if !last {
+                    std::mem::swap(&mut cur, &mut other);
+                }
+                continue;
+            }
+            if let Effect::Displace { x, y, channels, .. } = effect {
+                // The map is in the cell beside the content's, in the
+                // source atlas.
+                let select = |c: u8| std::array::from_fn::<f32, 4, _>(|i| if i == c.min(3) as usize { 1.0 } else { 0.0 });
+                let s = scale as f32;
+                let map = (sx + w + super::GAP as f32, sy);
+                self.push(
+                    kernel,
+                    cur,
+                    Tex::Source(result),
+                    dst,
+                    [[w, h, w, h], [0.0, 0.0, dst_origin.0, dst_origin.1], [*x as f32 / s, *y as f32 / s, map.0, map.1], [0.0, 0.0, 1.0, 8.0 + lin], select(channels[0]), select(channels[1])],
                 )?;
                 if !last {
                     std::mem::swap(&mut cur, &mut other);
@@ -361,7 +379,7 @@ impl Effects {
                     let c = color.as_deref().map(crate::display::color).transpose()?;
                     (*radius, 2.0, (0.0, 0.0), c, *strength, *morph, *source, false)
                 }
-                Effect::Color { .. } | Effect::Table { .. } | Effect::Morph(_) => unreachable!("handled above"),
+                Effect::Color { .. } | Effect::Table { .. } | Effect::Morph(_) | Effect::Displace { .. } => unreachable!("handled above"),
             };
             // What casts it: what the effects before made, or the layer
             // as it was (loaded again; its alpha made all or nothing for

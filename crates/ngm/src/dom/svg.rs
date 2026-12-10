@@ -1987,6 +1987,28 @@ impl<'e> Lower<'e, '_> {
                         None => Fx::Flood([0.0; 4]),
                     }
                 }
+                "feDisplacementMap" => {
+                    let (color, map) = (input("in")?, input("in2")?);
+                    let Some(made) = map.made() else {
+                        return Err(bad("ngm can't displace by what the element draws yet, only by what noise and floods make (in2)"));
+                    };
+                    // As Blink reads them: A unless given, and what isn't
+                    // a channel is blue (Skia's raster code's).
+                    let channel = |k: &str| match c.attr(k).as_deref().map(str::trim) {
+                        None => 3,
+                        Some("R") => 0,
+                        Some("G") => 1,
+                        Some("B") => 2,
+                        Some("A") => 3,
+                        Some(_) => 2,
+                    };
+                    let scale = num("scale", 0.0)?;
+                    if scale == 0.0 {
+                        color
+                    } else {
+                        Fx::Displace(Box::new(color), Box::new(made), [region.x0, region.y0, region.width(), region.height()], scale, [channel("xChannelSelector"), channel("yChannelSelector")])
+                    }
+                }
                 "feDropShadow" => {
                     let i = input("in")?;
                     let shadow = Fx::Offset(num("dx", 2.0)?, num("dy", 2.0)?, Box::new(Fx::Blur(sigma()?, Box::new(i.clone()))));
@@ -2012,7 +2034,7 @@ impl<'e> Lower<'e, '_> {
         // whatever the element draws.
         if fx.noisy() {
             return match fx.made() {
-                Some(made) => Ok(Filtered::Made(Picture { made, linear }.src(), region)),
+                Some(made) => Ok(Filtered::Made(Picture { made, linear, raw: false }.src(), region)),
                 None => Err(bad(format!("ngm can't blur or move feTurbulence's noise, or put it together with the element's picture, yet ({})", tags.join(", ")))),
             };
         }
@@ -2316,6 +2338,10 @@ enum Fx {
     /// feBlend other than normal, `in` on `in2`, of what is made of noise
     /// or floods.
     Blend(Blend, Box<Fx>, Box<Fx>),
+    /// feDisplacementMap: what is displaced, by a map made of noise or
+    /// floods over the filter's region (x, y, width, height), its scale and
+    /// the channels read each way.
+    Displace(Box<Fx>, Box<Made>, [f64; 4], f64, [u8; 2]),
 }
 
 impl Fx {
@@ -2327,6 +2353,7 @@ impl Fx {
             Fx::Source | Fx::Alpha | Fx::Flood(_) => false,
             Fx::Blur(_, x) | Fx::BlurBy(_, _, x) | Fx::Offset(_, _, x) | Fx::Matrix(_, _, x) | Fx::Full(_, x) | Fx::Transfer(_, x) | Fx::Morph(_, x) => x.noisy(),
             Fx::In(a, b) | Fx::Out(a, b) | Fx::Arith(_, a, b) | Fx::Blend(_, a, b) => a.noisy() || b.noisy(),
+            Fx::Displace(x, ..) => x.noisy(),
             Fx::Merge(items) => items.iter().any(Fx::noisy),
         }
     }
@@ -2349,7 +2376,7 @@ impl Fx {
             Fx::Merge(items) => Made::Over(items.iter().map(Fx::made).collect::<Option<_>>()?),
             Fx::In(a, b) => Made::In(Box::new(a.made()?), Box::new(b.made()?)),
             Fx::Out(a, b) => Made::Out(Box::new(a.made()?), Box::new(b.made()?)),
-            Fx::Source | Fx::Alpha | Fx::Blur(..) | Fx::BlurBy(..) | Fx::Offset(..) | Fx::Morph(..) | Fx::Arith(..) => return None,
+            Fx::Source | Fx::Alpha | Fx::Blur(..) | Fx::BlurBy(..) | Fx::Offset(..) | Fx::Morph(..) | Fx::Arith(..) | Fx::Displace(..) => return None,
         })
     }
 }
@@ -2563,6 +2590,12 @@ fn effects_of(fx: &Fx, linear: bool, opaque: bool) -> Result<Vec<Effect>, String
         Fx::Morph(m, x) => {
             let mut e = effects_of(x, linear, opaque)?;
             e.push(Effect::Morph(*m));
+            Ok(e)
+        }
+        Fx::Displace(x, map, at, scale, channels) => {
+            let mut e = effects_of(x, linear, opaque)?;
+            let map = Picture { made: (**map).clone(), linear, raw: true }.src();
+            e.push(Effect::Displace { x: *scale, y: *scale, channels: *channels, map, at: *at });
             Ok(e)
         }
         // The picture is the last of them that is it (one under it is the
@@ -3085,7 +3118,7 @@ mod tests {
         // tile, its size in whole pixels).
         assert!(place.iter().zip([5.0, 16.0, 60.0, 48.0]).all(|(a, b)| (a - b).abs() < 1e-9), "{place:?}");
         let noise = Turbulence { fractal: true, frequency: (0.8, 0.4), octaves: 3, seed: 7.0, tile: Some((60.0, 48.0)) };
-        assert_eq!(made, Picture { made: Made::Noise(noise.clone()), linear: true });
+        assert_eq!(made, Picture { made: Made::Noise(noise.clone()), linear: true, raw: false });
         // Gray, in sRGB, in a region given: any matrix does over noise.
         let gray = format!(r##"{turbulence},{{"t":"feColorMatrix","a":{{"type":"matrix","values":"0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  2 0 0 0 -1"}}}}"##);
         let (made, place) = picture(&gray, r##","filterUnits":"userSpaceOnUse","x":0,"y":0,"width":100,"height":80,"colorInterpolationFilters":"sRGB""##);
@@ -3262,6 +3295,29 @@ mod tests {
         let nodes = draw(&format!(r##"{{"t":"svg","c":[{{"t":"filter","a":{{"id":"f","colorInterpolationFilters":"sRGB"}},"c":[{primitives}]}},{{"t":"rect","a":{{"width":10,"height":10,"fill":"#f2f2f2","opacity":0.8,"filter":"url(#f)"}}}}]}}"##)).unwrap();
         let e = &effects(&nodes).unwrap().0.effects;
         assert!(matches!(&e[..], [Effect::Shadow { x: 5.0, hard: true, source: false, .. }, Effect::Shadow { x: -5.0, morph: Some(_), source: true, .. }]), "{e:?}");
+    }
+
+    #[test]
+    fn displacement_maps() {
+        let of = |primitives: &str, linear: &str| {
+            let nodes = draw(&format!(r##"{{"t":"svg","c":[{{"t":"filter","a":{{"id":"f","x":0,"y":0,"width":1,"height":1{linear}}},"c":[{primitives}]}},{{"t":"rect","a":{{"x":10,"y":20,"width":100,"height":50,"filter":"url(#f)"}}}}]}}"##))?;
+            Ok::<_, String>(effects(&nodes).map_or(Vec::new(), |(g, _)| g.effects.clone()))
+        };
+        let noise = r#"{"t":"feTurbulence","a":{"baseFrequency":0.05,"result":"n"}}"#;
+        // Channels as Blink reads them: A unless given, what isn't one is B.
+        let e = of(&format!(r#"{noise},{{"t":"feDisplacementMap","a":{{"in":"SourceGraphic","in2":"n","scale":-12,"yChannelSelector":"Q"}}}}"#), "").unwrap();
+        let [Effect::Displace { x: -12.0, y: -12.0, channels: [3, 2], map, at: [10.0, 20.0, 100.0, 50.0] }] = &e[..] else { panic!("{e:?}") };
+        // Linear light's map isn't encoded: Skia reads it as numbers.
+        let p = Picture::named(map).unwrap().unwrap();
+        assert!(p.linear && p.raw, "{p:?}");
+        let e = of(&format!(r#"{noise},{{"t":"feDisplacementMap","a":{{"in":"SourceGraphic","in2":"n","scale":5}}}}"#), r#","colorInterpolationFilters":"sRGB""#).unwrap();
+        let [Effect::Displace { map, .. }] = &e[..] else { panic!("{e:?}") };
+        assert!(!Picture::named(map).unwrap().unwrap().linear);
+        // No scale is no displacement.
+        assert!(of(&format!(r#"{noise},{{"t":"feDisplacementMap","a":{{"in":"SourceGraphic","in2":"n"}}}}"#), "").unwrap().is_empty());
+        // By the element's own picture, it stops.
+        let e = of(r#"{"t":"feDisplacementMap","a":{"in":"SourceGraphic","in2":"SourceAlpha","scale":4}}"#, "").unwrap_err();
+        assert!(e.contains("only by what noise and floods make"), "{e}");
     }
 
     #[test]

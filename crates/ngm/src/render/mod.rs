@@ -93,6 +93,21 @@ impl Layer {
         let (w, h) = self.area.map(|a| ((a.width() / s).ceil() as u32, (a.height() / s).ceil() as u32))?;
         Some(self.warp.as_ref().map_or((w, h), |p| (w.max(p.size.0), h.max(p.size.1))))
     }
+
+    /// The map a displacement reads (its picture and where it is in the
+    /// group), drawn in the cell beside the content's.
+    fn map(&self) -> Option<(&str, Rect)> {
+        self.effects.iter().find_map(|e| match e {
+            Effect::Displace { map, at, .. } => Some((map.as_str(), Rect::new(at[0], at[1], at[0] + at[2], at[1] + at[3]))),
+            _ => None,
+        })
+    }
+
+    /// The room it takes in the atlas: its size, twice as wide with a map.
+    fn cell_size(&self) -> Option<(u32, u32)> {
+        let (w, h) = self.size()?;
+        Some(if self.map().is_some() { (2 * w + GAP, h) } else { (w, h) })
+    }
 }
 
 /// 3×3 matrices by rows, for projections.
@@ -1113,6 +1128,18 @@ impl Painter {
                     if spills {
                         scenes[at + 1].pop_layer();
                     }
+                    // A displacement's map, in the cell beside, as the
+                    // children are in theirs.
+                    if let (Some((src, r)), Some((w, h))) = (layer.map(), layer.size()) {
+                        let mx = cx + (w + GAP) as f64;
+                        scenes[at + 1].push_clip_layer(Fill::NonZero, Affine::IDENTITY, &Rect::new(mx, cy, mx + w as f64, cy + h as f64));
+                        let into_map = Affine::translate((mx, cy)) * Affine::scale(1.0 / s) * Affine::translate((-area.x0, -area.y0));
+                        let image = Node::Image { src: src.to_string(), x: r.x0, y: r.y0, width: r.width(), height: r.height(), opacity: 1.0, repeat: None, pixelated: false, area: None, smoothing: None, upload: None, snap: None };
+                        let mut none = layers.len();
+                        let made = self.emit(scenes, at + 1, std::slice::from_ref(&image), t, into_map, layers, &mut none, tier);
+                        scenes[at + 1].pop_layer();
+                        made?;
+                    }
                     self.held = outside;
                     drawn?;
                     let scene = &mut scenes[at];
@@ -1191,12 +1218,14 @@ impl Painter {
     /// level: the innermost layers are drawn and worked on first, and
     /// their results are drawn into the layers around them.
     pub fn draw_unchecked(&mut self, nodes: &[Node]) -> Result<(), String> {
+        let turned = turned_displacements(nodes, Affine::IDENTITY);
+        let nodes = turned.as_deref().unwrap_or(nodes);
         let folded = fold::fold(nodes, self.exact);
         let nodes = folded.as_deref().unwrap_or(nodes);
         let mut layers = Vec::new();
         let frame = Rect::new(0.0, 0.0, self.width as f64, self.height as f64);
         self.measure(nodes, Affine::IDENTITY, frame, 0, &mut layers)?;
-        let sizes: Vec<(u32, u32)> = layers.iter().filter_map(Layer::size).collect();
+        let sizes: Vec<(u32, u32)> = layers.iter().filter_map(Layer::cell_size).collect();
         let mut tier = 0;
         let mut extent = (0, 0);
         if !sizes.is_empty() {
@@ -1212,7 +1241,7 @@ impl Painter {
                 l.cell = cells.next().unwrap();
             }
             self.tier(tier);
-            let largest = sizes.iter().fold((0, 0), |(w, h), &(a, b)| (w.max(a), h.max(b)));
+            let largest = layers.iter().filter_map(Layer::size).fold((0, 0), |(w, h), (a, b)| (w.max(a), h.max(b)));
             self.effects.reserve(&self.gpu.device, largest)?;
         }
         let depths = layers.iter().map(|l| l.depth + 1).max().unwrap_or(0);
@@ -1362,8 +1391,13 @@ fn in_frame(effects: &[Effect], t: Affine) -> Result<Vec<Effect>, String> {
         Effect::Blur { radius } => *radius > 0.0 && along.is_none(),
         Effect::Glow { radius, .. } => *radius > 0.0,
         Effect::Shadow { blur, .. } => *blur > 0.0,
-        Effect::BlurBy { .. } | Effect::Color { .. } | Effect::Table { .. } | Effect::Morph(_) => false,
+        Effect::BlurBy { .. } | Effect::Color { .. } | Effect::Table { .. } | Effect::Morph(_) | Effect::Displace { .. } => false,
     });
+    // A displacement is along the box's own sides: in the frame's only
+    // where those are the frame's.
+    if along != Some(false) && effects.iter().any(|e| matches!(e, Effect::Displace { .. })) {
+        return Err("ngm can't displace (feDisplacementMap) a box turned other than upright yet".into());
+    }
     // Blurred with the mean of the two: an edge's value moves by at most
     // 0.242 Δσ/σ (at a σ from it), so scales 10% apart (each σ 5% off the
     // mean) are within 3/255 of Chromium's blur, which has one σ each
@@ -1410,9 +1444,59 @@ fn in_frame(effects: &[Effect], t: Affine) -> Result<Vec<Effect>, String> {
                 hard: *hard,
             },
             Effect::Morph(m) => Effect::Morph(morphed(*m)),
+            // Its amounts in the frame's pixels; its map stays where it is
+            // in the group, drawn with it.
+            Effect::Displace { x, y, channels, map, at } => Effect::Displace { x: a * x, y: d * y, channels: *channels, map: map.clone(), at: *at },
             Effect::Color { .. } | Effect::Table { .. } => e.clone(),
         })
         .collect())
+}
+
+/// Groups displaced (feDisplacementMap) on a box turned other than
+/// upright, made groups drawn flat: Skia runs a displacement in the box's
+/// own axes (scaled only) and draws what it makes turned, read
+/// bilinearly. So the group's effects, clip and mask go on a group inside
+/// one that is drawn flat (as a group in perspective is) and warped into
+/// place, its opacity and blending on that one. None when there are none.
+fn turned_displacements(nodes: &[Node], transform: Affine) -> Option<Vec<Node>> {
+    fn displaces(g: &Group) -> bool {
+        g.effects.iter().any(|e| matches!(e, Effect::Displace { .. }))
+    }
+    fn any(nodes: &[Node]) -> bool {
+        nodes.iter().any(|n| matches!(n, Node::Group(g) if displaces(g) || any(&g.children)))
+    }
+    if !any(nodes) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(nodes.len());
+    for n in nodes {
+        let Node::Group(g) = n else {
+            out.push(n.clone());
+            continue;
+        };
+        let t = transform * g.transform();
+        let [_, b, c, ..] = t.as_coeffs();
+        if displaces(g) && !g.flat() && (b.abs() > 1e-9 || c.abs() > 1e-9) {
+            // Inside, it is upright: what it holds needs nothing more.
+            let mut inner = g.clone();
+            (inner.x, inner.y, inner.rotate, inner.scale, inner.origin_x, inner.origin_y, inner.matrix) = (0.0, 0.0, 0.0, 1.0, 0.0, 0.0, None);
+            (inner.opacity, inner.blend, inner.isolate) = (1.0, None, false);
+            let mut outer = Group::of(vec![Node::Group(inner)]);
+            outer.matrix = Some(g.transform().as_coeffs());
+            outer.project = Some(IDENTITY3);
+            (outer.opacity, outer.blend, outer.isolate) = (g.opacity, g.blend.clone(), g.isolate);
+            out.push(Node::Group(outer));
+        } else {
+            let mut g = g.clone();
+            // What is drawn flat is drawn in its own axes.
+            let inside = if g.flat() { Affine::IDENTITY } else { t };
+            if let Some(children) = turned_displacements(&g.children, inside) {
+                g.children = children;
+            }
+            out.push(Node::Group(g));
+        }
+    }
+    Some(out)
 }
 
 fn hidden(g: &Group) -> bool {

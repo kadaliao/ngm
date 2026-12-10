@@ -3,7 +3,7 @@
 // floats, and finally written back as straight sRGB 8-bit into the result
 // atlas Vello draws from. CSS's filters work on the sRGB-encoded values, as
 // Chromium's do; an SVG filter's (color-interpolation-filters: linearRGB)
-// on linear ones: a kind of 8 or more (params.w) says so.
+// on linear ones: a kind of 16 or more (params.w) says so.
 //
 // Blurs are done at reduced resolution: the layer is box-averaged down by
 // a power of two, blurred there with what sigma remains, and the composite
@@ -55,7 +55,7 @@ fn encode(c: vec3f) -> vec3f {
 }
 
 fn linear() -> bool {
-    return k.params.w >= 7.5;
+    return k.params.w >= 15.5;
 }
 
 // To the working values, from straight sRGB.
@@ -167,14 +167,14 @@ fn tint() -> vec4f {
 // Kinds: 0 blur, 1 shadow under the layer, 2 glow under the layer, 3 the
 // shadow alone, 4 a color matrix, 5 a shadow under the layer and not where
 // it is (its alpha made all or nothing: times 127, as Figma's hardAlpha),
-// 6 tables.
+// 6 tables, 7 an inner shadow, 8 a displacement.
 @compute @workgroup_size(16, 16)
 fn composite(@builtin(global_invocation_id) id: vec3u) {
     if outside(id) { return; }
     let p = vec2f(id.xy) + 0.5;
     let c = load(vec2i(id.xy));
     var out = c;
-    let kind = i32(k.params.w) % 8;
+    let kind = i32(k.params.w) % 16;
     if kind == 0 {
         out = blurred(p);
     } else if kind == 1 {
@@ -195,6 +195,14 @@ fn composite(@builtin(global_invocation_id) id: vec3u) {
         let u = select(vec3f(0.0), c.rgb / c.a, c.a > 0.0);
         let a = table(base, 3u, c.a);
         out = vec4f(vec3f(table(base, 0u, u.r), table(base, 1u, u.g), table(base, 2u, u.b)) * a, a);
+    } else if kind == 8 {
+        // Displaced (feDisplacementMap): from the pixel the map's channels
+        // (selected by extra and color) move it to, less a half, times
+        // the amounts (aux.xy), the nearest. The map is straight, at
+        // aux.zw in the source atlas.
+        let m = textureLoad(aux, vec2i(id.xy) + vec2i(k.aux.zw), 0);
+        let d = k.aux.xy * (vec2f(dot(m, k.extra), dot(m, k.color)) - 0.5);
+        out = load(vec2i(floor(p + d)));
     } else if kind == 4 {
         // A color matrix: rows in aux, color and extra, alpha scale in params.y.
         out = vec4f(0.0);
