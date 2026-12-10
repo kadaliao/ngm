@@ -1380,7 +1380,7 @@ impl Text {
                 let grown = if synthesis.embolden() { 4.0 * synthetic(size) } else { 0.0 };
                 let bbox = (bbox.0 - grown, bbox.1 - grown, bbox.2 + grown, bbox.3 + grown);
                 let span = spans.get(run.style().brush as usize);
-                let stroke = span.and_then(|s| s.stroke.as_ref()).map_or(0.0, |st| 2.0 * st.width as f64);
+                let stroke = span.and_then(|s| s.stroke.as_ref()).map_or(0.0, |st| st.reach().max(st.width as f64) + 1.0);
                 for g in run.positioned_glyphs() {
                     let (gx, gy) = (g.x as f64, g.y as f64);
                     // Set upright, a glyph is turned a quarter about its
@@ -1639,13 +1639,17 @@ impl Text {
                     None => None,
                 };
                 // A synthetic bold widens the stroke (Skia's).
-                let outline = stroke.map(|(st, _)| Stroke::new(st.width as f64 + raster.widen).with_join(Join::Miter).with_miter_limit(4.0));
+                let outline = stroke.map(|(st, _)| st.style(raster.widen));
                 if let (Some((st, c)), Some(k)) = (stroke, &outline)
                     && st.first
                 {
                     draw(scene, k.into(), c);
                 }
-                draw(scene, Fill::NonZero.into(), paint);
+                // Outlined text (a transparent fill, `strokeText`) is its
+                // stroke alone.
+                if paint.components[3] > 0.0 || stroke.is_none() {
+                    draw(scene, Fill::NonZero.into(), paint);
+                }
                 if let (Some((st, c)), Some(k)) = (stroke, &outline)
                     && !st.first
                 {

@@ -1069,12 +1069,20 @@ fn determine_flex_base_size(
                 && !child.margin_is_auto.cross_start(constants.dir)
                 && !child.margin_is_auto.cross_end(constants.dir)
                 && ckd.cross(dir).is_none()
+                // ngm: the cross size of a stretched item is definite if the
+                // container is single-line with a definite cross size
+                // (https://www.w3.org/TR/css-flexbox-1/#definite-sizes);
+                // otherwise the line's cross size is known only once its
+                // items are, so it isn't given when the item's main size is
+                // measured (step E's fit-content), as in Chromium: a
+                // picture there was as wide as the room below the
+                // container made it.
+                && !constants.is_wrap
+                && constants.has_definite_cross_size
+                && cross_axis_parent_size.is_some()
             {
                 ckd.set_cross(dir, cross_axis_available_space.into_option());
-                // The cross size of a stretched item is definite if the container has a definite
-                // cross size (https://www.w3.org/TR/css-flexbox-1/#definite-sizes)
-                child_cross_size_is_definite =
-                    !constants.is_wrap && constants.has_definite_cross_size && cross_axis_parent_size.is_some();
+                child_cross_size_is_definite = true;
             }
             ckd
         };

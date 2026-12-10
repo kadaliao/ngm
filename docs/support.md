@@ -113,7 +113,8 @@ pixel. The current difference for each is in
 - `filter`: `blur`, `drop-shadow`, `brightness`, `contrast`, `saturate`,
   `grayscale`, `sepia`, `invert`, `hue-rotate`, `opacity`; an SVG filter
   by `url(#id)`, with what ngm draws of SVG filters (below), a blur of
-  its own amount each way too (`stdDeviation="0 8"`, a motion blur).
+  its own amount each way too (`stdDeviation="0 8"`, a motion blur),
+  alone or in a list with the functions (`url(#a) blur(2px)`).
 - `mix-blend-mode` (every mode) and `isolation`.
 - `clip-path` with `inset()`, `rect()`, `xywh()`, `circle()`, `ellipse()`,
   `polygon()`, `path()` and boxes.
@@ -156,7 +157,8 @@ pixel. The current difference for each is in
   superscripts) or not, `text-anchor` and `dominant-baseline`, with its
   font's features (`tabular-nums`…) and variation settings.
 - Filters: blurs (each way its own amount, too), glows and shadows
-  (`feDropShadow`, the same made of primitives, Figma's), color
+  (`feDropShadow`, the same made of primitives, Figma's, several under
+  one picture), color
   matrices, `feComponentTransfer` (posterizing, duotones, the gooey
   look), `feMorphology` (thicker and thinner; outlines, glows with a
   spread), CSS's filter functions;
@@ -176,9 +178,10 @@ pixel. The current difference for each is in
 - Patterns (`createPattern` of a picture or a canvas, each repetition,
   `setTransform`) and shadows (`shadowBlur`, `shadowColor`,
   `shadowOffsetX`/`Y`), for fills, strokes, text and pictures.
-- Text: `fillText` (with `textAlign`, `textBaseline`, `maxWidth`,
-  `letterSpacing`; in a color, a gradient or a pattern) and `measureText`,
-  whose numbers are Chromium's to the font unit.
+- Text: `fillText` and `strokeText` (with `textAlign`, `textBaseline`,
+  `maxWidth`, `letterSpacing`; in a color, a gradient or a pattern; a
+  stroke with its `lineWidth`, `lineJoin` and `miterLimit`) and
+  `measureText`, whose numbers are Chromium's to the font unit.
 - Pictures: `drawImage` of a `new Image()`, an `<img>`, another canvas or an
   `OffscreenCanvas`, whole or in part, with `imageSmoothingEnabled` and
   `imageSmoothingQuality`, sampled and shrunk as Chromium draws them.
@@ -215,8 +218,7 @@ core API and doesn't follow it further. None is drawn wrong instead.
   several lines of `vertical-lr`, `text-combine-upright`.
 - `text-spacing-trim: space-first` and `trim-start`.
 - Background or mask pictures ngm can't draw (`image-set()`,
-  `cross-fade()`), `clip-path: url(#…)` outside an `<svg>`, an SVG
-  filter chained with others (`filter: url(#a) blur(2px)`).
+  `cross-fade()`), `clip-path: url(#…)` outside an `<svg>`.
 - A blur of different amounts each way on a box turned other than by
   quarter turns, or as a shadow's; a shadow or a glow on a box scaled
   more one way than the other.
@@ -232,13 +234,13 @@ core API and doesn't follow it further. None is drawn wrong instead.
   (`<animate>`).
 - Filter primitives ngm doesn't draw (lighting, displacement, an
   `feFuncA` that makes the transparent visible) or combines differently
-  (more than one shadow under one picture, inner shadows, `feTurbulence`'s
+  (a shadow cast by another shadow, inner shadows, `feTurbulence`'s
   noise blurred or put together with the element's own picture).
 
 **Canvas**
 
-- `strokeText`; a font sized or weighted from the canvas element's (`2em`,
-  `larger`, `bolder`), small-caps, right-to-left text.
+- `strokeText` with a line dash; a font sized or weighted from the canvas
+  element's (`2em`, `larger`, `bolder`), small-caps, right-to-left text.
 - SVG filters (`url()`), an SVG picture or an ImageBitmap drawn on a
   canvas, `isPointInPath`.
 - Reading pixels back (`getImageData`, `toDataURL`): ngm draws on the GPU
@@ -282,8 +284,8 @@ core API and doesn't follow it further. None is drawn wrong instead.
 | `::before`, `::after`, list markers | [`Generated.tsx`](../bench/remotion/src/Generated.tsx), [`Lists.tsx`](../bench/remotion/src/Lists.tsx) |
 | The composition's own layout | [`Stage.tsx`](../bench/remotion/src/Stage.tsx) |
 | Pictures, SVG files as backgrounds | [`Pictures.tsx`](../bench/remotion/src/Pictures.tsx), [`Patterns.tsx`](../bench/remotion/src/Patterns.tsx) |
-| Inline SVG, patterns, noise, SVG filters on boxes | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx), [`Tiles.tsx`](../bench/remotion/src/Tiles.tsx), [`Grain.tsx`](../bench/remotion/src/Grain.tsx), [`Filtered.tsx`](../bench/remotion/src/Filtered.tsx), [`Transfers.tsx`](../bench/remotion/src/Transfers.tsx), [`Morphology.tsx`](../bench/remotion/src/Morphology.tsx), [`Tspans.tsx`](../bench/remotion/src/Tspans.tsx) |
-| Canvas | [`Canvas.tsx`](../bench/remotion/src/Canvas.tsx), [`CanvasText.tsx`](../bench/remotion/src/CanvasText.tsx), [`CanvasImages.tsx`](../bench/remotion/src/CanvasImages.tsx), [`CanvasFilters.tsx`](../bench/remotion/src/CanvasFilters.tsx), [`CanvasShadows.tsx`](../bench/remotion/src/CanvasShadows.tsx), [`CanvasPatterns.tsx`](../bench/remotion/src/CanvasPatterns.tsx) |
+| Inline SVG, patterns, noise, SVG filters on boxes | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx), [`Tiles.tsx`](../bench/remotion/src/Tiles.tsx), [`Grain.tsx`](../bench/remotion/src/Grain.tsx), [`Filtered.tsx`](../bench/remotion/src/Filtered.tsx), [`Transfers.tsx`](../bench/remotion/src/Transfers.tsx), [`Morphology.tsx`](../bench/remotion/src/Morphology.tsx), [`Tspans.tsx`](../bench/remotion/src/Tspans.tsx), [`Chains.tsx`](../bench/remotion/src/Chains.tsx), [`Stacked.tsx`](../bench/remotion/src/Stacked.tsx) |
+| Canvas | [`Canvas.tsx`](../bench/remotion/src/Canvas.tsx), [`CanvasText.tsx`](../bench/remotion/src/CanvasText.tsx), [`CanvasImages.tsx`](../bench/remotion/src/CanvasImages.tsx), [`CanvasFilters.tsx`](../bench/remotion/src/CanvasFilters.tsx), [`CanvasShadows.tsx`](../bench/remotion/src/CanvasShadows.tsx), [`CanvasPatterns.tsx`](../bench/remotion/src/CanvasPatterns.tsx), [`CanvasStroke.tsx`](../bench/remotion/src/CanvasStroke.tsx) |
 | Video, sound, video frames on a canvas | [`bench/media`](../bench/media) (`./make-assets.sh` makes its files) |
 | Data, `fetch`, `calculateMetadata`, charts | [`bench/data`](../bench/data) |
 | Scenes for speed | [`Cards.tsx`](../bench/remotion/src/Cards.tsx), [`Dense.tsx`](../bench/remotion/src/Dense.tsx) |

@@ -553,8 +553,9 @@ pub enum Leading {
     Px(f32),
 }
 
-/// A line along the edges of glyphs, centered on them, with sharp
-/// corners (as Chromium draws -webkit-text-stroke).
+/// A line along the edges of glyphs, centered on them: with sharp
+/// corners (miters up to 4 times its width) as Chromium draws
+/// -webkit-text-stroke, or joined as a canvas's `strokeText` says.
 #[derive(Deserialize, Debug, Clone, PartialEq)]
 pub struct TextStroke {
     pub width: f32,
@@ -563,6 +564,35 @@ pub struct TextStroke {
     /// its inner half.
     #[serde(default)]
     pub first: bool,
+    /// How its corners are joined: miter (default), round or bevel.
+    #[serde(default)]
+    pub join: Option<String>,
+    /// How far a miter may reach, in widths.
+    #[serde(default = "four")]
+    pub miter: f32,
+}
+
+fn four() -> f32 {
+    4.0
+}
+
+impl TextStroke {
+    /// How it is stroked (a synthetic bold adds `widen` to its width).
+    pub fn style(&self, widen: f64) -> vello::kurbo::Stroke {
+        let join = match self.join.as_deref() {
+            Some("round") => vello::kurbo::Join::Round,
+            Some("bevel") => vello::kurbo::Join::Bevel,
+            _ => vello::kurbo::Join::Miter,
+        };
+        vello::kurbo::Stroke::new(self.width as f64 + widen).with_join(join).with_miter_limit(self.miter as f64)
+    }
+
+    /// How far it can reach out of a glyph's outline: half its width, or
+    /// at a miter up to its limit times that.
+    pub fn reach(&self) -> f64 {
+        let miters = matches!(self.join.as_deref(), None | Some("miter"));
+        self.width as f64 / 2.0 * if miters { (self.miter as f64).max(1.0) } else { 1.0 }
+    }
 }
 
 /// The size of a box in a line of text.
@@ -890,6 +920,11 @@ pub enum Effect {
         /// of its alpha before the blur: an outline, a spread).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         morph: Option<Morph>,
+        /// Cast by the layer as it was, not by what the effects before
+        /// it made, and put under that: one of several shadows under one
+        /// picture (an SVG filter's; Figma's stacked shadows).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        source: bool,
     },
     /// Each pixel's color through a matrix: rows for red, green and blue,
     /// each [r, g, b, offset], on display (sRGB-encoded) values, or linear
@@ -909,6 +944,9 @@ pub enum Effect {
         /// The content made thicker or thinner before it is blurred.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         morph: Option<Morph>,
+        /// As a shadow's.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        source: bool,
     },
     /// SVG's feMorphology.
     Morph(Morph),

@@ -991,13 +991,24 @@ export class CanvasRenderingContext2D extends PathMethods(Object) {
     });
   }
   fillText(text, x, y, maxWidth) {
+    this.__text(text, x, y, maxWidth, false);
+  }
+  /**
+   * The glyphs' outlines stroked as a path is (lineWidth in the user's
+   * space, lineJoin, miterLimit), and nothing filled.
+   */
+  strokeText(text, x, y, maxWidth) {
+    this.__text(text, x, y, maxWidth, true);
+  }
+  __text(text, x, y, maxWidth, stroked) {
     if (!finite(x, y)) return;
     const limited = maxWidth !== undefined;
     // A maxWidth that is no number or not above 0 draws nothing.
     if (limited && !(Number(maxWidth) > 0)) return;
     const s = this.__s;
     const node = this.__textNode(text);
-    if (!node.text) return;
+    if (!(node.spans?.[0]?.text ?? node.text)) return;
+    if (stroked && s.dash.length) throw notDone("draw text stroked with a line dash (strokeText after setLineDash)");
     const m = this.__measure(node);
     // Wider than maxWidth: squeezed across to fit, from where it starts.
     const squeezed = limited && Number(maxWidth) < m.width;
@@ -1005,19 +1016,22 @@ export class CanvasRenderingContext2D extends PathMethods(Object) {
     const { dx, dy } = this.__anchor(m, width);
     const at = [+x - dx, +y + dy];
     // A gradient or a pattern is painted where the text covers.
-    const plain = typeof s.fill === "string";
-    const drawn = { k: "text", ...node, font: m.font, color: plain ? s.fill : "#000000ff", opacity: plain ? s.alpha : 1 };
+    const paint = stroked ? s.stroke : s.fill;
+    const plain = typeof paint === "string";
+    let drawn = { k: "text", ...node, font: m.font, color: plain ? paint : "#000000ff", opacity: plain ? s.alpha : 1 };
+    if (stroked) {
+      const stroke = { width: s.lineWidth, color: drawn.color, join: s.lineJoin, miter: s.miterLimit };
+      const spans = (node.spans ?? [{ text: node.text }]).map((span) => ({ ...span, stroke }));
+      drawn = { ...drawn, text: "", color: "#00000000", spans };
+    }
     if (!squeezed) {
       const line = { ...drawn, x: at[0], y: at[1] - m.baseline };
-      return plain ? this.__draw(line, s.m) : this.__masked(line, s.fill);
+      return plain ? this.__draw(line, s.m) : this.__masked(line, paint);
     }
     const squeeze = mul([1, 0, 0, 1, at[0], at[1]], [m.width > 0 ? width / m.width : 0, 0, 0, 1, 0, 0]);
     const line = { ...drawn, x: 0, y: -m.baseline };
     if (plain) return this.__draw(line, mul(s.m, squeeze));
-    this.__masked(placed(line, squeeze), s.fill);
-  }
-  strokeText() {
-    throw notDone("draw stroked text (strokeText)");
+    this.__masked(placed(line, squeeze), paint);
   }
   /** A line of text in the state's font, as the renderer takes it. */
   __textNode(text) {

@@ -123,8 +123,8 @@ nothing in a video.
 | `font-family: -apple-system` alone | `system-ui` (headless Chromium doesn't know `-apple-system` either) |
 | CSS counters, `::first-letter`, `::first-line`, `hyphens: auto` | the number as text, a `<span>` around the letter |
 | SVG `<textPath>`, a position for each character (`x="1 2 3"`, `rotate`), `textLength`, `<foreignObject>`, markers, `<animate>` | a `<tspan>` (or `<text>`) for each piece, HTML placed over the `<svg>`, arrowheads as `<path>`s, attributes from the frame |
-| SVG filters with lighting or displacement; `filter: url(#a) blur(2px)` | blurs, `feDropShadow`, `feColorMatrix`, `feComponentTransfer`, `feMorphology`, `feTurbulence`; one filter on the element and the other on a wrapper |
-| Canvas `strokeText`, `getImageData`, `toDataURL` | text as paths or in HTML; values kept in the code instead of read back |
+| SVG filters with lighting or displacement; `filter: url(#a) blur(2px)` on an element inside an `<svg>` | blurs, `feDropShadow`, `feColorMatrix`, `feComponentTransfer`, `feMorphology`, `feTurbulence`; one filter on the element and the other on a wrapper |
+| Canvas `strokeText` after `setLineDash`, `getImageData`, `toDataURL` | a solid stroke, or text in HTML with `-webkit-text-stroke`; values kept in the code instead of read back |
 | WebGL, three.js, Lottie | not in ngm: tell the user; such a video needs a renderer with a browser, such as Remotion |
 | A `<TransitionSeries>` presentation other than fade, slide, wipe, flip, clock-wipe, iris and none; `motionBlur` on a transition | a presentation of your own (`{ component, props }`) |
 | An odd width or height | even numbers (H.264) |

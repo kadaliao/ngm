@@ -30,6 +30,14 @@ published on crates.io, with these changes:
   `determine_flex_base_size`). As published, the keyword was resolved only
   for the cross size afterwards, so a column's `width: min-content` item
   was as narrow as its narrowest word but only one line tall.
+- A stretched flex item's cross size is given when its flex basis is
+  measured only where it is definite: in a single-line container with a
+  definite cross size (`src/compute/flexbox.rs`,
+  `determine_flex_base_size`; [css-flexbox-1](https://www.w3.org/TR/css-flexbox-1/#definite-sizes)).
+  As published, it was the room the container had in any case, so a
+  `<canvas width={400} height={200}>` in a wrapping row 300px tall, or in
+  a row of no height given with 400px below it, was 600 or 800 wide
+  through its proportions; in Chromium it is 400.
 
 Benches, tests and examples are left out.
 

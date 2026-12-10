@@ -21,11 +21,15 @@
 //! that add up to one, so a matrix on the finished group is the matrix on
 //! every color drawn in it: fills, strokes, gradient stops, text, shadow
 //! tints. Not pictures, whose pixels aren't in the list, nor what blends
-//! (a multiply of two filtered colors isn't the filtered multiply). The
-//! differences: values are clamped per color, not once at the end, and a
-//! filtered gradient's dither is rounded once where Chromium rounds twice;
-//! a level or so, on what the filter pushes past white or black. A layer
-//! over the whole frame cost more GPU time than everything else in it.
+//! (a multiply of two filtered colors isn't the filtered multiply). Where
+//! a matrix takes a color out of range, Chromium clamps the mix and this
+//! the color: a gradient gets stops where its channels leave the range,
+//! which makes it the same (`brightness(1.3)` on a blue gradient was 32
+//! levels off where it went past white until December 2026), and other
+//! colors keep their layer unless they go only a little out of it
+//! (`fits`). Then a filtered gradient's dither is rounded once where
+//! Chromium rounds twice. A layer over the whole frame cost more GPU time
+//! than everything else in it: Cards took two and a half times as long.
 
 use crate::display::{self, ColorStep, Effect, Node, Paint, Style};
 
@@ -121,7 +125,7 @@ fn fold_node(n: &Node, exact: bool) -> Node {
         }
         let matrices: Option<Vec<[f64; 13]>> = steps.iter().map(|s| if let ColorStep::Matrix(m) = s { Some(*m) } else { None }).collect();
         match matrices {
-            Some(ms) if !exact && recolorable(&g.children) => {
+            Some(ms) if !exact && recolorable(&g.children) && fits(&g.children, &ms, false) => {
                 for m in &ms {
                     g.opacity *= m[12].clamp(0.0, 1.0);
                 }
@@ -151,6 +155,121 @@ fn recolorable(nodes: &[Node]) -> bool {
     })
 }
 
+/// How far the matrices take color `c` out of range before they clamp
+/// it, at most (0 for none, or for what isn't a color).
+fn overshoot(c: &str, ms: &[[f64; 13]]) -> f64 {
+    let Ok(color) = display::color(c) else { return 0.0 };
+    let [r, g, b, _] = color.to_rgba8().to_u8_array().map(|v| v as f64 / 255.0);
+    let mut v = [r, g, b];
+    let mut most: f64 = 0.0;
+    for m in ms {
+        let row = |i: usize| m[i * 4] * v[0] + m[i * 4 + 1] * v[1] + m[i * 4 + 2] * v[2] + m[i * 4 + 3];
+        v = [row(0), row(1), row(2)];
+        for x in &mut v {
+            most = most.max(-*x).max(*x - 1.0);
+            *x = x.clamp(0.0, 1.0);
+        }
+    }
+    most
+}
+
+/// Whether the matrices can go into the colors drawn in `nodes` and come
+/// out as Chromium's filtered layer, near enough. A color clamped before
+/// it is mixed with another (on an edge, through a translucent color, a
+/// faded group or a blur) differs from the mix clamped by at most how far
+/// it went out of range, times its weight in the mix. Gradients are made
+/// exact (`through`). `mixed`: what is here is mixed as a whole (faded,
+/// or blurred).
+fn fits(nodes: &[Node], ms: &[[f64; 13]], mixed: bool) -> bool {
+    // Mixed over an area: a couple of levels; on an opaque color's edges
+    // alone, a tenth (thin edge pixels; `brightness(1.3)` on white text
+    // would be a quarter, and keeps its layer).
+    let fine = |c: &str| {
+        let alpha = display::color(c).map_or(1.0, |c| c.components[3] as f64);
+        let over = overshoot(c, ms);
+        over <= 1e-9 || if mixed || alpha < 1.0 { over <= 8.0 / 255.0 } else { over <= 0.1 }
+    };
+    let paint = |p: &Option<Paint>| match p {
+        None => true,
+        Some(Paint::Color(c)) => fine(c),
+        Some(Paint::Linear { stops, straight, .. } | Paint::Radial { stops, straight, .. } | Paint::Sweep { stops, straight, .. } | Paint::Conical { stops, straight, .. }) => {
+            through(stops, ms, *straight).is_some()
+        }
+    };
+    nodes.iter().all(|n| match n {
+        Node::Rect { style: s, .. } | Node::Circle { style: s, .. } | Node::Path { style: s, .. } => paint(&s.fill) && paint(&s.stroke),
+        Node::Text(t) => {
+            let fine_or = |c: &Option<String>| c.as_deref().is_none_or(fine);
+            fine(t.color.as_deref().unwrap_or("white"))
+                && t.spans.iter().all(|span| fine_or(&span.color) && span.stroke.as_ref().is_none_or(|st| fine(&st.color)) && span.decorations.iter().all(|d| fine(&d.color)))
+        }
+        Node::Group(g) => {
+            let mixed = mixed || g.opacity < 1.0 || g.mask.is_some() || !g.effects.is_empty();
+            g.effects.iter().all(|e| match e {
+                // A shadow is its tint, blurred: mixed.
+                Effect::Shadow { color, .. } | Effect::Glow { color: Some(color), .. } => overshoot(color, ms) <= 8.0 / 255.0,
+                _ => true,
+            }) && fits(&g.children, ms, mixed)
+        }
+        _ => true,
+    })
+}
+
+/// A gradient's stops through the matrices, each clamped: as many more
+/// as make it the gradient clamped where it is mixed, not at its stops.
+/// Between two stops a channel goes along a line through a matrix; it
+/// leaves the range at one place at most each way, and a stop there
+/// keeps the clamped part flat and the rest as it was. Mixed
+/// premultiplied (or `straight`), a stop's color goes along its line at
+/// another pace than its place, which is worked out. None if that would
+/// be more stops than a ramp holds.
+fn through(stops: &[(f64, String)], ms: &[[f64; 13]], straight: bool) -> Option<Vec<(f64, String)>> {
+    // Place, unpremultiplied color, alpha.
+    let mut list: Vec<(f64, [f64; 3], f64)> = stops
+        .iter()
+        .map(|(t, c)| {
+            let [r, g, b, a] = display::color(c).map(|c| c.to_rgba8().to_u8_array().map(|v| v as f64 / 255.0)).unwrap_or([0.0; 4]);
+            (*t, [r, g, b], a)
+        })
+        .collect();
+    for m in ms {
+        let apply = |c: [f64; 3]| -> [f64; 3] { std::array::from_fn(|i| m[i * 4] * c[0] + m[i * 4 + 1] * c[1] + m[i * 4 + 2] * c[2] + m[i * 4 + 3]) };
+        let mut next = Vec::with_capacity(list.len());
+        for (k, &(t0, c0, a0)) in list.iter().enumerate() {
+            next.push((t0, c0, a0));
+            let Some(&(t1, c1, a1)) = list.get(k + 1) else { break };
+            if t1 <= t0 {
+                continue;
+            }
+            let (v0, v1) = (apply(c0), apply(c1));
+            // Where along the colors' line (u) each channel crosses 0 or 1.
+            let mut us: Vec<f64> = Vec::new();
+            for i in 0..3 {
+                for bound in [0.0, 1.0] {
+                    if (v0[i] - bound) * (v1[i] - bound) < 0.0 {
+                        us.push((bound - v0[i]) / (v1[i] - v0[i]));
+                    }
+                }
+            }
+            us.sort_by(f64::total_cmp);
+            for u in us {
+                // Its place: premultiplied, the color's share u is
+                // a1·s / (a0·(1 − s) + a1·s) at s along.
+                let s = if straight || (a0 - a1).abs() < 1e-12 || a0 + a1 <= 0.0 { u } else { a0 * u / (a1 * (1.0 - u) + a0 * u) };
+                let c = std::array::from_fn(|i| c0[i] + u * (c1[i] - c0[i]));
+                next.push((t0 + s * (t1 - t0), c, a0 + s * (a1 - a0)));
+            }
+        }
+        list = next.into_iter().map(|(t, c, a)| (t, apply(c).map(|v| v.clamp(0.0, 1.0)), a)).collect();
+    }
+    // A ramp row holds 168 stops (`render::brush`), with room for the ends.
+    if list.len() > 160 {
+        return None;
+    }
+    let byte = |v: f64| (v * 255.0).round() as u8;
+    Some(list.into_iter().map(|(t, [r, g, b], a)| (t, format!("#{:02x}{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b), byte(a)))).collect())
+}
+
 /// Color `c` through the matrices in turn, each clamped, in 8 bits.
 fn map(c: &str, ms: &[[f64; 13]]) -> String {
     let Ok(color) = display::color(c) else { return c.to_string() };
@@ -167,10 +286,8 @@ fn map(c: &str, ms: &[[f64; 13]]) -> String {
 fn paint(p: &mut Paint, ms: &[[f64; 13]]) {
     match p {
         Paint::Color(c) => *c = map(c, ms),
-        Paint::Linear { stops, .. } | Paint::Radial { stops, .. } | Paint::Sweep { stops, .. } | Paint::Conical { stops, .. } => {
-            for (_, c) in stops {
-                *c = map(c, ms);
-            }
+        Paint::Linear { stops, straight, .. } | Paint::Radial { stops, straight, .. } | Paint::Sweep { stops, straight, .. } | Paint::Conical { stops, straight, .. } => {
+            *stops = through(stops, ms, *straight).expect("fits");
         }
     }
 }
@@ -289,6 +406,25 @@ mod tests {
         let Node::Group(inner) = &g.children[1] else { panic!() };
         assert!(matches!(&inner.effects[0], Effect::Shadow { color, .. } if color == "#800000ff"));
         let Node::Group(g) = &fold(&nodes, true).unwrap()[0] else { panic!() };
+        assert_eq!(g.colors.len(), 1);
+        // A matrix that takes a gradient past white: stops where blue
+        // (a third along) and red (seven eighths) reach it, so it is the
+        // gradient mixed and then clamped, as in Chromium.
+        let json = r##"[{"k":"group","effects":[{"k":"color","matrix":[1.3,0,0,0, 0,1.3,0,0, 0,0,1.3,0]}],
+            "children":[{"k":"rect","x":0,"y":0,"width":1,"height":1,"fill":{"linear":[0,0,1,0],"stops":[[0,"#2563eb"],[1,"#db2777"]]}}]}]"##;
+        let nodes: Vec<Node> = serde_json::from_str(json).unwrap();
+        let Node::Group(g) = &fold(&nodes, false).unwrap()[0] else { panic!() };
+        assert!(g.colors.is_empty());
+        let Node::Rect { style, .. } = &g.children[0] else { panic!() };
+        let Some(Paint::Linear { stops, .. }) = &style.fill else { panic!() };
+        let at: Vec<f64> = stops.iter().map(|(t, _)| (t * 1000.0).round() / 1000.0).collect();
+        assert_eq!(at, [0.0, 0.335, 0.874, 1.0], "{stops:?}");
+        assert_eq!(stops[1].1, "#7f67ffff");
+        // White text pushed a third past white would show on its edges: a layer.
+        let json = r##"[{"k":"group","effects":[{"k":"color","matrix":[1.3,0,0,0, 0,1.3,0,0, 0,0,1.3,0]}],
+            "children":[{"k":"rect","x":0,"y":0,"width":1,"height":1,"fill":"#ffffff"}]}]"##;
+        let nodes: Vec<Node> = serde_json::from_str(json).unwrap();
+        let Node::Group(g) = &fold(&nodes, false).unwrap()[0] else { panic!() };
         assert_eq!(g.colors.len(), 1);
     }
 

@@ -232,7 +232,7 @@ way are fine; update the table.
 | Fallback | bench/remotion | 0 | 0.82 | 0.82 |
 | CanvasImages | bench/remotion | 0 | 0.09 | 0.09 |
 | Frames | bench/media | 30 | 0.00 | 0.00 |
-| CanvasFilters | bench/remotion | 0 | 0.32 | 0.14 |
+| CanvasFilters | bench/remotion | 0 | 0.17 | 0.14 |
 | CanvasShadows | bench/remotion | 0 | 0.31 | 0.31 |
 | CanvasPatterns | bench/remotion | 0 | 0.16 | 0.16 |
 | Motifs | bench/remotion | 0 | 1.10 | 1.03 |
@@ -243,6 +243,9 @@ way are fine; update the table.
 | Transfers | bench/remotion | 0 | 0.34 | 0.34 |
 | Morphology | bench/remotion | 0 | 0.22 | 0.22 |
 | Tspans | bench/remotion | 0 | 0.17 | 0.17 |
+| Chains | bench/remotion | 0 | 0.20 | 0.18 |
+| Stacked | bench/remotion | 0 | 0.27 | 0.27 |
+| CanvasStroke | bench/remotion | 0 | 0.63 | 0.63 |
 
 By default the largest are Dense and Cards: a filter over the whole
 frame folded into the colors, gradients from samples, the whole frame
@@ -766,7 +769,13 @@ machine are noise: look at `uptime` first.
   ascent less em descent; ideographic, −descent; bottom, −em descent
   (the em ascent and descent are the OS/2 table's typographic ones made
   to add up to the size, the ascent in 1/64 px). Text wider than
-  `maxWidth` is squeezed across, from where it starts.
+  `maxWidth` is squeezed across, from where it starts. `strokeText` is
+  the line placed the same way, its glyphs' outlines stroked as Skia
+  strokes a path (`lineWidth` in the user's space, `lineJoin`,
+  `miterLimit`; `TextStroke::style`) and nothing filled: Skia makes a
+  stroked glyph's mask from its path, not CoreGraphics', so the outline
+  isn't grown (as `-webkit-text-stroke`'s isn't), and it goes through
+  the table for the stroke's color.
 - **Pictures on a canvas, measured from Chromium** (`canvas.js`
   `drawImage`, `uploadFor`; `render::Painter::upload`, `scaled`). A
   picture is a file the renderer reads (`__ngm_image` finds it as an
@@ -817,8 +826,13 @@ machine are noise: look at `uptime` first.
 - **A canvas's `width` and `height` attributes are its bitmap's size**,
   its natural size, not CSS sizes as an `<img>`'s are. A picture with no
   size across a flex line is stretched over it, and its other size
-  follows its proportions (Taffy does that once the attributes aren't
-  given as sizes); in a grid it keeps its own.
+  follows its proportions where that stretched size is known before the
+  line is laid out: the container is single-line and its size across is
+  given. Otherwise (a wrapping row, a row of no height) it is its
+  natural size along the line, then stretched across without changing
+  that (`vendor/taffy`, measured: until December 2026 the room the
+  container had was taken as known, and a 400×200 canvas in a wrapping
+  row 300px tall was 600 wide). In a grid it keeps its own.
 - **Chromium paints boxes snapped to pixels**: a background, border,
   shadow, outline, overflow clip, picture, `<svg>`, canvas, and an inline
   element's background have each edge rounded (halves away from zero)
@@ -957,7 +971,13 @@ machine are noise: look at `uptime` first.
   `under_of`): a blur, a color matrix (rows that don't read alpha, alpha
   scaled), a component transfer and a morphology (below), and under the picture a glow (it, blurred) or a shadow (its
   alpha, or that made all or nothing as Figma's `hardAlpha`, moved,
-  blurred, colored by a flood or a matrix, cut out under it by `out`).
+  blurred, colored by a flood or a matrix, cut out under it by `out`),
+  or several, each under the ones merged after it (Figma's stacked
+  shadows: a shadow of a card's edge and a soft one far below it). The
+  last is put on the picture as one shadow is; each before it is cast
+  by the layer as it was, loaded again (`source`), and goes under what
+  is there. Its cut is left out: it would cut away the shadows above
+  it, and under them the picture covers where it would cut.
   feBlend normal, feComposite over and feMerge are one merge; transparent
   floods in one are nothing. What matches none of these stops the render
   with the primitives' names, as does any primitive outside the list.
@@ -1178,9 +1198,18 @@ machine are noise: look at `uptime` first.
   its line as an inline-block would (it was laid out as a block, on a
   line by itself). Chromium keeps a filter's linear-light work in 8
   bits, so `#111` comes back 13: a level of mean on a dark box, not
-  chased. `url()` with other filters in one list, a blur of two amounts
-  as a shadow's or on a box turned other than by quarter turns, and
-  `feOffset` alone stop the render.
+  chased. In a list with filter functions (`url(#a) blur(2px)`), each
+  is applied to what the ones before it made (`Lowering::svg_filter`,
+  a group each), and, as Blink's compositor has it
+  (`FilterEffectBuilder::BuildFilterOperations`, which has a TODO for
+  it), what an SVG filter makes is left in the space its last primitive
+  works in: the functions after one in linear light work on linear
+  values (`saturate(2)` after a duotone: 2.3/255 off as sRGB), a
+  shadow's color taken as linear and made lighter at the end, when the
+  whole is made sRGB. A name with no filter is passed over and the rest
+  applied (measured). A blur of two amounts as a shadow's or on a box
+  turned other than by quarter turns, and `feOffset` alone, stop the
+  render.
 - **Visibility is each span's** (`display::Span::hidden`): a word with
   `visibility: hidden` in a line keeps its room and nothing of it is
   drawn (no shadow, decoration line or background either), and a
@@ -1231,7 +1260,16 @@ machine are noise: look at `uptime` first.
   Vello's raster layers, vendor/README.md; by default, where nothing in
   the element is a picture or blends, it multiplies them into the colors
   drawn, as a filter over the whole frame took more GPU time than
-  everything under it). By default a layer is 8-bit only to carry color
+  everything under it: Cards took two and a half times as long). A color
+  taken past white or black is clamped there before it is mixed, where
+  Chromium mixes and then clamps: a gradient gets a stop where each of
+  its channels leaves the range, at the place its color does (worked out
+  for premultiplied mixing), which makes the two the same; a plain color
+  that goes out of range keeps the layer, unless it is only by a tenth of
+  a level (on an opaque color's edges) or two (where it is faded or
+  blurred, mixed over an area). Clamped per stop, `brightness(1.3)` on a
+  blue gradient was 12/255 off, 32 levels where it passed white, until
+  December 2026. By default a layer is 8-bit only to carry color
   filters that couldn't be folded; any other (opacity, blending, a mask)
   is Vello's own, and only a frame with a raster layer is drawn with the
   heavier `fine_exact` shader (vendor/README.md). The filters are applied one after another,
@@ -1524,18 +1562,17 @@ machine are noise: look at `uptime` first.
 
 ## Not done yet
 
-Likely next, in that order: an SVG filter chained with others
-(`filter: url(#a) blur(2px)`), then the rest below.
+Likely next, in that order: CSS counters, inner shadows in an SVG
+filter, then the rest below.
 
-- SVG filters: more than one shadow or glow under one picture (Figma's
-  stacked shadows), inner shadows (`arithmetic`), `feTurbulence`'s noise
+- SVG filters: a shadow or glow cast by another, inner shadows
+  (`arithmetic`), `feTurbulence`'s noise
   blurred, moved or put together with the element's picture (a
   displacement map, noise cut to the element's shape),
   lighting, displacement, blends other than normal,
   subregions, `feOffset` alone, an `feFuncA` that makes the transparent
-  visible; on a box of the
-  page, an SVG filter chained with others (`filter: url(#a) blur(2px)`);
-  a blur of two amounts (`stdDeviation="2 6"`) as a shadow's, or on a
+  visible; on an element in an `<svg>`, an SVG filter chained with
+  others (`filter: url(#a) blur(2px)`); a blur of two amounts (`stdDeviation="2 6"`) as a shadow's, or on a
   box turned other than by quarter turns; a shadow or a glow on a box
   scaled more one way than the other. All stop the render.
 - A box that fills its clip, between pixels (an `<svg>` moved by
@@ -1544,7 +1581,8 @@ Likely next, in that order: an SVG filter chained with others
   where Chromium has a half). `render::needed` keeps a clip that its
   content touches.
 
-- On a `<canvas>`: `strokeText`, text in a font sized or weighted from
+- On a `<canvas>`: `strokeText` with a line dash (Vello doesn't dash
+  glyphs), text in a font sized or weighted from
   the canvas element's (`em`, `%`, `larger`, `bolder`) or with
   small-caps, stretch, right to left; an SVG picture or an ImageBitmap
   drawn on it (`drawImage`), SVG filters (`url()`),

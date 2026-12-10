@@ -345,27 +345,36 @@ impl Effects {
                 }
                 continue;
             }
-            let (radius, kind, offset, color, strength, morph) = match effect {
-                Effect::Blur { radius } => (*radius, 0.0, (0.0, 0.0), None, 1.0, None),
-                Effect::BlurBy { x, y } => (x.max(*y), 0.0, (0.0, 0.0), None, 1.0, None),
-                Effect::Shadow { x, y, blur, color, only, cut, morph } => {
-                    let kind = match (only, cut) {
+            let (radius, kind, offset, color, strength, morph, source) = match effect {
+                Effect::Blur { radius } => (*radius, 0.0, (0.0, 0.0), None, 1.0, None, false),
+                Effect::BlurBy { x, y } => (x.max(*y), 0.0, (0.0, 0.0), None, 1.0, None, false),
+                Effect::Shadow { x, y, blur, color, only, cut, morph, source } => {
+                    // Under other shadows, the cut would take their alpha
+                    // for the picture's: it is left to the first.
+                    let kind = match (*only, *cut && !*source) {
                         (true, _) => 3.0,
                         (false, true) => 5.0,
                         (false, false) => 1.0,
                     };
-                    (*blur, kind, (*x, *y), Some(crate::display::color(color)?), 1.0, *morph)
+                    (*blur, kind, (*x, *y), Some(crate::display::color(color)?), 1.0, *morph, *source)
                 }
-                Effect::Glow { radius, color, strength, morph } => {
+                Effect::Glow { radius, color, strength, morph, source } => {
                     let c = color.as_deref().map(crate::display::color).transpose()?;
-                    (*radius, 2.0, (0.0, 0.0), c, *strength, *morph)
+                    (*radius, 2.0, (0.0, 0.0), c, *strength, *morph, *source)
                 }
                 Effect::Color { .. } | Effect::Table { .. } | Effect::Morph(_) => unreachable!("handled above"),
             };
-            // What is blurred: the content, or that made thicker or thinner.
+            // What casts it: what the effects before made, or the layer
+            // as it was (loaded again); made thicker or thinner first.
+            let cast = if source {
+                self.push(Kernel::Load, Tex::Source(result), Tex::Source(result), Tex::Full, [[w, h, w, h], [sx, sy, 0.0, 0.0], zero, [0.0, 0.0, 0.0, lin], zero, zero])?;
+                Tex::Full
+            } else {
+                cur
+            };
             let caster = match morph {
-                Some(m) => self.morph(cur, m, w, h)?,
-                None => cur,
+                Some(m) => self.morph(cast, m, w, h)?,
+                None => cast,
             };
             let s = scale as f64;
             let sigma = radius.max(0.0) / 2.0 / s;

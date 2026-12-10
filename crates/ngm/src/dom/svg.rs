@@ -462,6 +462,9 @@ struct Lower<'e, 't> {
     /// A filter being read is from an `<svg>` that isn't shown: its
     /// elements have no style in Chromium, only attributes.
     unstyled: Cell<bool>,
+    /// Whether the last primitive of the last filter read works in linear
+    /// light (None: it had none): the space a CSS filter list goes on in.
+    last_linear: Cell<Option<bool>>,
     /// The page's other `<svg>`s' elements, and this one's copy among them.
     defs: &'e Defs<'e>,
     svg: *const Element,
@@ -1035,7 +1038,7 @@ impl<'e> Lower<'e, '_> {
             Some(_) if p.join.as_deref().is_some_and(|j| j != "miter") || p.miter != 4.0 => {
                 return Err("ngm can't draw outlines on text with a stroke-linejoin or stroke-miterlimit of their own yet".into());
             }
-            Some(c) if p.stroke_width > 0.0 => Some(TextStroke { width: p.stroke_width as f32, color: c, first: p.stroke_first }),
+            Some(c) if p.stroke_width > 0.0 => Some(TextStroke { width: p.stroke_width as f32, color: c, first: p.stroke_first, join: None, miter: 4.0 }),
             _ => None,
         };
         Ok(Span {
@@ -1719,6 +1722,7 @@ impl<'e> Lower<'e, '_> {
             }
             // Its color space: linearRGB unless it or the filter says sRGB.
             let lin = space(c).or_else(|| filter_space.clone()).map_or(!self.unstyled.get(), |v| !matches!(v.as_str(), "sRGB" | "auto"));
+            self.last_linear.set(Some(lin));
             if !matches!(c.t.as_str(), "feOffset" | "feMerge") {
                 match linear {
                     Some(l) if l != lin => return Err(bad("ngm can't mix color-interpolation-filters spaces in one filter yet")),
@@ -2276,7 +2280,20 @@ fn effects_of(fx: &Fx, linear: bool, opaque: bool) -> Result<Vec<Effect>, String
                 e.push(under_of(under, over, linear, opaque)?);
                 Ok(e)
             }
-            [_, _, _, ..] if items.last() == Some(&Fx::Source) => Err("ngm can't draw more than one shadow or glow in a filter yet".into()),
+            // Shadows and glows of the picture under it, each under the
+            // ones after it (Figma's stacked shadows): the last first, on
+            // the picture, then each cast by the picture again.
+            [unders @ .., over] if unders.len() >= 2 && *over == Fx::Source => {
+                let mut e = Vec::new();
+                for (i, under) in unders.iter().rev().enumerate() {
+                    let mut fx = under_of(under, over, linear, opaque)?;
+                    if let Effect::Shadow { source, .. } | Effect::Glow { source, .. } = &mut fx {
+                        *source = i > 0;
+                    }
+                    e.push(fx);
+                }
+                Ok(e)
+            }
             _ => Err(CANT.into()),
         },
         _ => Err(CANT.into()),
@@ -2344,7 +2361,7 @@ fn under_of(under: &Fx, over: &Fx, linear: bool, opaque: bool) -> Result<Effect,
         if moved && (dx != 0.0 || dy != 0.0) {
             return Err(CANT.into());
         }
-        return Ok(Effect::Glow { radius: 2.0 * sigma, color: None, strength: 1.0, morph });
+        return Ok(Effect::Glow { radius: 2.0 * sigma, color: None, strength: 1.0, morph, source: false });
     } else if *over == Fx::Source && (*body == Fx::Alpha || hard(body)) {
         if hard(body) && !opaque {
             return Err("ngm can't cast a shadow from alpha made all or nothing (hardAlpha) of what is translucent yet".into());
@@ -2358,7 +2375,7 @@ fn under_of(under: &Fx, over: &Fx, linear: bool, opaque: bool) -> Result<Effect,
     if cut && !opaque {
         return Err("ngm can't cut a shadow out of what is translucent yet".into());
     }
-    Ok(Effect::Shadow { x: dx, y: dy, blur: 2.0 * sigma, color: css::hex(color), only: false, cut, morph })
+    Ok(Effect::Shadow { x: dx, y: dy, blur: 2.0 * sigma, color: css::hex(color), only: false, cut, morph, source: false })
 }
 
 /// Where `transform-origin` puts the origin in `reference`: keywords,
@@ -2437,21 +2454,27 @@ fn fit(el: &Element, w: f64, h: f64) -> Affine {
 /// border box in its own space (its bounding box, and where its user
 /// space starts), drawing `drawn`. `color` is the box's. `shown`: the
 /// filter's `<svg>` is (not `display: none`, nor in something that is).
-pub fn filter_on_box(filter: &Element, shown: bool, own: Rect, drawn: &[Node], color: Rgba, units: css::Units, text: &mut Text) -> Result<Filtered, String> {
+///
+/// With it, whether the filter's last primitive works in linear light
+/// (None if none is made): Chromium leaves what it makes in that space
+/// for the filter functions after it in the list, and converts the whole
+/// to sRGB at the end (`FilterEffectBuilder::BuildFilterOperations`).
+pub fn filter_on_box(filter: &Element, shown: bool, own: Rect, drawn: &[Node], color: Rgba, units: css::Units, text: &mut Text) -> Result<(Filtered, Option<bool>), String> {
     // From an <svg> that isn't shown, a filter whose primitives all need
     // style for their color is none (measured: the box is drawn as it is;
     // an element in an <svg> isn't drawn).
     let primitives: Vec<&Element> = filter.c.iter().filter_map(|c| if let DomNode::Element(c) = c { Some(c) } else { None }).filter(|c| c.t.starts_with("fe")).collect();
     if !shown && !primitives.is_empty() && primitives.iter().all(|c| matches!(c.t.as_str(), "feFlood" | "feDropShadow" | "feDiffuseLighting" | "feSpecularLighting")) {
-        return Ok(Filtered::Unchanged);
+        return Ok((Filtered::Unchanged, None));
     }
     let id = filter.attr("id").unwrap_or_default();
     let ids = HashMap::from([(id.clone(), filter)]);
     let p = initial(color);
     let viewport = (units.viewport.0 as f64, units.viewport.1 as f64);
     let none = Defs::default();
-    let l = Lower { gradients: HashMap::new(), ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), outer: Cell::new(None), unstyled: Cell::new(!shown), defs: &none, svg: std::ptr::null() };
-    l.filter(&format!("url(#{id})"), &p, viewport, own, drawn)
+    let l = Lower { gradients: HashMap::new(), ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), outer: Cell::new(None), unstyled: Cell::new(!shown), last_linear: Cell::new(None), defs: &none, svg: std::ptr::null() };
+    let out = l.filter(&format!("url(#{id})"), &p, viewport, own, drawn)?;
+    Ok((out, l.last_linear.get()))
 }
 
 /// The painting properties everything starts from.
@@ -2492,7 +2515,7 @@ pub fn lower(el: &Element, b: Rect, color: Rgba, style: &super::style::HashMap<S
     let viewport = view_box(el).map_or((b.width(), b.height()), |v| (v.2, v.3));
     let fitted = fit(el, b.width(), b.height());
     let outer = (fitted.determinant().abs() > 1e-12).then(|| fitted.inverse().transform_rect_bbox(Rect::new(0.0, 0.0, b.width(), b.height())));
-    let l = Lower { gradients, ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), outer: Cell::new(outer), unstyled: Cell::new(false), defs, svg: el };
+    let l = Lower { gradients, ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), outer: Cell::new(outer), unstyled: Cell::new(false), last_linear: Cell::new(None), defs, svg: el };
     let mut out = Vec::new();
     l.element(&root, &p, viewport, &mut out)?;
     let place = Affine::translate((b.x0, b.y0)) * fitted;
@@ -2589,7 +2612,7 @@ mod tests {
         for f in [drop, classic] {
             let nodes = with(f, "").unwrap();
             let e = &effects(&nodes).unwrap().0.effects;
-            assert!(matches!(&e[..], [Effect::Shadow { x, y, blur, color, only: false, cut: false, morph: None }] if *x == 3.0 && *y == 4.0 && *blur == 4.0 && color == "#ff000080"), "{e:?}");
+            assert!(matches!(&e[..], [Effect::Shadow { x, y, blur, color, only: false, cut: false, morph: None, .. }] if *x == 3.0 && *y == 4.0 && *blur == 4.0 && color == "#ff000080"), "{e:?}");
         }
         // Figma's drop shadow: cut out where the shape is.
         let figma = r#"{"t":"feFlood","a":{"floodOpacity":0,"result":"BackgroundImageFix"}},{"t":"feColorMatrix","a":{"in":"SourceAlpha","type":"matrix","values":"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0","result":"hardAlpha"}},{"t":"feOffset","a":{"dy":4}},{"t":"feGaussianBlur","a":{"stdDeviation":2}},{"t":"feComposite","a":{"in2":"hardAlpha","operator":"out"}},{"t":"feColorMatrix","a":{"type":"matrix","values":"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.25 0"}},{"t":"feBlend","a":{"mode":"normal","in2":"BackgroundImageFix","result":"effect1_dropShadow"}},{"t":"feBlend","a":{"mode":"normal","in":"SourceGraphic","in2":"effect1_dropShadow","result":"shape"}}"#;
@@ -2610,7 +2633,8 @@ mod tests {
             (r#"{"t":"feGaussianBlur","a":{"in":"BackgroundImage","stdDeviation":2}}"#, "BackgroundImage"),
             (r#"{"t":"feDropShadow","a":{"dx":3,"dy":4,"stdDeviation":"2 4"}}"#, "one way"),
             (r#"{"t":"feComposite","a":{"operator":"arithmetic"}}"#, "arithmetic"),
-            (r#"{"t":"feDropShadow","a":{"result":"a"}},{"t":"feDropShadow","a":{"in":"SourceGraphic","result":"b"}},{"t":"feMerge","c":[{"t":"feMergeNode","a":{"in":"a"}},{"t":"feMergeNode","a":{"in":"b"}}]}"#, "can't draw"),
+            // A shadow cast by a shadow and the picture.
+            (r#"{"t":"feDropShadow"},{"t":"feDropShadow"}"#, "can't draw"),
         ] {
             let e = with(f, "").unwrap_err();
             assert!(e.contains("filter #f") && e.contains(says), "{e}");
@@ -2829,6 +2853,27 @@ mod tests {
         let Node::Group(root) = &masked[0] else { panic!() };
         let Node::Group(g) = &root.children[0] else { panic!() };
         assert!(g.luminance && g.mask.is_some());
+    }
+
+    #[test]
+    fn stacked_shadows() {
+        // Figma's: two shadows from hardAlpha, blended over each other, the
+        // picture over them. The upper one first, on the picture; the lower
+        // one cast by the picture again, under both.
+        let shadow = |dy: u32, s: u32, a: f64, i: u32| {
+            let under = if i == 1 { "BackgroundImageFix".to_string() } else { format!("e{}", i - 1) };
+            format!(
+                r#"{{"t":"feColorMatrix","a":{{"in":"SourceAlpha","type":"matrix","values":"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0","result":"hardAlpha"}}}},{{"t":"feOffset","a":{{"dy":{dy}}}}},{{"t":"feGaussianBlur","a":{{"stdDeviation":{s}}}}},{{"t":"feComposite","a":{{"in2":"hardAlpha","operator":"out"}}}},{{"t":"feColorMatrix","a":{{"type":"matrix","values":"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 {a} 0"}}}},{{"t":"feBlend","a":{{"mode":"normal","in2":"{under}","result":"e{i}"}}}}"#
+            )
+        };
+        let primitives = format!(
+            r#"{{"t":"feFlood","a":{{"floodOpacity":0,"result":"BackgroundImageFix"}}}},{},{},{{"t":"feBlend","a":{{"mode":"normal","in":"SourceGraphic","in2":"e2"}}}}"#,
+            shadow(4, 2, 0.25, 1),
+            shadow(16, 12, 0.15, 2)
+        );
+        let nodes = draw(&format!(r##"{{"t":"svg","c":[{{"t":"filter","a":{{"id":"f","colorInterpolationFilters":"sRGB"}},"c":[{primitives}]}},{{"t":"rect","a":{{"width":10,"height":10,"fill":"#ffffff","filter":"url(#f)"}}}}]}}"##)).unwrap();
+        let e = &effects(&nodes).unwrap().0.effects;
+        assert!(matches!(&e[..], [Effect::Shadow { y: 16.0, blur: 24.0, cut: true, source: false, .. }, Effect::Shadow { y: 4.0, blur: 4.0, source: true, .. }]), "{e:?}");
     }
 
     #[test]

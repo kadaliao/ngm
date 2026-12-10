@@ -1325,24 +1325,6 @@ pub(super) fn color_matrix(name: &str, amount: f64) -> Option<[f64; 12]> {
     })
 }
 
-/// The `filter` list as effects.
-fn filters(c: &Computed, u: &Units) -> Result<Vec<Effect>, String> {
-    let Some(v) = c.get("filter").filter(|v| *v != "none") else { return Ok(Vec::new()) };
-    if css::split(v, ' ').iter().any(|f| css::function(f).is_some_and(|(name, _)| name == "url")) {
-        return Err(format!("ngm can't chain an SVG <filter> (url()) with other filters, or take one from another file, yet (`filter: {v}`); one url(#id) alone is applied"));
-    }
-    Ok(filter_functions(v, c.color, u))
-}
-
-/// The id a `filter` names, when it is one `url(#id)` and nothing else.
-fn filter_url(v: &str) -> Option<&str> {
-    let v = v.trim();
-    if css::split(v, ' ').len() != 1 {
-        return None;
-    }
-    let (name, inner) = css::function(v)?;
-    (name == "url").then(|| inner.trim().trim_matches(|c| c == '"' || c == '\'').strip_prefix('#')).flatten()
-}
 
 /// A canvas's `filter`, as its steps in the canvas's pixels, each to be
 /// applied to what the one before made: None for a value Chromium doesn't
@@ -1454,6 +1436,25 @@ pub fn canvas_filter(v: &str) -> Option<Result<Vec<Effect>, String>> {
 
 /// A list of filter functions as effects, a color filter each (an
 /// opacity is put on the one before). `color` is what `currentcolor` is.
+/// Filter functions as they go after an SVG filter that left its work in
+/// linear light: on those values as they are, so a shadow's color is
+/// taken as linear (and comes out lighter once the whole is made sRGB).
+/// The effects pass reads colors as sRGB in a linear group, so they are
+/// given encoded.
+fn in_space(mut effects: Vec<Effect>, linear: bool) -> Vec<Effect> {
+    if linear {
+        let encode = |v: f32| if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        for e in &mut effects {
+            if let Effect::Shadow { color, .. } = e
+                && let Some([r, g, b, a]) = css::color(color)
+            {
+                *color = hex([encode(r), encode(g), encode(b), a]);
+            }
+        }
+    }
+    effects
+}
+
 pub(super) fn filter_functions(v: &str, color: Rgba, u: &Units) -> Vec<Effect> {
     let mut out: Vec<Effect> = Vec::new();
     for f in css::split(v, ' ') {
@@ -1478,7 +1479,7 @@ pub(super) fn filter_functions(v: &str, color: Rgba, u: &Units) -> Vec<Effect> {
                     // Its blur length is the standard deviation (Filter
                     // Effects; measured in Chromium), where a shadow's
                     // blur is twice it.
-                    out.push(Effect::Shadow { x: px(&s.x), y: px(&s.y), blur: 2.0 * px(&s.blur), color: hex(s.color.unwrap_or(color)), only: false, cut: false, morph: None });
+                    out.push(Effect::Shadow { x: px(&s.x), y: px(&s.y), blur: 2.0 * px(&s.blur), color: hex(s.color.unwrap_or(color)), only: false, cut: false, morph: None, source: false });
                 }
             }
             "opacity" => {
@@ -2093,39 +2094,50 @@ impl Lowering<'_, '_> {
         let mut g = group(children);
         let m4 = self.placement(i, &s, &u, (x, y), (w, h))?;
         g.opacity = s.opacity as f64;
-        match s.get("filter").and_then(filter_url) {
-            // An SVG filter: what its primitives come to for this box,
-            // whose border box is its bounding box.
-            Some(id) => {
-                if let Some((f, shown)) = self.defs.by_id.get(id).filter(|(f, _)| f.t == "filter").map(|(f, home)| (*f, matches!(home, svg::Home::Shown { .. }))) {
-                    let cut = |children: Vec<Node>, region: Option<KRect>| match region {
-                        Some(r) => {
-                            let mut within = group(children);
-                            within.clip = Some(Clip { x: r.x0, y: r.y0, width: r.width(), height: r.height(), radii: [0.0; 4], exclude: false, path: None, even_odd: false });
-                            vec![Node::Group(within)]
+        match s.get("filter").filter(|v| *v != "none") {
+            // SVG filters among the functions, as CSS has them: each on
+            // what the list before it made.
+            // Measured, and as Blink's FilterEffectBuilder has it: what an
+            // SVG filter makes stays in the space its last primitive works
+            // in, linear light by default, for the functions after it
+            // (`saturate()` mixes linear values there), and the whole is
+            // made sRGB at the end.
+            Some(v) if css::split(v, ' ').iter().any(|f| css::function(f).is_some_and(|(name, _)| name == "url")) => {
+                let mut children = std::mem::take(&mut g.children);
+                let mut before: Vec<&str> = Vec::new();
+                let mut linear = false;
+                for f in css::split(v, ' ') {
+                    match css::function(f).filter(|(name, _)| *name == "url") {
+                        None => before.push(f),
+                        Some((_, inner)) => {
+                            let Some(id) = inner.trim().trim_matches(|c| c == '"' || c == '\'').strip_prefix('#') else {
+                                return Err(format!("ngm can't take an SVG <filter> from another file yet (`filter: {v}`): put it in an <svg> on the page and name it url(#id)"));
+                            };
+                            if !before.is_empty() {
+                                let mut inner = group(children);
+                                inner.effects = in_space(filter_functions(&before.join(" "), s.color, &u), linear);
+                                inner.linear = linear;
+                                children = vec![Node::Group(inner)];
+                                before.clear();
+                            }
+                            let (made, space) = self.svg_filter(id, bx, children, s.color, u)?;
+                            children = made;
+                            linear = space.unwrap_or(linear);
                         }
-                        None => children,
-                    };
-                    let children = std::mem::take(&mut g.children);
-                    g.children = match svg::filter_on_box(f, shown, bx, &children, s.color, u, self.text)? {
-                        svg::Filtered::Nothing => Vec::new(),
-                        svg::Filtered::Unchanged => children,
-                        svg::Filtered::Cut(r) => cut(children, Some(r)),
-                        svg::Filtered::Made(src, r) => vec![Node::Image { src, x: r.x0, y: r.y0, width: r.width(), height: r.height(), opacity: 1.0, repeat: None, pixelated: false, area: None, smoothing: None, upload: None, snap: None }],
-                        // The region cuts what comes out; what goes in
-                        // is the whole box (measured: a blur at the
-                        // region's edge takes in what is outside it,
-                        // where in an <svg> the input is cut too).
-                        svg::Filtered::By { effects, linear, region } => {
-                            let mut inner = group(children);
-                            inner.effects = effects;
-                            inner.linear = linear;
-                            cut(vec![Node::Group(inner)], region)
-                        }
-                    };
+                    }
+                }
+                g.children = children;
+                g.effects = in_space(filter_functions(&before.join(" "), s.color, &u), linear);
+                if linear && !g.effects.is_empty() {
+                    // The group's own opacity, mask and blending stay outside.
+                    let mut inner = group(std::mem::take(&mut g.children));
+                    inner.effects = std::mem::take(&mut g.effects);
+                    inner.linear = true;
+                    g.children = vec![Node::Group(inner)];
                 }
             }
-            None => g.effects = filters(&s, &u)?,
+            Some(v) => g.effects = filter_functions(v, s.color, &u),
+            None => {}
         }
         g.blend = s.get("mixBlendMode").filter(|v| *v != "normal").map(str::to_string);
         g.isolate = sc && crate::display::blends(&g.children);
@@ -2182,6 +2194,41 @@ impl Lowering<'_, '_> {
     /// The element's `mask-image` layers as the nodes of a mask (the
     /// bottom layer first), and whether it goes by luminance; None when
     /// it has none.
+    /// What the SVG filter `id` makes of `children`, a box's content (or
+    /// what filters before it in the list made of it), the box's border
+    /// box `bx` its bounding box, and whether that is left in linear light
+    /// (`svg::filter_on_box`). A name with no filter leaves it as it is,
+    /// and the list goes on (measured).
+    fn svg_filter(&mut self, id: &str, bx: KRect, children: Vec<Node>, color: Rgba, u: Units) -> Result<(Vec<Node>, Option<bool>), String> {
+        let Some((f, shown)) = self.defs.by_id.get(id).filter(|(f, _)| f.t == "filter").map(|(f, home)| (*f, matches!(home, svg::Home::Shown { .. }))) else {
+            return Ok((children, None));
+        };
+        let cut = |children: Vec<Node>, region: Option<KRect>| match region {
+            Some(r) => {
+                let mut within = group(children);
+                within.clip = Some(Clip { x: r.x0, y: r.y0, width: r.width(), height: r.height(), radii: [0.0; 4], exclude: false, path: None, even_odd: false });
+                vec![Node::Group(within)]
+            }
+            None => children,
+        };
+        let (filtered, space) = svg::filter_on_box(f, shown, bx, &children, color, u, self.text)?;
+        Ok((match filtered {
+            svg::Filtered::Nothing => Vec::new(),
+            svg::Filtered::Unchanged => children,
+            svg::Filtered::Cut(r) => cut(children, Some(r)),
+            svg::Filtered::Made(src, r) => vec![Node::Image { src, x: r.x0, y: r.y0, width: r.width(), height: r.height(), opacity: 1.0, repeat: None, pixelated: false, area: None, smoothing: None, upload: None, snap: None }],
+            // The region cuts what comes out; what goes in is the whole
+            // box (measured: a blur at the region's edge takes in what is
+            // outside it, where in an <svg> the input is cut too).
+            svg::Filtered::By { effects, linear, region } => {
+                let mut inner = group(children);
+                inner.effects = effects;
+                inner.linear = linear;
+                cut(vec![Node::Group(inner)], region)
+            }
+        }, space))
+    }
+
     fn mask(&mut self, s: &Computed, u: &Units, bx: KRect, padding_box: KRect, content_box: KRect) -> Result<Option<(Vec<Node>, bool)>, String> {
         let Some(list) = s.get("maskImage").filter(|v| *v != "none") else { return Ok(None) };
         let images = css::split(list, ',');
@@ -2529,7 +2576,7 @@ impl Lowering<'_, '_> {
                     }
                     copy.blurred = true;
                     let mut g = group(vec![Node::Text(copy)]);
-                    g.effects = vec![Effect::Shadow { x: px(&sh.x), y: px(&sh.y), blur: px(&sh.blur), color: hex(color), only: true, cut: false, morph: None }];
+                    g.effects = vec![Effect::Shadow { x: px(&sh.x), y: px(&sh.y), blur: px(&sh.blur), color: hex(color), only: true, cut: false, morph: None, source: false }];
                     out.push(Node::Group(g));
                 }
             }
@@ -2563,7 +2610,7 @@ impl Lowering<'_, '_> {
                 group(vec![Node::Rect { x: at.x0, y: at.y0, width: at.width(), height: at.height(), radius: cr[0].0.min(at.width() / 2.0).min(at.height() / 2.0), radii: None, style: look }])
             } else {
                 let mut g = group(vec![shape(caster, &cr, Paint::Color("#000000ff".into()))]);
-                g.effects = vec![Effect::Shadow { x: dx, y: dy, blur, color: hex(color), only: true, cut: false, morph: None }];
+                g.effects = vec![Effect::Shadow { x: dx, y: dy, blur, color: hex(color), only: true, cut: false, morph: None, source: false }];
                 g
             };
             let mut g = group(vec![Node::Group(inner)]);
@@ -2585,7 +2632,7 @@ impl Lowering<'_, '_> {
             let mut caster = look(Paint::Color("#000000ff".into()));
             caster.even_odd = true;
             let mut g = group(vec![Node::Path { d: path.to_svg(), style: caster }]);
-            g.effects = vec![Effect::Shadow { x: dx, y: dy, blur: blur.max(0.01), color: hex(color), only: true, cut: false, morph: None }];
+            g.effects = vec![Effect::Shadow { x: dx, y: dy, blur: blur.max(0.01), color: hex(color), only: true, cut: false, morph: None, source: false }];
             let mut outer = group(vec![Node::Group(g)]);
             outer.clip = Some(clip(pbox, r, false));
             out.push(Node::Group(outer));

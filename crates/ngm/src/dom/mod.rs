@@ -1639,7 +1639,7 @@ fn spans(pieces: &[Piece], raised: &HashMap<u32, display::VAlign>) -> Result<Spa
             stretch: Some(s.font_stretch),
             stroke: (s.stroke_width > 0.0 && s.visible).then(|| {
                 let c = s.stroke_color.unwrap_or(s.color);
-                display::TextStroke { width: s.stroke_width, color: css::hex([c[0], c[1], c[2], c[3] * p.alpha]), first: s.stroke_first }
+                display::TextStroke { width: s.stroke_width, color: css::hex([c[0], c[1], c[2], c[3] * p.alpha]), first: s.stroke_first, join: None, miter: 4.0 }
             }),
             decorations: s
                 .decorations
@@ -2845,8 +2845,16 @@ mod tests {
         assert!(page(r#""display":"none""#, shadow, "url(#f)").unwrap().0.is_empty());
         // Naming nothing: drawn as it is.
         assert!(page("", blur, "url(#nope)").unwrap().0.is_empty());
-        // With other filters: not yet.
-        assert!(page("", blur, "url(#f) blur(2px)").unwrap_err().contains("chain"));
+        // In a list: each on what the ones before made; after one that
+        // left its work in linear light, the functions are in it too.
+        let (effects, _) = page("", blur, "grayscale(1) url(#f) blur(2px)").unwrap();
+        assert_eq!(effects.len(), 3, "{effects:?}");
+        assert!(matches!(&effects[0], (e, true) if matches!(&e[..], [Effect::Blur { .. }])), "{effects:?}");
+        assert!(matches!(&effects[1], (e, true) if matches!(&e[..], [Effect::BlurBy { .. }])), "{effects:?}");
+        assert!(matches!(&effects[2], (e, false) if matches!(&e[..], [Effect::Color { .. }])), "{effects:?}");
+        let (effects, _) = page("", blur, "url(#nope) blur(2px)").unwrap();
+        assert!(matches!(&effects[..], [(e, false)] if matches!(&e[..], [Effect::Blur { .. }])), "{effects:?}");
+        assert!(page("", blur, "url(other.svg#f)").unwrap_err().contains("another file"));
     }
 
     #[test]

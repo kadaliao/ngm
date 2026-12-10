@@ -60,7 +60,7 @@
 
 - `opacity`；`transform`、`translate`、`rotate` 和 `scale`，支持 `transform-origin`。
 - 3D：变换和 Chromium 一样压平到页面上，或者以透视呈现（父元素的 `perspective` 和 `perspective-origin`，或 `perspective()`）；用 `transform-style: preserve-3d` 共享同一个 3D 空间的盒子，从后往前画；`backface-visibility`。
-- `filter`：`blur`、`drop-shadow`、`brightness`、`contrast`、`saturate`、`grayscale`、`sepia`、`invert`、`hue-rotate`、`opacity`；用 `url(#id)` 引用的 SVG 滤镜（ngm 能画的那些，见下文），包括两个方向模糊量不同的模糊（`stdDeviation="0 8"`，运动模糊）。
+- `filter`：`blur`、`drop-shadow`、`brightness`、`contrast`、`saturate`、`grayscale`、`sepia`、`invert`、`hue-rotate`、`opacity`；用 `url(#id)` 引用的 SVG 滤镜（ngm 能画的那些，见下文），包括两个方向模糊量不同的模糊（`stdDeviation="0 8"`，运动模糊），可以单独用，也可以和滤镜函数写在一个列表里（`url(#a) blur(2px)`）。
 - `mix-blend-mode`（所有混合模式）和 `isolation`。
 - `clip-path`，支持 `inset()`、`rect()`、`xywh()`、`circle()`、`ellipse()`、`polygon()`、`path()` 和盒子。
 - 蒙版：用渐变或图片做 `mask-image`，`mask-size`、`-position`、`-repeat`、`-origin`、`-clip`、`-composite` 和 `-mode`，`mask` 简写，以及 `-webkit-` 前缀的写法。
@@ -82,7 +82,7 @@
 - 形状、路径、分组、嵌套视口、变换；描边的端点、连接、斜接和虚线（包括 `pathLength`，用来做线条逐渐画出的效果）；`paint-order`。
 - 线性和径向渐变（支持焦点）、`<pattern>` 图案填充、裁剪路径、蒙版、`<use>`、`<symbol>` 和 `<image>`；`url(#id)` 和 `<use>` 指向的元素可以在页面上另一个 `<svg>` 里（包括隐藏的、专放定义的那种），和 Chromium 一样。
 - 带 `<tspan>` 的文字（`<tspan>` 可以用 `x`、`y`、`dx`、`dy` 单独定位：分行、上标）、`text-anchor` 和 `dominant-baseline`，字体特性（`tabular-nums` 等）和可变字体设置同样生效。
-- 滤镜：模糊（两个方向可以各用各的模糊量）、发光和阴影（`feDropShadow`、用基本滤镜拼出的同样效果、Figma 导出的写法），颜色矩阵，`feComponentTransfer`（色调分离、双色调、“粘滞”效果），`feMorphology`（加粗、变细；描边、带扩展的发光），CSS 的滤镜函数；`feTurbulence` 的噪声（胶片颗粒、纸张质感），可以直接用，也可以再过颜色矩阵、填色和合并。
+- 滤镜：模糊（两个方向可以各用各的模糊量）、发光和阴影（`feDropShadow`、用基本滤镜拼出的同样效果、Figma 导出的写法，一张图下面叠几层也行），颜色矩阵，`feComponentTransfer`（色调分离、双色调、“粘滞”效果），`feMorphology`（加粗、变细；描边、带扩展的发光），CSS 的滤镜函数；`feTurbulence` 的噪声（胶片颗粒、纸张质感），可以直接用，也可以再过颜色矩阵、填色和合并。
 - 样式表规则和 Tailwind 类对 SVG 里的元素同样生效；CSS 变换以 `transform-origin` 为原点。
 
 ## 画布
@@ -92,7 +92,7 @@
 - 路径（圆弧、曲线、`roundRect`、`Path2D`，也支持 SVG 路径数据），填充和描边（端点、连接、斜接、虚线），变换。
 - 线性、径向和锥形渐变，裁剪，`globalAlpha` 和各种合成操作。
 - 图案（`createPattern`，图片或画布都行，各种重复方式，`setTransform`）和阴影（`shadowBlur`、`shadowColor`、`shadowOffsetX`/`Y`），用于填充、描边、文字和图片。
-- 文字：`fillText`（支持 `textAlign`、`textBaseline`、`maxWidth`、`letterSpacing`；纯色、渐变或图案都行）和 `measureText`，返回的数字和 Chromium 一致，精确到字体单位。
+- 文字：`fillText` 和 `strokeText`（支持 `textAlign`、`textBaseline`、`maxWidth`、`letterSpacing`；纯色、渐变或图案都行；描边按 `lineWidth`、`lineJoin`、`miterLimit`）和 `measureText`，返回的数字和 Chromium 一致，精确到字体单位。
 - 图片：`drawImage` 画 `new Image()`、`<img>`、另一个画布或 `OffscreenCanvas`，整张或局部，支持 `imageSmoothingEnabled` 和 `imageSmoothingQuality`，取样和缩小方式和 Chromium 一致。
 - 视频帧（`<OffthreadVideo>` 和 `<Video>` 的 `onVideoFrame`，颜色分别和 Chromium 对这两者的处理一致）。
 - `filter`，支持所有 CSS 滤镜函数。
@@ -116,7 +116,7 @@
 - `preserve-3d` 里互相穿插的盒子；透视中跑到观察者身后的盒子。
 - 更多竖排情形：竖排文字里的盒子、flex 或 grid，多行 `vertical-lr`，`text-combine-upright`。
 - `text-spacing-trim: space-first` 和 `trim-start`。
-- ngm 画不了的背景图或蒙版图（`image-set()`、`cross-fade()`），`<svg>` 之外的 `clip-path: url(#…)`，和其他滤镜串在一起的 SVG 滤镜（`filter: url(#a) blur(2px)`）。
+- ngm 画不了的背景图或蒙版图（`image-set()`、`cross-fade()`），`<svg>` 之外的 `clip-path: url(#…)`。
 - 两个方向模糊量不同的模糊，用在旋转了非 90 度整数倍的盒子上，或用作阴影的模糊；横竖缩放比例不同的盒子上的阴影或发光。
 - 超过 168 个色标的渐变。
 - Chromium 用系统外观绘制的元素：表单控件，以及自身没有背景或边框的 `<button>`。
@@ -124,11 +124,11 @@
 **SVG**
 
 - `<textPath>`、逐个字符定位（`x="1 2 3"`、`rotate`）、`textLength`、`<foreignObject>`、标记（marker）、用 `<pattern>` 图案描边或填充文字、SVG 自带的动画（`<animate>`）。
-- ngm 不画的基本滤镜（光照、置换、让透明处变得可见的 `feFuncA`），或组合方式不同的滤镜（一张图下面不止一个阴影、内阴影，`feTurbulence` 的噪声再做模糊或和元素自己的画面合在一起）。
+- ngm 不画的基本滤镜（光照、置换、让透明处变得可见的 `feFuncA`），或组合方式不同的滤镜（由另一个阴影投出的阴影、内阴影，`feTurbulence` 的噪声再做模糊或和元素自己的画面合在一起）。
 
 **画布**
 
-- `strokeText`；字号或字重相对画布元素来定的字体（`2em`、`larger`、`bolder`），small-caps，从右到左的文字。
+- 带虚线（`setLineDash`）的 `strokeText`；字号或字重相对画布元素来定的字体（`2em`、`larger`、`bolder`），small-caps，从右到左的文字。
 - SVG 滤镜（`url()`），在画布上画 SVG 图片或 ImageBitmap，`isPointInPath`。
 - 读回像素（`getImageData`、`toDataURL`）：ngm 是在这一帧生成之后才在 GPU 上绘制的。
 - WebGL。
@@ -166,8 +166,8 @@
 | `::before`、`::after`、列表标记 | [`Generated.tsx`](../bench/remotion/src/Generated.tsx), [`Lists.tsx`](../bench/remotion/src/Lists.tsx) |
 | 合成自身的布局 | [`Stage.tsx`](../bench/remotion/src/Stage.tsx) |
 | 图片、SVG 文件做背景 | [`Pictures.tsx`](../bench/remotion/src/Pictures.tsx), [`Patterns.tsx`](../bench/remotion/src/Patterns.tsx) |
-| 内联 SVG、图案、噪声、页面元素上的 SVG 滤镜 | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx)、[`Tiles.tsx`](../bench/remotion/src/Tiles.tsx)、[`Grain.tsx`](../bench/remotion/src/Grain.tsx)、[`Filtered.tsx`](../bench/remotion/src/Filtered.tsx)、[`Transfers.tsx`](../bench/remotion/src/Transfers.tsx)、[`Morphology.tsx`](../bench/remotion/src/Morphology.tsx)、[`Tspans.tsx`](../bench/remotion/src/Tspans.tsx) |
-| 画布 | [`Canvas.tsx`](../bench/remotion/src/Canvas.tsx), [`CanvasText.tsx`](../bench/remotion/src/CanvasText.tsx), [`CanvasImages.tsx`](../bench/remotion/src/CanvasImages.tsx), [`CanvasFilters.tsx`](../bench/remotion/src/CanvasFilters.tsx), [`CanvasShadows.tsx`](../bench/remotion/src/CanvasShadows.tsx), [`CanvasPatterns.tsx`](../bench/remotion/src/CanvasPatterns.tsx) |
+| 内联 SVG、图案、噪声、页面元素上的 SVG 滤镜 | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx)、[`Tiles.tsx`](../bench/remotion/src/Tiles.tsx)、[`Grain.tsx`](../bench/remotion/src/Grain.tsx)、[`Filtered.tsx`](../bench/remotion/src/Filtered.tsx)、[`Transfers.tsx`](../bench/remotion/src/Transfers.tsx)、[`Morphology.tsx`](../bench/remotion/src/Morphology.tsx)、[`Tspans.tsx`](../bench/remotion/src/Tspans.tsx)、[`Chains.tsx`](../bench/remotion/src/Chains.tsx)、[`Stacked.tsx`](../bench/remotion/src/Stacked.tsx) |
+| 画布 | [`Canvas.tsx`](../bench/remotion/src/Canvas.tsx), [`CanvasText.tsx`](../bench/remotion/src/CanvasText.tsx), [`CanvasImages.tsx`](../bench/remotion/src/CanvasImages.tsx), [`CanvasFilters.tsx`](../bench/remotion/src/CanvasFilters.tsx), [`CanvasShadows.tsx`](../bench/remotion/src/CanvasShadows.tsx), [`CanvasPatterns.tsx`](../bench/remotion/src/CanvasPatterns.tsx)、[`CanvasStroke.tsx`](../bench/remotion/src/CanvasStroke.tsx) |
 | 视频、声音、画在画布上的视频帧 | [`bench/media`](../bench/media)（素材由 `./make-assets.sh` 生成） |
 | 数据、`fetch`、`calculateMetadata`、图表 | [`bench/data`](../bench/data) |
 | 测速用的场景 | [`Cards.tsx`](../bench/remotion/src/Cards.tsx), [`Dense.tsx`](../bench/remotion/src/Dense.tsx) |
