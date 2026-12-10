@@ -81,7 +81,7 @@
 
 ## 内联 SVG
 
-- 形状、路径、分组、嵌套视口、变换；描边的端点、连接、斜接和虚线（包括 `pathLength`，用来做线条逐渐画出的效果）；`paint-order`。
+- 形状、路径、分组、嵌套视口、变换；描边的端点、连接、斜接和虚线（包括 `pathLength`，用来做线条逐渐画出的效果），`vector-effect="non-scaling-stroke"`；`paint-order`；SVG 里元素上的 `mix-blend-mode` 和 `isolation`。
 - 线性和径向渐变（支持焦点）、`<pattern>` 图案填充、裁剪路径、蒙版、`<use>`、`<symbol>` 和 `<image>`；`url(#id)` 和 `<use>` 指向的元素可以在页面上另一个 `<svg>` 里（包括隐藏的、专放定义的那种），和 Chromium 一样。
 - 路径、直线、折线和多边形上的标记（marker：箭头、顶点上的圆点）：随路径转向（`orient="auto"`、`auto-start-reverse`、固定角度），按描边宽度缩放或用用户单位，裁到自身框内或不裁，`context-fill` 和 `context-stroke`（`<use>` 画出的内容里也行），`paint-order: markers`。
 - 带 `<tspan>` 的文字（`<tspan>` 可以用 `x`、`y`、`dx`、`dy` 单独定位：分行、上标）、`text-anchor` 和 `dominant-baseline`，字体特性（`tabular-nums` 等）和可变字体设置同样生效。
@@ -126,7 +126,7 @@
 
 **SVG**
 
-- `<textPath>`、逐个字符定位（`x="1 2 3"`、`rotate`）、`textLength`、`<foreignObject>`、用 `<pattern>` 图案描边或填充文字、取自渐变或图案的 `context-fill`、`context-stroke`、SVG 自带的动画（`<animate>`）。
+- `<textPath>`、逐个字符定位（`x="1 2 3"`、`rotate`）、`textLength`、`<foreignObject>`、用渐变画的不缩放描边、用 `<pattern>` 图案描边或填充文字、取自渐变或图案的 `context-fill`、`context-stroke`、SVG 自带的动画（`<animate>`）。
 - ngm 不画的基本滤镜（用元素自己的画面做置换贴图，让透明处变得可见的 `feFuncA`，给元素自己的画面打光或用 `feBlend` 的模式混合，比如斜面浮雕），或组合方式不同的滤镜（由另一个阴影投出的阴影、内阴影以外的 `arithmetic`，`feTurbulence` 的噪声再做模糊或和元素自己的画面合在一起）。
 
 **画布**

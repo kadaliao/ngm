@@ -501,6 +501,23 @@ struct Lower<'e, 't> {
     /// The page's other `<svg>`s' elements, and this one's copy among them.
     defs: &'e Defs<'e>,
     svg: *const Element,
+    /// From the space an element is drawn in to the `<svg>`'s (its
+    /// viewBox's fit too), translation left out: where a
+    /// `vector-effect="non-scaling-stroke"` is stroked. Kept only when
+    /// one is (`fixed`).
+    ctm: Cell<Affine>,
+    fixed: bool,
+}
+
+/// Whether `el` or anything in it has a non-scaling stroke.
+fn has_fixed_strokes(el: &Element) -> bool {
+    prop(el, "vectorEffect").is_some_and(|v| v.trim() == "non-scaling-stroke") || el.c.iter().any(|c| matches!(c, DomNode::Element(c) if has_fixed_strokes(c)))
+}
+
+/// `a` without its translation.
+fn linear(a: Affine) -> Affine {
+    let [a, b, c, d, ..] = a.as_coeffs();
+    Affine::new([a, b, c, d, 0.0, 0.0])
 }
 
 /// The font a text element has, as cascaded (`Builder::svg_styled` puts
@@ -1151,11 +1168,16 @@ impl<'e> Lower<'e, '_> {
         if let Some(v) = prop(el, "shapeRendering").filter(|v| matches!(v.trim(), "crispEdges" | "optimizeSpeed")) {
             return Err(format!("ngm can't do shape-rendering=\"{v}\" (drawing without anti-aliasing) yet"));
         }
-        if let Some(v) = prop(el, "vectorEffect").filter(|v| v.trim() != "none") {
+        if let Some(v) = prop(el, "vectorEffect").filter(|v| !matches!(v.trim(), "none" | "non-scaling-stroke")) {
             return Err(format!("ngm can't do vector-effect=\"{v}\" yet"));
         }
+        // Where this element is drawn, to the <svg>'s space: what holds it
+        // and its own transform (its linear part, which no box moves).
+        let parent_ctm = self.ctm.get();
+        let here = if self.fixed { parent_ctm * linear(self.matrix(el, viewport, Rect::ZERO)?.unwrap_or(Affine::IDENTITY)) } else { parent_ctm };
+        let fixed = self.fixed && prop(el, "vectorEffect").is_some_and(|v| v.trim() == "non-scaling-stroke") && (here.as_coeffs().iter().zip(Affine::IDENTITY.as_coeffs()).any(|(a, b)| (a - b).abs() > 1e-9));
         // CSS on an element in an SVG that changes the picture.
-        for (key, fine) in [("mixBlendMode", "normal"), ("maskImage", "none"), ("offsetPath", "none"), ("outlineStyle", "none"), ("backdropFilter", "none")] {
+        for (key, fine) in [("maskImage", "none"), ("offsetPath", "none"), ("outlineStyle", "none"), ("backdropFilter", "none")] {
             if let Some(v) = el.s.get(key).and_then(Value::as_str).filter(|v| v.trim() != fine) {
                 return Err(format!("ngm can't do {}: {v} on an element in an SVG yet", kebab(key)));
             }
@@ -1180,6 +1202,20 @@ impl<'e> Lower<'e, '_> {
             }
             let mut strokes = Vec::new();
             let (mut style, space) = self.style(&p, path.bounding_box())?;
+            // A non-scaling stroke is stroked in the <svg>'s space: the path
+            // taken there, stroked, and brought back.
+            let stroked = |style: Style| -> Result<Vec<Node>, String> {
+                if !fixed {
+                    return Ok(fill_in(&path, style, space).into_iter().collect());
+                }
+                if !matches!(style.stroke, Some(Paint::Color(_))) {
+                    return Err("ngm can't do a non-scaling stroke (vector-effect) of a gradient or pattern yet".into());
+                }
+                if here.determinant().abs() < 1e-12 {
+                    return Ok(Vec::new());
+                }
+                Ok(vec![Node::Group(Group { matrix: Some(here.inverse().as_coeffs()), ..plain(vec![Node::Path { d: (here * path.clone()).to_svg(), style }]) })])
+            };
             // `pathLength`: dashes are in units of which the path is that many long.
             let k = dash_scale(el, &path);
             if k != 1.0 {
@@ -1189,14 +1225,18 @@ impl<'e> Lower<'e, '_> {
             if p.visible && (style.fill.is_some() || style.stroke.is_some()) {
                 // One draw for both, unless something goes between them
                 // or the fill is in a space of its own.
-                let apart = p.stroke_first || space.is_some() || p.markers_at == 1;
+                let apart = p.stroke_first || space.is_some() || p.markers_at == 1 || fixed;
                 match (style.fill.is_some(), style.stroke.is_some()) {
+                    (true, true) if apart && fixed => {
+                        strokes.extend(stroked(Style { fill: None, ..style.clone() })?);
+                        fills.extend(fill_in(&path, Style { stroke: None, ..style }, space));
+                    }
                     (true, true) if apart => {
                         strokes.push(Node::Path { d: path.to_svg(), style: Style { fill: None, ..style.clone() } });
                         fills.extend(fill_in(&path, Style { stroke: None, ..style }, space));
                     }
                     (_, false) | (true, true) => fills.extend(fill_in(&path, style, space)),
-                    (false, true) => strokes.extend(fill_in(&path, style, space)),
+                    (false, true) => strokes.extend(stroked(style)?),
                 }
             }
             // Chromium draws markers on these shapes only.
@@ -1226,7 +1266,10 @@ impl<'e> Lower<'e, '_> {
         } else if el.t == "image" {
             bounds = self.image(el, &p, viewport, &mut children)?;
         } else if el.t == "use" {
-            self.used(el, &p, viewport, &mut children)?;
+            self.ctm.set(here);
+            let drawn = self.used(el, &p, viewport, &mut children);
+            self.ctm.set(parent_ctm);
+            drawn?;
         } else if matches!(el.t.as_str(), "g" | "svg" | "a" | "switch") {
             let mut inner_viewport = viewport;
             let mut place = Affine::IDENTITY;
@@ -1245,9 +1288,10 @@ impl<'e> Lower<'e, '_> {
             // A switch draws its first child (none of them asks for a
             // feature or language).
             let kids: Vec<&Element> = if el.t == "switch" { kids.take(1).collect() } else { kids.collect() };
-            for child in kids {
-                self.element(child, &p, inner_viewport, &mut children)?;
-            }
+            self.ctm.set(here * linear(place));
+            let drawn = kids.into_iter().try_for_each(|child| self.element(child, &p, inner_viewport, &mut children));
+            self.ctm.set(parent_ctm);
+            drawn?;
             if place != Affine::IDENTITY && !children.is_empty() {
                 children = vec![Node::Group(Group { matrix: Some(place.as_coeffs()), ..plain(children) })];
             }
@@ -1294,12 +1338,23 @@ impl<'e> Lower<'e, '_> {
         if let Some(v) = clip {
             match self.clip(&v, viewport, own)? {
                 Some(Masked::Nothing) => return Ok(()),
-                Some(Masked::Clip(clip)) => children = vec![Node::Group(Group { clip: Some(clip), ..plain(children) })],
+                // A clip path isolates what blends in it (measured; a clip
+                // of the page doesn't).
+                Some(Masked::Clip(clip)) => {
+                    let isolate = crate::display::blends(&children);
+                    children = vec![Node::Group(Group { clip: Some(clip), isolate, ..plain(children) })]
+                }
                 Some(Masked::By(mask, luminance)) => children = vec![Node::Group(Group { mask: Some(mask), luminance, ..plain(children) })],
                 None => {}
             }
         }
         let mut g = plain(children);
+        // Blending: with what is under it in the <svg>, and through the
+        // <svg> with the page (it isn't isolated, measured), up to a group
+        // that isolates (opacity, a clip path, a mask, a filter,
+        // `isolation: isolate`).
+        g.blend = el.s.get("mixBlendMode").and_then(Value::as_str).map(str::trim).filter(|v| *v != "normal").map(str::to_string);
+        g.isolate = el.s.get("isolation").and_then(Value::as_str).is_some_and(|v| v.trim() == "isolate") && crate::display::blends(&g.children);
         if let Some(m) = self.matrix(el, viewport, own)? {
             g.matrix = Some(m.as_coeffs());
         }
@@ -1310,7 +1365,7 @@ impl<'e> Lower<'e, '_> {
             })
             .unwrap_or(1.0)
             .clamp(0.0, 1.0);
-        if g.matrix.is_none() && g.opacity >= 1.0 {
+        if g.matrix.is_none() && g.opacity >= 1.0 && g.blend.is_none() && !g.isolate {
             out.extend(g.children);
         } else {
             out.push(Node::Group(g));
@@ -2858,7 +2913,7 @@ pub fn filter_on_box(filter: &Element, shown: bool, own: Rect, drawn: &[Node], c
     let p = initial(color);
     let viewport = (units.viewport.0 as f64, units.viewport.1 as f64);
     let none = Defs::default();
-    let l = Lower { gradients: HashMap::new(), ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), context: RefCell::new(None), outer: Cell::new(None), unstyled: Cell::new(!shown), last_linear: Cell::new(None), defs: &none, svg: std::ptr::null() };
+    let l = Lower { gradients: HashMap::new(), ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), context: RefCell::new(None), outer: Cell::new(None), unstyled: Cell::new(!shown), last_linear: Cell::new(None), defs: &none, svg: std::ptr::null(), ctm: Cell::new(Affine::IDENTITY), fixed: false };
     let out = l.filter(&format!("url(#{id})"), &p, viewport, own, drawn)?;
     Ok((out, l.last_linear.get()))
 }
@@ -2903,7 +2958,7 @@ pub fn lower(el: &Element, b: Rect, color: Rgba, style: &super::style::HashMap<S
     let viewport = view_box(el).map_or((b.width(), b.height()), |v| (v.2, v.3));
     let fitted = fit(el, b.width(), b.height());
     let outer = (fitted.determinant().abs() > 1e-12).then(|| fitted.inverse().transform_rect_bbox(Rect::new(0.0, 0.0, b.width(), b.height())));
-    let l = Lower { gradients, ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), context: RefCell::new(None), outer: Cell::new(outer), unstyled: Cell::new(false), last_linear: Cell::new(None), defs, svg: el };
+    let l = Lower { gradients, ids, units, text: RefCell::new(text), root: p.clone(), depth: Cell::new(0), context: RefCell::new(None), outer: Cell::new(outer), unstyled: Cell::new(false), last_linear: Cell::new(None), defs, svg: el, ctm: Cell::new(linear(fitted)), fixed: has_fixed_strokes(el) };
     let mut out = Vec::new();
     l.element(&root, &p, viewport, &mut out)?;
     let place = Affine::translate((b.x0, b.y0)) * fitted;
@@ -3295,6 +3350,29 @@ mod tests {
         let nodes = draw(&format!(r##"{{"t":"svg","c":[{{"t":"filter","a":{{"id":"f","colorInterpolationFilters":"sRGB"}},"c":[{primitives}]}},{{"t":"rect","a":{{"width":10,"height":10,"fill":"#f2f2f2","opacity":0.8,"filter":"url(#f)"}}}}]}}"##)).unwrap();
         let e = &effects(&nodes).unwrap().0.effects;
         assert!(matches!(&e[..], [Effect::Shadow { x: 5.0, hard: true, source: false, .. }, Effect::Shadow { x: -5.0, morph: Some(_), source: true, .. }]), "{e:?}");
+    }
+
+    #[test]
+    fn non_scaling_strokes() {
+        // Stroked in the <svg>'s space: the path taken there by the group's
+        // scale (translation left out), the group's inverse around it.
+        let nodes = draw(r##"{"t":"svg","c":[{"t":"g","a":{"transform":"translate(5 5) scale(4 2)"},"c":[{"t":"line","a":{"x2":10,"stroke":"red","strokeWidth":3,"vectorEffect":"non-scaling-stroke"}}]}]}"##).unwrap();
+        fn find(nodes: &[Node], out: &mut Vec<(Option<[f64; 6]>, String, f64)>, m: Option<[f64; 6]>) {
+            for n in nodes {
+                match n {
+                    Node::Group(g) => find(&g.children, out, g.matrix.or(m)),
+                    Node::Path { d, style } => out.push((m, d.clone(), style.stroke_width)),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        find(&nodes, &mut out, None);
+        assert_eq!(out.len(), 1, "{out:?}");
+        let (m, d, w) = &out[0];
+        assert_eq!((m.unwrap(), d.as_str(), *w), ([0.25, 0.0, 0.0, 0.5, 0.0, 0.0], "M0,0 L40,0", 3.0));
+        // Other effects stop; a gradient's stroke too.
+        assert!(draw(r##"{"t":"svg","c":[{"t":"line","a":{"x2":10,"stroke":"red","vectorEffect":"non-scaling-size"}}]}"##).unwrap_err().contains("vector-effect"));
     }
 
     #[test]

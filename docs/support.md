@@ -156,7 +156,8 @@ pixel. The current difference for each is in
 
 - Shapes, paths, groups, nested viewports, transforms; strokes with caps,
   joins, miters and dashes (`pathLength` too, for lines that draw
-  themselves); `paint-order`.
+  themselves), `vector-effect="non-scaling-stroke"`; `paint-order`;
+  `mix-blend-mode` and `isolation` on the elements in it.
 - Linear and radial gradients (with focal points), `<pattern>` fills,
   clip paths, masks, `<use>`, `<symbol>` and `<image>`; what `url(#id)`
   and `<use>` name can be in another `<svg>` of the page (a hidden one
@@ -247,7 +248,7 @@ core API and doesn't follow it further. None is drawn wrong instead.
 **SVG**
 
 - `<textPath>`, each character placed on its own (`x="1 2 3"`, `rotate`),
-  `textLength`, `<foreignObject>`,
+  `textLength`, `<foreignObject>`, a non-scaling stroke of a gradient,
   a stroke or text filled with a `<pattern>`, `context-fill` or
   `context-stroke` taken from a gradient or pattern, SVG's own animations
   (`<animate>`).

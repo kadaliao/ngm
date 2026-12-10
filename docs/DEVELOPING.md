@@ -252,6 +252,8 @@ way are fine; update the table.
 | FirstLetter | bench/remotion | 0 | 0.22 | 0.22 |
 | Lighting | bench/remotion | 0 | 0.23 | 0.23 |
 | Displaced | bench/remotion | 0 | 0.50 | 0.47 |
+| Unscaled | bench/remotion | 0 | 0.19 | 0.19 |
+| Blended | bench/remotion | 0 | 0.29 | 0.01 |
 
 By default the largest are Dense and Cards: a filter over the whole
 frame folded into the colors, gradients from samples, the whole frame
@@ -976,6 +978,19 @@ machine are noise: look at `uptime` first.
   marker from an `<svg>` that isn't shown, or on a shape that isn't
   visible, isn't drawn. Markers go after the stroke, or where
   `paint-order` puts them, inside the shape's opacity, clip and filter.
+- **`vector-effect="non-scaling-stroke"` is stroked in the `<svg>`'s
+  space** (`svg.rs`, `Lower::ctm`), as Blink's
+  `ComputeNonScalingStrokeTransform`, measured: the path is taken by
+  what is between it and the `<svg>` (its own transform, the groups',
+  the viewBox's fit; translation left out), stroked there, dashes too,
+  and brought back. A CSS transform on the `<svg>` or a box around it
+  still scales the stroke. A map's borders and rivers are drawn so, a
+  hair wide at any zoom. Kept only in an `<svg>` that has one.
+- **`mix-blend-mode` in an SVG, measured**: an element blends with what
+  is under it in the `<svg>` and, the `<svg>` not being isolated, with
+  the page under that; a group with a clip path isolates (measured; a
+  clip of the page doesn't), as do opacity, masks, filters and
+  `isolation: isolate`. A transform doesn't.
 - **Numbers in an SVG are read as CSS reads them, exponents too**
   (`svg.rs` `number`): JavaScript writes `Math.sin(Math.PI) * r` as
   `1.2246467991473532e-16`, and a transform holding it stopped the
