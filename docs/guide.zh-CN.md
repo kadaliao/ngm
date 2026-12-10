@@ -126,7 +126,8 @@ Remotion 项目不用改就能用 ngm 渲染，只要用到的东西 ngm 都支�
 - **页面就是 Remotion 的页面。** 合成的子元素和在 Remotion 里一样排布：放在一个和视频一样大的纵向
   flex 容器里，作为 flex 项目（`<Sequence>` 的子元素则横向排，和 Remotion 一致）。盒子默认 `border-box`，和 Remotion 的页面一致。通用字体族用的是
   Remotion 所用 headless Chromium 的设置（sans-serif 是 Arial，serif 是 Times New
-  Roman，monospace 是 Menlo），不是 Chrome 的。
+  Roman，monospace 是 Menlo），不是 Chrome 的。它也不认 `-apple-system`，会跳到字体列表的下一项：要用系统字体就写
+  `system-ui` 或 `BlinkMacSystemFont`。
 - **宁可报错，也不出错误的视频。** 遇到 Remotion 能画、ngm 暂时画不了的东西，ngm
   会停下来说明是什么（见[下文](#遇到不支持的内容时)）。
 

@@ -1,7 +1,8 @@
 // A compatibility check like Features: the fonts Chromium on macOS uses for
 // what a family list lacks (CoreText's, from the list's first font: Songti
 // under a serif, PingFang under a sans-serif, PingFang UI under system-ui;
-// Times New Roman for a family that isn't there), and bold and italic made
+// Times New Roman for a family that isn't there; -apple-system is no
+// family to Remotion's Chromium, BlinkMacSystemFont is), and bold and italic made
 // up where a font has none (Chalkduster, Chinese, a web font, emoji),
 // unless `font-synthesis` says not to; underlines that don't skip ink
 // around Chinese (`bench/compare.py Fallback`).
@@ -36,6 +37,8 @@ export const Fallback = () => (
       <Row title="system-ui kana" style={{ fontFamily: "system-ui" }} text="こんにちは、カタカナ" />
       <Row title="Arial italic" style={{ fontFamily: "Arial", fontStyle: "italic" }} text={`Italic ${zh}`} />
       <Row title="underlined" style={{ fontFamily: "Arial", textDecoration: "underline", textDecorationColor: "#dc2626" }} text={`gypsy jumps ${zh}`} />
+      <Row title="-apple-system, PingFang" style={{ fontFamily: "-apple-system, 'PingFang SC'", fontWeight: 600 }} text={`Spring ${zh}`} />
+      <Row title="-apple-system alone" style={{ fontFamily: "-apple-system" }} text={`Spring ${zh}`} />
     </div>
     <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
       <Row title="Chalkduster 700" style={{ fontFamily: "Chalkduster", fontWeight: 700 }} text="Hamburgefonstiv" />

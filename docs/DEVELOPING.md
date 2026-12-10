@@ -213,7 +213,7 @@ way are fine; update the table.
 | Patterns | bench/remotion | 0 | 0.19 | 0.16 |
 | Vertical | bench/remotion | 0 | 0.20 | 0.20 |
 | Punctuation | bench/remotion | 0 | 0.43 | 0.43 |
-| Fallback | bench/remotion | 0 | 0.79 | 0.79 |
+| Fallback | bench/remotion | 0 | 0.82 | 0.82 |
 | CanvasImages | bench/remotion | 0 | 0.09 | 0.09 |
 | Frames | bench/media | 30 | 0.00 | 0.00 |
 | CanvasFilters | bench/remotion | 0 | 0.32 | 0.14 |
@@ -379,7 +379,13 @@ machine are noise: look at `uptime` first.
   `script/mod.rs` advances it only while a frame waits (30 s real-time cap).
 - **Remotion renders with headless Chromium, whose generic fonts are not
   Chrome's:** serif and cursive are Times New Roman, sans-serif Arial,
-  monospace Menlo, fantasy Impact (`dom/style.rs`). Blink on macOS also
+  monospace Menlo, fantasy Impact (`dom/style.rs`). `-apple-system` is
+  no family to it, measured: alone, the text is in the standard font,
+  and before `'PingFang SC'` it is PingFang; `BlinkMacSystemFont` and
+  `system-ui` are the system font. ngm took `-apple-system` for the
+  system font until December 2026: a chart whose list was
+  `-apple-system, 'PingFang SC'` was 3.8/255 off, its numbers of
+  another weight and width. Blink on macOS also
   gives Times, Helvetica and Courier more ascent: 15% of the ascent and
   descent at the size, each rounded, rounded. Whole pixels at each size,
   so it can't be in the font: copies of the three are marked in `hhea`

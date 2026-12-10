@@ -158,7 +158,9 @@ ngm supports. What to know:
   are in a row, as Remotion has them). Boxes are
   `border-box`, as Remotion's page makes them. Generic fonts are those of
   Remotion's headless Chromium (sans-serif is Arial, serif Times New Roman,
-  monospace Menlo), not Chrome's.
+  monospace Menlo), not Chrome's. It doesn't know `-apple-system` either,
+  and goes on to the next family: for the system font write `system-ui`
+  or `BlinkMacSystemFont`.
 - **Errors instead of a wrong video.** Where Remotion would draw something
   ngm can't yet, ngm stops and says what (see
   [below](#when-something-isnt-supported)).

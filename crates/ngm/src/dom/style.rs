@@ -2099,12 +2099,15 @@ pub(crate) fn font_family(v: &str) -> String {
     css::split(v, ',')
         .into_iter()
         // Chromium doesn't know the ui- families (only Safari does), so
-        // it goes on to the next.
-        .filter(|f| !f.trim().starts_with("ui-"))
+        // it goes on to the next. Nor does the headless one Remotion
+        // renders with know -apple-system (measured: alone it is the
+        // standard font, before Georgia it is Georgia); Chrome's own
+        // name for the system font it does know.
+        .filter(|f| !f.trim().starts_with("ui-") && f.trim() != "-apple-system")
         .map(|f| {
             let f = f.trim().trim_matches(|c| c == '"' || c == '\'');
             match f {
-                "-apple-system" | "BlinkMacSystemFont" => "system-ui",
+                "BlinkMacSystemFont" => "system-ui",
                 // The generic families as the headless Chromium Remotion
                 // renders with has them: Blink's own defaults (Chrome's
                 // settings would say Times, Helvetica and Courier), and
@@ -2176,7 +2179,9 @@ mod tests {
 
     #[test]
     fn generic_families_as_headless_chromium() {
-        assert_eq!(font_family("'Inter', -apple-system, ui-sans-serif, sans-serif"), "Inter, system-ui, Arial");
+        assert_eq!(font_family("'Inter', -apple-system, ui-sans-serif, sans-serif"), "Inter, Arial");
+        assert_eq!(font_family("-apple-system, BlinkMacSystemFont, 'PingFang SC'"), "system-ui, PingFang SC");
+        assert_eq!(font_family("-apple-system, 'PingFang SC'"), "PingFang SC");
         assert_eq!(font_family("monospace"), "Menlo");
         assert_eq!(font_family("Georgia, serif"), "Georgia, Times New Roman");
     }
