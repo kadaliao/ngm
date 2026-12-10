@@ -414,9 +414,13 @@ A ref to an element is an element, as on a page: what an effect sets on it
 same thing. A state set in an effect is drawn in the same frame, as in
 Chromium's screenshot.
 
-What needs the page laid out (`getBoundingClientRect`, `offsetWidth`,
-`getBBox`, `getTotalLength`), `element.animate()` and scrolling stop the
-render.
+An SVG shape (`<path>`, `<circle>`, `<rect>`, `<line>`, `<polyline>`,
+`<polygon>`, `<ellipse>`) is measured from its own geometry:
+`getTotalLength()`, `getPointAtLength()` and `getBBox()` work, so a line
+can be drawn on with `strokeDasharray` set to its length. What needs the
+page laid out (`getBoundingClientRect`, `offsetWidth`, `getBBox` of a
+group or text), a shape whose sizes are percentages or `em`,
+`element.animate()` and scrolling stop the render.
 
 ## When something isn't supported
 

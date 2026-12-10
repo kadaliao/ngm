@@ -237,6 +237,114 @@ fn prop(el: &Element, name: &str) -> Option<String> {
         .filter(|v| !(INHERITED.contains(&name) && matches!(v.trim(), "inherit" | "unset" | "revert" | "revert-layer")))
 }
 
+/// A shape element's outline, in its own space, its lengths read by
+/// `len`; None for what isn't one or has no area to draw (a rect with no
+/// width).
+fn outline(el: &Element, viewport: (f64, f64), len: &dyn Fn(&Element, &str, f64) -> Result<f64, String>) -> Result<Option<BezPath>, String> {
+    let (vw, vh) = viewport;
+    Ok(match el.t.as_str() {
+        "path" => d_of(el).map(|d| path_data(&d)).filter(|p| !p.elements().is_empty()),
+        "rect" => {
+            let (x, y, w, h) = (len(el, "x", vw)?, len(el, "y", vh)?, len(el, "width", vw)?, len(el, "height", vh)?);
+            // rx and ry: each the other when one is missing ("auto").
+            let given = |k: &str, basis: f64| -> Result<Option<f64>, String> {
+                Ok(match prop(el, k) {
+                    Some(v) if v.trim() != "auto" => Some(len(el, k, basis)?).filter(|r| *r >= 0.0),
+                    _ => None,
+                })
+            };
+            let (rx, ry) = (given("rx", vw)?, given("ry", vh)?);
+            let (rx, ry) = (rx.or(ry).unwrap_or(0.0).min(w / 2.0), ry.or(rx).unwrap_or(0.0).min(h / 2.0));
+            (w > 0.0 && h > 0.0).then(|| {
+                if rx <= 0.0 || ry <= 0.0 {
+                    Rect::new(x, y, x + w, y + h).to_path(0.1)
+                } else {
+                    // As SVG says a rect's path goes, from the top
+                    // edge's start: where its dashes start.
+                    let (x1, y1) = (x + w, y + h);
+                    let d = format!(
+                        "M{} {y}H{}A{rx} {ry} 0 0 1 {x1} {}V{}A{rx} {ry} 0 0 1 {} {y1}H{}A{rx} {ry} 0 0 1 {x} {}V{}A{rx} {ry} 0 0 1 {} {y}Z",
+                        x + rx, x1 - rx, y + ry, y1 - ry, x1 - rx, x + rx, y1 - ry, y + ry, x + rx
+                    );
+                    BezPath::from_svg(&d).expect("a rounded rect's path is well formed")
+                }
+            })
+        }
+        "circle" => {
+            let r = len(el, "r", (vw.hypot(vh)) / 2f64.sqrt())?;
+            (r > 0.0).then(|| Ok::<_, String>(Circle::new((len(el, "cx", vw)?, len(el, "cy", vh)?), r).to_path(0.1))).transpose()?
+        }
+        "ellipse" => {
+            let (rx, ry) = (len(el, "rx", vw)?, len(el, "ry", vh)?);
+            (rx > 0.0 && ry > 0.0).then(|| Ok::<_, String>(Ellipse::new((len(el, "cx", vw)?, len(el, "cy", vh)?), (rx, ry), 0.0).to_path(0.1))).transpose()?
+        }
+        "line" => Some(Line::new((len(el, "x1", vw)?, len(el, "y1", vh)?), (len(el, "x2", vw)?, len(el, "y2", vh)?)).to_path(0.1)),
+        "polyline" | "polygon" => prop(el, "points").map(|pts| {
+            let v: Vec<f64> = pts.split(|c: char| c == ',' || c.is_whitespace()).filter_map(|s| s.parse().ok()).collect();
+            let mut path = BezPath::new();
+            for (i, xy) in v.chunks_exact(2).enumerate() {
+                if i == 0 {
+                    path.move_to((xy[0], xy[1]));
+                } else {
+                    path.line_to((xy[0], xy[1]));
+                }
+            }
+            if el.t == "polygon" {
+                path.close_path();
+            }
+            path
+        }),
+        _ => None,
+    })
+}
+
+/// What a ref's `getTotalLength()`, `getPointAtLength(at)` and
+/// `getBBox()` give for a shape element, from its props as React has
+/// them (`props`, JSON): `[length, x, y, box x, box y, box width, box
+/// height]`, in its user units, its transform left out. A length given
+/// as a percentage or in `em` depends on where the `<svg>` is laid out,
+/// which a ref can't know yet: an error.
+pub fn measure(tag: &str, props: &str, at: f64) -> Result<[f64; 7], String> {
+    use vello::kurbo::ParamCurve;
+    const ACCURACY: f64 = 1e-4;
+    let Ok(Value::Object(mut a)) = serde_json::from_str::<Value>(props) else { return Err("a shape's props".into()) };
+    let s = match a.remove("style") {
+        Some(Value::Object(s)) => s,
+        _ => serde_json::Map::new(),
+    };
+    let el = Element { t: tag.to_string(), s, a, c: Vec::new(), v: None, k: None, pseudo: None };
+    let len = |el: &Element, name: &str, _: f64| -> Result<f64, String> {
+        let Some(v) = prop(el, name) else { return Ok(0.0) };
+        match number(&v) {
+            Some(n) => Ok(n),
+            None if v.trim().ends_with('%') || unread_length(&v) => Err(format!(
+                "ngm can't measure <{tag}> with {}=\"{v}\" from JavaScript yet: that depends on where the <svg> is laid out; give it in user units",
+                kebab(name)
+            )),
+            None => Ok(0.0),
+        }
+    };
+    let Some(path) = outline(&el, (0.0, 0.0), &len)? else { return Ok([0.0; 7]) };
+    let segments: Vec<_> = path.segments().collect();
+    let lengths: Vec<f64> = segments.iter().map(|s| s.arclen(ACCURACY)).collect();
+    let total: f64 = lengths.iter().sum();
+    let mut left = if at.is_finite() { at.clamp(0.0, total) } else { 0.0 };
+    let mut point = match path.elements().first() {
+        Some(vello::kurbo::PathEl::MoveTo(p)) => *p,
+        _ => vello::kurbo::Point::ZERO,
+    };
+    for (seg, l) in segments.iter().zip(&lengths) {
+        if left <= *l {
+            point = seg.eval(seg.inv_arclen(left, ACCURACY));
+            break;
+        }
+        left -= l;
+        point = seg.end();
+    }
+    let b = path.bounding_box();
+    Ok([total, point.x, point.y, b.x0, b.y0, b.width(), b.height()])
+}
+
 /// A number in user units: plain, px, or an absolute unit (pt, pc, in,
 /// cm, mm, Q). None for what isn't one (a percentage, em…).
 fn number(v: &str) -> Option<f64> {
@@ -1382,61 +1490,7 @@ impl<'e> Lower<'e, '_> {
     /// A shape element's outline, in its own space; None for what isn't
     /// one or has no area to draw (a rect with no width).
     fn shape(&self, el: &Element, viewport: (f64, f64)) -> Result<Option<BezPath>, String> {
-        let (vw, vh) = viewport;
-        Ok(match el.t.as_str() {
-            "path" => d_of(el).map(|d| path_data(&d)).filter(|p| !p.elements().is_empty()),
-            "rect" => {
-                let (x, y, w, h) = (self.len(el, "x", vw)?, self.len(el, "y", vh)?, self.len(el, "width", vw)?, self.len(el, "height", vh)?);
-                // rx and ry: each the other when one is missing ("auto").
-                let given = |k: &str, basis: f64| -> Result<Option<f64>, String> {
-                    Ok(match prop(el, k) {
-                        Some(v) if v.trim() != "auto" => Some(self.len(el, k, basis)?).filter(|r| *r >= 0.0),
-                        _ => None,
-                    })
-                };
-                let (rx, ry) = (given("rx", vw)?, given("ry", vh)?);
-                let (rx, ry) = (rx.or(ry).unwrap_or(0.0).min(w / 2.0), ry.or(rx).unwrap_or(0.0).min(h / 2.0));
-                (w > 0.0 && h > 0.0).then(|| {
-                    if rx <= 0.0 || ry <= 0.0 {
-                        Rect::new(x, y, x + w, y + h).to_path(0.1)
-                    } else {
-                        // As SVG says a rect's path goes, from the top
-                        // edge's start: where its dashes start.
-                        let (x1, y1) = (x + w, y + h);
-                        let d = format!(
-                            "M{} {y}H{}A{rx} {ry} 0 0 1 {x1} {}V{}A{rx} {ry} 0 0 1 {} {y1}H{}A{rx} {ry} 0 0 1 {x} {}V{}A{rx} {ry} 0 0 1 {} {y}Z",
-                            x + rx, x1 - rx, y + ry, y1 - ry, x1 - rx, x + rx, y1 - ry, y + ry, x + rx
-                        );
-                        BezPath::from_svg(&d).expect("a rounded rect's path is well formed")
-                    }
-                })
-            }
-            "circle" => {
-                let r = self.len(el, "r", (vw.hypot(vh)) / 2f64.sqrt())?;
-                (r > 0.0).then(|| Ok::<_, String>(Circle::new((self.len(el, "cx", vw)?, self.len(el, "cy", vh)?), r).to_path(0.1))).transpose()?
-            }
-            "ellipse" => {
-                let (rx, ry) = (self.len(el, "rx", vw)?, self.len(el, "ry", vh)?);
-                (rx > 0.0 && ry > 0.0).then(|| Ok::<_, String>(Ellipse::new((self.len(el, "cx", vw)?, self.len(el, "cy", vh)?), (rx, ry), 0.0).to_path(0.1))).transpose()?
-            }
-            "line" => Some(Line::new((self.len(el, "x1", vw)?, self.len(el, "y1", vh)?), (self.len(el, "x2", vw)?, self.len(el, "y2", vh)?)).to_path(0.1)),
-            "polyline" | "polygon" => prop(el, "points").map(|pts| {
-                let v: Vec<f64> = pts.split(|c: char| c == ',' || c.is_whitespace()).filter_map(|s| s.parse().ok()).collect();
-                let mut path = BezPath::new();
-                for (i, xy) in v.chunks_exact(2).enumerate() {
-                    if i == 0 {
-                        path.move_to((xy[0], xy[1]));
-                    } else {
-                        path.line_to((xy[0], xy[1]));
-                    }
-                }
-                if el.t == "polygon" {
-                    path.close_path();
-                }
-                path
-            }),
-            _ => None,
-        })
+        outline(el, viewport, &|el, name, basis| self.len(el, name, basis))
     }
 
     /// The element's transform (its attribute, or CSS's with the
@@ -3037,6 +3091,22 @@ fn rooted(el: &Element, style: &super::style::HashMap<String, String>) -> Elemen
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shapes_are_measured_from_their_props() {
+        let m = |tag: &str, props: &str, at: f64| measure(tag, props, at);
+        // A line: its length, a point along it (clamped), its box.
+        let line = m("line", r#"{"x1":0,"y1":0,"x2":30,"y2":40}"#, 25.0).unwrap();
+        assert_eq!(line, [50.0, 15.0, 20.0, 0.0, 0.0, 30.0, 40.0]);
+        assert_eq!(m("line", r#"{"x1":0,"y1":0,"x2":30,"y2":40}"#, 99.0).unwrap()[1..3], [30.0, 40.0]);
+        // A closed path counts its closing side; moves count nothing.
+        assert!((m("path", r#"{"d":"M0 0 H10 V10 Z M50 50 h5"}"#, 0.0).unwrap()[0] - (20.0 + 200f64.sqrt() + 5.0)).abs() < 1e-6);
+        let circle = m("circle", r#"{"cx":10,"cy":10,"r":5,"style":{"strokeWidth":3}}"#, 0.0).unwrap();
+        assert!((circle[0] - 10.0 * std::f64::consts::PI).abs() < 0.01, "{circle:?}");
+        assert_eq!(circle[1..], [15.0, 10.0, 5.0, 5.0, 10.0, 10.0]);
+        let e = m("circle", r#"{"cx":10,"cy":10,"r":"50%"}"#, 0.0).unwrap_err();
+        assert!(e.contains("r=\"50%\""), "{e}");
+    }
 
     #[test]
     fn icon() {

@@ -123,7 +123,7 @@ nothing in a video.
 | Stops the render | Write |
 |---|---|
 | `@remotion/*` packages other than `transitions`, `google-fonts` and `fonts` (`paths`, `shapes`, `noise`, `media-utils`, `motion-blur`, `three`, `lottie`…) | the SVG or the arithmetic in the project's own code (next section) |
-| `getBoundingClientRect`, `offsetWidth`, `getBBox`, `getTotalLength` | sizes from constants and `useVideoConfig()`; flex or grid to place things |
+| `getBoundingClientRect`, `offsetWidth`, `getBBox` of a group or text | sizes from constants and `useVideoConfig()`; flex or grid to place things (a shape's `getTotalLength()`, `getPointAtLength()` and `getBBox()` work) |
 | Floats, multi-column layout, `subgrid` | flex or grid |
 | Form controls; a `<button>` with no background or border of its own | a `<div>` styled as the control, or the button with its own background or border |
 | `font-family: -apple-system` alone | `system-ui` (headless Chromium doesn't know `-apple-system` either) |
@@ -142,8 +142,9 @@ first render and are cached after that.
 
 ### Without the packages ngm doesn't have
 
-- **A line that draws itself** (for `evolvePath` or `getTotalLength`):
-  `<path pathLength={1} strokeDasharray={1} strokeDashoffset={1 - progress} />`.
+- **A line that draws itself** (for `evolvePath`):
+  `<path pathLength={1} strokeDasharray={1} strokeDashoffset={1 - progress} />`,
+  or a ref's `getTotalLength()` as the dash.
 - **Shapes** (for `@remotion/shapes`): `<circle>`, `<rect>`, `<polygon>` and
   `<path>` written out; a pie slice is an arc in a path, or a circle's
   stroke with `strokeDasharray`.

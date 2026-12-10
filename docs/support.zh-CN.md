@@ -138,7 +138,7 @@
 
 **代码**
 
-- 需要页面已完成布局的接口：`getBoundingClientRect`、`offsetWidth`、`getBBox`、`getTotalLength`；`element.animate()`；滚动。
+- 需要页面已完成布局的接口：`getBoundingClientRect`、`offsetWidth`、编组或文字的 `getBBox`，尺寸写成百分比或 `em` 的 SVG 图形的长度和包围盒；`element.animate()`；滚动。（尺寸用用户单位的图形，`getTotalLength()`、`getPointAtLength()` 和 `getBBox()` 都能用。）
 - 不打算做：除 `@remotion/transitions`、`@remotion/google-fonts` 和 `@remotion/fonts` 以外的 `@remotion/*`
   包；转场里 fade、slide、wipe、flip、clock-wipe、iris、none 以外的效果（可以写成自定义
   presentation），以及 `motionBlur`。

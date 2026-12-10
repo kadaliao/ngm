@@ -283,7 +283,10 @@ core API and doesn't follow it further. None is drawn wrong instead.
 **Code**
 
 - What needs the page laid out: `getBoundingClientRect`, `offsetWidth`,
-  `getBBox`, `getTotalLength`; `element.animate()`; scrolling.
+  `getBBox` of a group or text, an SVG shape's length or box where its
+  sizes are percentages or `em`; `element.animate()`; scrolling. (A
+  shape's `getTotalLength()`, `getPointAtLength()` and `getBBox()` in
+  user units work.)
 - Not planned: `@remotion/*` packages other than
   `@remotion/transitions`, `@remotion/google-fonts` and `@remotion/fonts`;
   of the transitions, a presentation other than fade, slide, wipe, flip,

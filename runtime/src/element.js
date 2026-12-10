@@ -351,18 +351,41 @@ export class Element {
     throw layout("getClientRects");
   }
   getBBox() {
-    throw layout("getBBox");
+    if (!GEOMETRY.has(this.type)) throw layout(`getBBox on <${this.type}>`);
+    const [, , , x, y, width, height] = this.__shape("getBBox");
+    return { x, y, width, height };
   }
   getComputedTextLength() {
     throw layout("getComputedTextLength");
   }
   getTotalLength() {
-    throw layout("getTotalLength");
+    return this.__shape("getTotalLength")[0];
   }
-  getPointAtLength() {
-    throw layout("getPointAtLength");
+  getPointAtLength(distance) {
+    const [, x, y] = this.__shape("getPointAtLength", Number(distance));
+    return { x, y, z: 0, w: 1 };
+  }
+
+  /** A shape's geometry from its props: its length, a point `at` along it, its box. */
+  __shape(what, at = 0) {
+    if (!GEOMETRY.has(this.type)) throw new TypeError(`${what}() is an SVG shape's (path, rect, circle…), not <${this.type}>'s`);
+    const props = {};
+    for (const [k, v] of Object.entries(this.props)) {
+      if (typeof v === "string" || typeof v === "number") props[k] = v;
+    }
+    const style = {};
+    for (const [k, v] of Object.entries(this.__style)) {
+      if (typeof v === "string" || typeof v === "number") style[k] = v;
+    }
+    props.style = style;
+    const got = globalThis.__ngm_shape(this.type, JSON.stringify(props), Number.isFinite(at) ? at : 0);
+    if (got[0] !== "[") throw new Error(got);
+    return JSON.parse(got);
   }
 }
+
+// What getTotalLength(), getPointAtLength() and getBBox() measure.
+const GEOMETRY = new Set(["path", "rect", "circle", "ellipse", "line", "polyline", "polygon"]);
 
 for (const name of ["offsetWidth", "offsetHeight", "offsetTop", "offsetLeft", "clientWidth", "clientHeight", "clientTop", "clientLeft", "scrollWidth", "scrollHeight", "scrollTop", "scrollLeft"]) {
   const own = Object.getOwnPropertyDescriptor(Element.prototype, name);

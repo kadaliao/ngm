@@ -301,7 +301,7 @@ continue，超过 30 秒或已经没有可执行的东西时，渲染会停下�
 = …`、`style.setProperty()`、`textContent`、`setAttribute()`、`classList`）都会画出来，并一直保留，直到
 React 改了同一项。effect 里设置的 state 在同一帧就会画出来，和 Chromium 的截图一致。
 
-需要页面完成布局才能拿到的东西（`getBoundingClientRect`、`offsetWidth`、`getBBox`、`getTotalLength`）、`element.animate()`
+SVG 图形（`<path>`、`<circle>`、`<rect>`、`<line>`、`<polyline>`、`<polygon>`、`<ellipse>`）按它自己的几何来量：`getTotalLength()`、`getPointAtLength()` 和 `getBBox()` 都能用，所以可以把 `strokeDasharray` 设成线的长度，让线一点点画出来。需要页面完成布局才能拿到的东西（`getBoundingClientRect`、`offsetWidth`、编组或文字的 `getBBox`）、尺寸写成百分比或 `em` 的图形、`element.animate()`
 和滚动，都会让渲染停下并报错。
 
 ## 遇到不支持的内容时

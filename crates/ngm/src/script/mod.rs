@@ -692,6 +692,15 @@ fn svg_path(d: String) -> String {
     out
 }
 
+/// A shape's length, a point along it and its box (`svg::measure`), as
+/// JSON; else the error, which `element.js` throws.
+fn svg_shape(tag: String, props: String, at: f64) -> String {
+    match crate::dom::svg::measure(&tag, &props, at) {
+        Ok(m) => serde_json::to_string(&m).unwrap_or_default(),
+        Err(e) => e,
+    }
+}
+
 /// The computer's time zone, as dates in it are named: TZ, or where
 /// /etc/localtime points ("" if neither says).
 fn time_zone() -> String {
@@ -884,6 +893,8 @@ impl Instance {
             globals.set("__ngm_canvas_filter", filter).map_err(|e| e.to_string())?;
             let path = Function::new(ctx.clone(), svg_path).map_err(|e| e.to_string())?;
             globals.set("__ngm_svg_path", path).map_err(|e| e.to_string())?;
+            let shape = Function::new(ctx.clone(), svg_shape).map_err(|e| e.to_string())?;
+            globals.set("__ngm_shape", shape).map_err(|e| e.to_string())?;
             let measure = measure_text(&ctx, handed.clone(), bytes.clone(), script.public.clone()).map_err(|e| e.to_string())?;
             globals.set("__ngm_measure_text", measure).map_err(|e| e.to_string())?;
             ctx.eval::<(), _>(PRELUDE).map_err(|e| js_error(&ctx, e))?;
@@ -1280,6 +1291,36 @@ mod tests {
         assert!(text.contains(want), "{text}");
         assert!(frame("Mixed").unwrap_err().contains("different kinds"));
         assert!(frame("Held").unwrap_err().contains("Easing.step1"));
+    }
+
+    #[test]
+    fn refs_measure_svg_shapes() {
+        // A line drawn on with its own length, as web code does it.
+        let dir = temp("measure");
+        let path = write(
+            &dir,
+            "M.tsx",
+            r##"import { useLayoutEffect, useRef, useState } from "react";
+            import { Composition, registerRoot } from "remotion";
+            const C = () => {
+              const ref = useRef<SVGPathElement>(null);
+              const [m, setM] = useState("");
+              useLayoutEffect(() => {
+                const p = ref.current!;
+                const at = p.getPointAtLength(35);
+                const b = p.getBBox();
+                setM([p.getTotalLength(), at.x, at.y, b.width, b.height].join(" "));
+              }, []);
+              return <svg><path ref={ref} d="M0 0 h30 v40" strokeDasharray={m} /><text>{m}</text></svg>;
+            };
+            registerRoot(() => <Composition id="M" component={C} width={64} height={64} fps={30} durationInFrames={1} />);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(Some("M"), None).unwrap();
+        let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
+        let text = serde_json::to_string(&dom).unwrap();
+        assert!(text.contains("\"70 30 5 30 40\""), "{text}");
     }
 
     #[test]
