@@ -1005,11 +1005,15 @@ impl<'d> Builder<'d, '_> {
         // What isn't shown can't be drawn wrong.
         if style.display != Show::None {
             self.element_checked(el, &style, own)?;
-            let mut decls: Vec<_> = style.decls.iter().collect();
-            decls.sort();
             let cx = support::Context { keyframes: &|n| self.styles.has_keyframes(n), page: false, fixed: fixed_size(&style, parent) };
-            for (k, v) in decls {
-                support::check_kept(k, v, &cx).map_err(|e| format!("{e}, on {}", describe(el)))?;
+            // In order only to name the first that stops, the same one
+            // every time.
+            if style.decls.iter().any(|(k, v)| support::check_kept(k, v, &cx).is_err()) {
+                let mut decls: Vec<_> = style.decls.iter().collect();
+                decls.sort();
+                for (k, v) in decls {
+                    support::check_kept(k, v, &cx).map_err(|e| format!("{e}, on {}", describe(el)))?;
+                }
             }
             paint::check_transform(&style, self.viewport).map_err(|e| format!("{e}, on {}", describe(el)))?;
         }

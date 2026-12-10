@@ -397,6 +397,31 @@ pub fn check(name: &str, value: &str, cx: &Context) -> Result<(), String> {
 /// Chromium drops, which ngm drops too. None for the rest (ngm reads
 /// their values itself). css.data, from Chromium, is the test.
 pub fn valid(name: &str, value: &str) -> Option<bool> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    // Each style's declarations are read again every frame, most of them
+    // as they were.
+    thread_local! {
+        static READ: RefCell<(usize, HashMap<String, HashMap<String, Option<bool>>>)> = RefCell::default();
+    }
+    if let Some(known) = READ.with(|r| r.borrow().1.get(name).and_then(|m| m.get(value).copied())) {
+        return known;
+    }
+    let read = valid_read(name, value);
+    READ.with(|r| {
+        let (count, known) = &mut *r.borrow_mut();
+        // Values that move every frame would pile up.
+        if *count > 100_000 {
+            known.clear();
+            *count = 0;
+        }
+        *count += 1;
+        known.entry(name.to_string()).or_default().insert(value.to_string(), read);
+    });
+    read
+}
+
+fn valid_read(name: &str, value: &str) -> Option<bool> {
     // Names Chromium doesn't know, though they look like ones it does.
     if matches!(name, "webkitHyphens" | "webkitTextDecoration") {
         return Some(false);
