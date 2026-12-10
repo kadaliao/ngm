@@ -6,11 +6,11 @@ What ngm draws, in detail, and what stops a render. For how to use ngm, see
 the [guide](guide.md).
 
 Each area has a test: a composition in [`bench/`](../bench) that draws
-every case, rendered by both ngm and Remotion and compared pixel by pixel
-(`python3 bench/compare.py <Composition>`), to catch anything out of place,
+every case, rendered by ngm and by Chromium (through Remotion's render)
+and compared pixel by pixel (`python3 bench/compare.py <Composition>`), to catch anything out of place,
 missing or the wrong color; ngm doesn't aim to match Chromium pixel for
 pixel. The current difference for each is in
-[the table in DEVELOPING.md](DEVELOPING.md#checking-against-remotion).
+[the table in DEVELOPING.md](DEVELOPING.md#checking-against-chromium).
 
 - [Styles and the cascade](#styles-and-the-cascade)
 - [Layout](#layout)
@@ -192,7 +192,8 @@ See the [guide](guide.md#video-and-sound): `<Video>`, `<OffthreadVideo>` and
 ## What stops a render
 
 These stop the render with an error that names what and where. Most are
-planned; none is drawn wrong instead.
+planned, except what is Remotion's (under Code): ngm keeps Remotion's
+core API and doesn't follow it further. None is drawn wrong instead.
 
 **Layout and CSS**
 
@@ -242,15 +243,16 @@ planned; none is drawn wrong instead.
 
 - What needs the page laid out: `getBoundingClientRect`, `offsetWidth`,
   `getBBox`, `getTotalLength`; `element.animate()`; scrolling.
-- `@remotion/*` packages other than `@remotion/transitions`,
-  `@remotion/google-fonts` and `@remotion/fonts`; of the transitions, a
-  presentation other than fade, slide, wipe, flip, clock-wipe, iris and
-  none (write it as a custom one), and `motionBlur`.
+- Not planned: `@remotion/*` packages other than
+  `@remotion/transitions`, `@remotion/google-fonts` and `@remotion/fonts`;
+  of the transitions, a presentation other than fade, slide, wipe, flip,
+  clock-wipe, iris and none (write it as a custom one), and `motionBlur`.
 - Elements that code adds to `document.body` or `document.head`, other
   than style sheets (`<style>`, `<link>`): they aren't part of the
   composition. A `<script>` added that way isn't run.
-- `Easing.spring({ allowTail: true })`, `Interactive.withSchema()`
-  (deprecated in Remotion; use `Interactive.create()`).
+- Not planned: `Easing.spring({ allowTail: true })`,
+  `Interactive.withSchema()` (deprecated in Remotion; use
+  `Interactive.create()`).
 
 ## Tests
 

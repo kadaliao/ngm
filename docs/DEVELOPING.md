@@ -9,19 +9,30 @@ is for people changing it.
 
 ## Principles
 
-- **Existing Remotion projects render unchanged into video**, looking as
-  their authors meant: layout, text, colors and motion right. That is the
-  bar. Matching Remotion's Chromium pixel for pixel is not a goal (since
-  December 9, 2026); `bench/compare.py` is there to catch what is visibly
-  wrong (a box out of place, text missing, a wrong color), not to chase
-  the last level of 255.
+- **A video is written as a web page is**: React components, styled
+  with CSS, drawn with SVG and canvas, each frame a function of its
+  number. It renders looking as its author meant: layout, text, colors
+  and motion as Chromium draws them. That is the bar. Matching Chromium
+  pixel for pixel is not a goal (since December 9, 2026);
+  `bench/compare.py` is there to catch what is visibly wrong (a box out
+  of place, text missing, a wrong color), not to chase the last level of
+  255.
+- **Remotion's core API, not Remotion** (since December 10, 2026). The
+  frame API (`useCurrentFrame`, `interpolate`, `spring`, `<Sequence>`,
+  `<Composition>`…) is Remotion's, as it documents it: people and AIs
+  already write it, so a video written for Remotion renders when it
+  keeps to it. What ngm has of Remotion stays, but ngm doesn't follow it
+  further: no more `@remotion/*` packages, no more of its API, its
+  behaviors not measured to match. What is new is ngm's own, exported
+  from `ngm`. What to do next goes by what someone writing React and
+  CSS would use, not by what Remotion projects import.
 - **Speed is where the work goes.** Where drawing as Chromium does costs
   time, draw the fast way. `--exact` (`Meta::exact`) keeps Chromium's way
   for what it already covers (color filters as 8-bit layers, gradients
   dithered); nothing new goes into it, and it can go when it is in the
   way.
-- **Being good to use comes first.** Matching every `@remotion/*` package
-  is not a goal; clear errors, a fast preview and fast renders are.
+- **Being good to use comes first**: clear errors, a fast preview and
+  fast renders.
 - **No Remotion-licensed code runs.** `remotion`, `remotion/*` and
   `@remotion/*` resolve only to ngm's own implementations, written from
   Remotion's public documentation. One that isn't written is an error, even
@@ -31,11 +42,11 @@ is for people changing it.
   that throws: each stops the render with an error saying what and where.
   A wrong video is worse than no video.
 - **Where the line is: would the frame miss or misdraw something the
-  project draws in Remotion?** Only then does ngm stop. So:
+  page draws in Chromium?** Only then does ngm stop. So:
   1. CSS that Chromium drops (a misspelled value, a property it doesn't
      know, a selector it can't read) ngm drops the same way: the
      declaration is void and the cascade falls back past it. Never an
-     error: a project that renders in Remotion must render in ngm.
+     error: what Chromium draws without complaint, ngm must render.
      ngm tells a mistake from something it hasn't done by rules checked
      against Chromium (`CSS.supports`, `dom/css-data.mjs`); what it
      can't tell apart counts as not done.
@@ -46,7 +57,7 @@ is for people changing it.
      render, naming the property, the value and the element. So do
      elements Chromium draws with the system's look (an unstyled
      `<button>`, form controls) and CSS animations, which move on a
-     clock from page load: in Remotion the element moves, if not with
+     clock from page load: in a browser the element moves, if not with
      the frame; in ngm it wouldn't move at all.
 - macOS on Apple silicon only, for now.
 
@@ -157,9 +168,11 @@ objc2 checks `msg_send!` type encodings only in debug builds. After
 touching `media.rs` (AVFoundation), also run its tests in debug:
 `cargo test -p ngm --lib media`.
 
-## Checking against Remotion
+## Checking against Chromium
 
-Each `bench/*` folder with a `package.json` is a Remotion project
+What Chromium draws is the reference, and Remotion's render is how its
+frames are had: a screenshot of the page in headless Chromium. So each
+`bench/*` folder with a `package.json` is a Remotion project
 (`npm install` in it once). `compare.py` renders frames with both and
 reports the mean difference (/255) and the share of pixels more than 16
 apart; images go to `out/compare/<id>/` (`pair-N.png`: Remotion on top).
@@ -280,8 +293,10 @@ machine are noise: look at `uptime` first.
   `translate` and `rotate` properties with `interpolate()` between
   strings and `Easing.spring()`, and a third used
   `@remotion/transitions`: ngm rendered 0 of them until it had those.
-  The API to keep up with is the one Remotion's guidance teaches, so
-  read its skills when deciding what to do next. With those, noise,
+  Agents write the API they have read about, which is why ngm keeps
+  Remotion's core API (Principles); since December 10, 2026 it doesn't
+  follow Remotion further, and ngm's skill is where agents are steered
+  around what ngm doesn't have. With those, noise,
   patterns and SVG filters on boxes, all 48 render, three frames of
   each within 2.3/255 of Remotion's. Rendering wasn't the end of it:
   one came out with a hidden digit drawn over its counters, seen only
@@ -1475,10 +1490,11 @@ with others (`filter: url(#a) blur(2px)`), then the rest below.
   frame (`canvas.js` `uploadFor`); ngm forgets it at each frame, so a
   draw that in Chromium reuses an upload from an earlier frame comes out
   as the frame's first draw of it.
-- Of Remotion's API: `Easing.spring({ allowTail })` (a spring's tail
-  carried past its piece of an `interpolate()`), `motionBlur` on a
-  transition, presentations beyond the seven of `@remotion/transitions`
-  as documented, `Interactive.withSchema()`; all stop the render.
+- Not planned (Principles: ngm doesn't follow Remotion further): the
+  rest of Remotion's API, such as `Easing.spring({ allowTail })`,
+  `motionBlur` on a transition, presentations beyond the seven of
+  `@remotion/transitions`, `Interactive.withSchema()`, and `@remotion/*`
+  packages other than the three ngm has; all stop the render.
   `premountFor` and its like are taken and do nothing: ngm has nothing
   to mount early.
 - Counters (`counter()` in `content`, and `counter-reset`,

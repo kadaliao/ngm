@@ -4,7 +4,7 @@
 
 这里详细列出 ngm 能画什么，以及哪些情况会让渲染停下。怎么使用 ngm 见[指南](guide.zh-CN.md)。
 
-每一类都有对应的测试：[`bench/`](../bench) 里的一个合成，把各种情况都画一遍，分别用 ngm 和 Remotion 渲染，再逐像素比较（`python3 bench/compare.py <Composition>`），用来查错位、缺东西、颜色不对；ngm 不追求和 Chromium 逐像素一致。每个测试当前的差异见 [DEVELOPING.md 里的表](DEVELOPING.md#checking-against-remotion)（这张数字表只在英文版里维护）。
+每一类都有对应的测试：[`bench/`](../bench) 里的一个合成，把各种情况都画一遍，分别用 ngm 和 Chromium（经 Remotion 渲染）渲染，再逐像素比较（`python3 bench/compare.py <Composition>`），用来查错位、缺东西、颜色不对；ngm 不追求和 Chromium 逐像素一致。每个测试当前的差异见 [DEVELOPING.md 里的表](DEVELOPING.md#checking-against-chromium)（这张数字表只在英文版里维护）。
 
 - [样式和层叠](#样式和层叠)
 - [布局](#布局)
@@ -105,7 +105,7 @@
 
 ## 哪些情况会停下渲染
 
-遇到下面这些，渲染会停下并报错，说明是什么、在哪里。大多数已在计划中；不会用错误的画法代替。
+遇到下面这些，渲染会停下并报错，说明是什么、在哪里。大多数已在计划中，属于 Remotion 的部分（见“代码”）除外：ngm 保留 Remotion 的核心 API，不再往下跟。不会用错误的画法代替。
 
 **布局和 CSS**
 
@@ -136,12 +136,12 @@
 **代码**
 
 - 需要页面已完成布局的接口：`getBoundingClientRect`、`offsetWidth`、`getBBox`、`getTotalLength`；`element.animate()`；滚动。
-- 除 `@remotion/transitions`、`@remotion/google-fonts` 和 `@remotion/fonts` 以外的 `@remotion/*`
+- 不打算做：除 `@remotion/transitions`、`@remotion/google-fonts` 和 `@remotion/fonts` 以外的 `@remotion/*`
   包；转场里 fade、slide、wipe、flip、clock-wipe、iris、none 以外的效果（可以写成自定义
   presentation），以及 `motionBlur`。
 - 代码加到 `document.body` 或 `document.head` 里的元素，样式表（`<style>`、`<link>`）除外：它们不属于合成。这样加进去的
   `<script>` 不会执行。
-- `Easing.spring({ allowTail: true })`、`Interactive.withSchema()`（Remotion 已弃用，改用
+- 不打算做：`Easing.spring({ allowTail: true })`、`Interactive.withSchema()`（Remotion 已弃用，改用
   `Interactive.create()`）。
 
 ## 测试

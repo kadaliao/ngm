@@ -1,4 +1,4 @@
-import { AbsoluteFill, Composition, registerRoot, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, Composition, registerRoot, spring, useCurrentFrame, useVideoConfig } from "ngm";
 
 const Hello = () => {
   const frame = useCurrentFrame();

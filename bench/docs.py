@@ -197,7 +197,7 @@ for lang, name in (("en", "benchmark.md"), ("zh", "benchmark.zh-CN.md")):
     sec = "秒" if lang == "zh" else "s"
     rep = {
         "{SPEED}": speed(lang).strip(), "{RESOURCES}": resources_section(lang).strip(), "{QUALITY}": quality(lang).strip(),
-        "{MACHINE}": machine[lang], "{PICTURE}": picture[lang],
+        "{MACHINE}": machine[lang], "{PICTURE}": picture[lang], "{TESTS}": str(len(table)),
         "{STILL}": f"{STILL:.1f} {sec}", "{REMOTION_STILL}": (f"about {startup:.1f} s" if lang == "en" else f"约 {startup:.1f} 秒"),
         "{FIDELITY_SCENES}": fid[lang], "{RUNS}": str(RUNS), "{LOAD}": f"{load:.0f}",
         "{SPREAD}": f"{int(-(-spread * 100 // 5) * 5)}%",

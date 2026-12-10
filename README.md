@@ -1,8 +1,8 @@
 <h1 align="center">ngm</h1>
 
 <p align="center">
-  <b>Render Remotion videos on the GPU. No browser.</b><br>
-  A video written with Remotion's API, by you or by an AI, renders as it is: looking as it does in Remotion, about twice as fast as Remotion at its fastest, a frame in 0.2 s, from one 25 MB file.
+  <b>Videos in React and CSS, rendered on the GPU. No browser.</b><br>
+  Write a video as you write a web page (React components, CSS, SVG, canvas), each frame a function of its number. ngm renders it about twice as fast as Remotion at its fastest, a frame in 0.2 s, from one 25 MB file. Videos written with Remotion's API render too.
 </p>
 
 <p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
@@ -13,9 +13,26 @@
 <p align="center"><sub>One frame of a Tailwind 4 project set up from Remotion's template (<a href="bench/tailwind">bench/tailwind</a>).
 Left: Remotion, in headless Chromium. Right: ngm.</sub></p>
 
+```tsx
+import { AbsoluteFill, Composition, interpolate, registerRoot, useCurrentFrame } from "ngm";
+
+const Title = () => {
+  const frame = useCurrentFrame();
+  return (
+    <AbsoluteFill style={{ background: "#0b1023", justifyContent: "center", alignItems: "center" }}>
+      <h1 style={{ color: "white", font: "800 120px system-ui", opacity: interpolate(frame, [0, 30], [0, 1]) }}>
+        Hello
+      </h1>
+    </AbsoluteFill>
+  );
+};
+
+registerRoot(() => <Composition id="Title" component={Title} width={1920} height={1080} fps={30} durationInFrames={90} />);
+```
+
 ```sh
-cd my-remotion-project
-ngm render MyComp            # instead of: npx remotion render MyComp
+ngm render title.tsx         # to out/Title.mp4
+ngm preview title.tsx        # scrub it in the browser; it redraws when you save
 ```
 
 ## Why ngm
@@ -27,21 +44,25 @@ ngm render MyComp            # instead of: npx remotion render MyComp
   any frame right after an edit: quick enough for an AI agent to check
   every scene it writes, or for you to scrub a preview that redraws as you
   save.
-- **What an AI writes, renders.** 48 videos written from scratch by an AI,
-  each from a brief of a few lines, half of them with Remotion's official
-  agent skills: all 48 render as written, and look as they do in Remotion.
-  ngm comes with [a skill](#with-an-ai-agent) that tells an agent how to
-  render and check its work.
-- **Looks as it does in Remotion.** Layout, text, fonts, colors, video and
-  motion come out as the video's author meant, checked against
-  Remotion's own render on 39 test compositions for anything out of place,
+- **Written as a web page.** React 19, CSS files and modules, Tailwind 3
+  and 4, npm packages, web fonts and Google Fonts, SVG, `<canvas>`, video
+  and audio: what you know from the web. Time is a frame number:
+  `useCurrentFrame()`, `interpolate()`, `spring()`, `<Sequence>`.
+- **Looks as a browser draws it.** Layout, text, fonts, colors, video and
+  motion come out as Chromium draws them, checked against Chromium's
+  render (Remotion's) on 41 test compositions for anything out of place,
   missing or the wrong color. Not pixel for pixel: where a level of 255
   costs speed, ngm takes the speed.
-- **No porting.** The same entry file, compositions, props and `public/`
-  folder. React 19, Tailwind 3 and 4, CSS files and modules, npm packages,
-  web fonts and Google Fonts, video and audio, SVG, `<canvas>`.
-  `import { … } from "remotion"` keeps working; of Remotion's other
-  packages ngm has three ([Not yet](#not-yet)).
+- **What an AI writes, renders.** Agents already know this way of writing
+  a video: 48 written from scratch by an AI, each from a brief of a few
+  lines, all render as written and look right. ngm comes with
+  [a skill](#with-an-ai-agent) that tells an agent how to render and
+  check its work.
+- **Remotion's API works.** ngm's frame API is Remotion's core API, and
+  `import { … } from "remotion"` gets it too, so a video written for
+  Remotion renders as it is when it keeps to that. ngm doesn't follow
+  Remotion further: of its other packages it has three
+  ([Not yet](#not-yet)).
 - **Light on the machine.** Drawing, effects and color conversion run on the
   GPU, and frames go to the hardware encoder without copies. With that
   encoder, 20 s of 1080p costs 3 to 10 s of CPU time where tuned Remotion
@@ -69,9 +90,8 @@ ngm render MyComp            # instead of: npx remotion render MyComp
 | One frame | **0.2 s** | 2.2 s |
 | What it installs | **one 25 MB file** | over 700 MB |
 
-ngm renders the same Remotion project here, unchanged. Apple M2, base
-model; how it was measured, and every number:
-[docs/benchmark.md](docs/benchmark.md).
+Both render the same project here, unchanged. Apple M2, base model; how
+it was measured, and every number: [docs/benchmark.md](docs/benchmark.md).
 
 ## What it draws
 
@@ -84,13 +104,13 @@ Left to right: Tailwind 4 with lucide-react · shadows under a full-frame blur �
 
 | | |
 |---|---|
-| **Remotion API** | `useCurrentFrame`, `useVideoConfig`, `interpolate`, `spring`, `Sequence`, `Series`, `Loop`, `AbsoluteFill`, `Interactive`, `Track`, `TransitionSeries` (`@remotion/transitions`), `Img`, `Video`, `OffthreadVideo`, `Audio`, `staticFile`, `Composition` with `calculateMetadata`, `delayRender`, and more ([the list](docs/guide.md#what-you-can-import)) |
+| **Frames and time** | `useCurrentFrame`, `useVideoConfig`, `interpolate`, `spring`, `Sequence`, `Series`, `Loop`, `AbsoluteFill`, `Interactive`, `Track`, `TransitionSeries`, `Img`, `Video`, `OffthreadVideo`, `Audio`, `staticFile`, `Composition` with `calculateMetadata`, `delayRender`, and more, as Remotion has them ([the list](docs/guide.md#what-you-can-import)) |
 | **Styles** | CSS files and CSS modules, inline styles, Tailwind 3 and 4 (the project's own), selectors, `@layer`, `@media`, nesting, custom properties |
 | **Layout** | block, flexbox, grid (named areas too), positioning and `z-index`, boxes in lines of text, vertical writing |
 | **Text** | web fonts, Google Fonts, `@remotion/google-fonts`, font fallback and line breaking as Chromium does them, `text-wrap: balance`, decorations, shadows, variable fonts, Chinese and Japanese (punctuation trimming, vertical text) |
 | **Effects** | 2D and 3D transforms, perspective and `preserve-3d`, filters, blend modes, `clip-path`, masks, gradients in any color space, shadows |
 | **Pictures and media** | PNG, JPEG, WebP, GIF, AVIF, SVG files; video (H.264, HEVC, ProRes, VP8, VP9, AV1) in Remotion's colors; sound mixed to AAC |
-| **Graphics** | inline SVG (gradients, patterns, clip paths, masks, filters, noise, text), `<canvas>` 2D (paths, text, pictures, video frames, filters) |
+| **Graphics** | inline SVG (gradients, patterns, clip paths, masks, filters, noise, text), `<canvas>` 2D (paths, text, pictures, video frames, filters, shadows, patterns) |
 | **Code and data** | TypeScript, npm packages, `tsconfig` paths, `fetch`, timers, `Intl` in 78 locales |
 
 All of it in detail, with the test for each: [docs/support.md](docs/support.md).
@@ -113,8 +133,8 @@ ngm render examples/hello.tsx -o hello.mp4         # 3 s of 1080p, in about a se
 ngm still examples/hello.tsx --time 1.5 -o hello.png
 ```
 
-In a Remotion project (after `npm install`), use `ngm` where you used
-`npx remotion`:
+Already have a Remotion project? After `npm install`, use `ngm` where you
+used `npx remotion`:
 
 | Remotion | ngm |
 |---|---|
@@ -157,10 +177,10 @@ npx skills add kadaliao/ngm
 ```
 
 installs [the ngm skill](skills/ngm/SKILL.md) for Claude Code, Codex,
-Cursor and other agents. The agent writes the video as Remotion's own
-guidance teaches, and the skill tells it the rest: the commands, to render
-a frame of each scene and look at it (0.2 s) before going on, and what to
-write instead of the few things ngm stops on. An error names the property,
+Cursor and other agents. The agent writes the video in React and CSS with
+the frame API it already knows, and the skill tells it the rest: the
+commands, to render a frame of each scene and look at it (0.2 s) before
+going on, and what to write instead of the few things ngm stops on. An error names the property,
 the value and the element, so the agent can fix it on its own.
 
 ## Not yet
@@ -169,13 +189,14 @@ the value and the element, so the agent can fix it on its own.
 - Not drawn yet, so the render stops with an error: floats, multi-column
   layout, hyphenation, CSS animations (`@keyframes`), CSS counters,
   `subgrid`; reading a canvas's pixels back; WebGL and three.js, Lottie.
-- Of the `@remotion/*` packages, only `@remotion/transitions`,
-  `@remotion/google-fonts` and `@remotion/fonts` (ngm's own versions, see
-  below). Importing any other is an error. That is what stops most
-  existing projects: of 30 public Remotion projects tried in December
-  2026 (two frames of each), 12 render as they are, and most of the rest
-  import `paths`, `three`, `media-utils`, `noise` or another package ngm
-  doesn't have.
+- ngm keeps Remotion's core API, not the rest of Remotion: of the
+  `@remotion/*` packages it has `@remotion/transitions`,
+  `@remotion/google-fonts` and `@remotion/fonts` (its own versions, see
+  below), and won't add others. Importing another is an error. That is
+  what stops most existing Remotion projects: of 30 public ones tried in
+  December 2026 (two frames of each), 12 render as they are, and most of
+  the rest import `paths`, `three`, `media-utils`, `noise` or another
+  package ngm doesn't have.
 - WebM, MKV, Ogg, Opus and FLAC files need ffmpeg (`brew install ffmpeg`).
   MP4, MOV, M4A, MP3, WAV and AAC don't.
 
@@ -218,7 +239,7 @@ your .tsx ─► QuickJS + React 19 ─► elements ─► CSS cascade, layout (
 | [Skill for AI agents](skills/ngm/SKILL.md) | Rendering and checking a video with ngm, and what to write instead of what stops a render |
 | [What's supported](docs/support.md) | CSS, SVG, canvas and media in detail, with the test for each and what stops a render |
 | [Benchmark](docs/benchmark.md) | Speed, CPU, memory and quality against Remotion; how it was measured; how to run it |
-| [Developing](docs/DEVELOPING.md) | Code layout, building, checking against Remotion, and what was learned the hard way |
+| [Developing](docs/DEVELOPING.md) | Code layout, building, checking against Chromium, and what was learned the hard way |
 
 Each is also in Chinese: [指南](docs/guide.zh-CN.md) ·
 [支持范围](docs/support.zh-CN.md) · [性能对比](docs/benchmark.zh-CN.md) ·

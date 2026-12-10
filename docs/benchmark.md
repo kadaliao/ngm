@@ -137,13 +137,14 @@ an error at anything else.
 
 ## The picture
 
-ngm is checked against Remotion's own Chromium frame by frame: 39 test
-compositions, each drawing one area (text, borders, blend modes, 3D, canvas,
-video…) case by case, rendered by both and compared pixel by pixel, to
-catch anything out of place, missing or the wrong color. Matching Chromium
+ngm is checked against Chromium (the one Remotion renders with) frame by
+frame: 41 test compositions, each drawing one area (text, borders,
+blend modes, 3D, canvas, video…) case by case, rendered by both and
+compared pixel by pixel, to catch anything out of place, missing or the
+wrong color. Matching Chromium
 pixel for pixel isn't the aim: where a level of 255 costs speed, ngm takes
-the speed. All 39 are within 1.4/255 on average (1.1 with `--exact`), most within 0.3. The current number for each is in
-[the table in DEVELOPING.md](DEVELOPING.md#checking-against-remotion), which
+the speed. All 41 are within 1.4/255 on average (1.1 with `--exact`), most within 0.3. The current number for each is in
+[the table in DEVELOPING.md](DEVELOPING.md#checking-against-chromium), which
 is updated with every change that moves one; [What's supported](support.md#tests)
 says which test covers what.
 

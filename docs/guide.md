@@ -5,6 +5,13 @@
 How to install ngm, run it, and what a composition can use. For the CSS,
 SVG and canvas features in detail, see [What's supported](support.md).
 
+A video is React components, styled with CSS and drawn with SVG and
+canvas as on a web page, each frame a function of its number. The frame
+API (`useCurrentFrame`, `interpolate`, `spring`, `<Sequence>`,
+`<Composition>`…) is Remotion's core API, imported from `"ngm"` (or
+`"remotion"`, the same module): people and agents already know it. ngm
+doesn't follow Remotion beyond it.
+
 - [Install](#install)
 - [Commands](#commands)
 - [Coming from Remotion](#coming-from-remotion)
@@ -151,9 +158,10 @@ ngm supports. What to know:
   License isn't open source). `"remotion"`, `@remotion/transitions`,
   `@remotion/google-fonts` and `@remotion/fonts` resolve to ngm's versions,
   written from Remotion's public documentation, even when the originals are
-  installed. Any other `@remotion/*` package (`media-utils`, `paths`,
-  `shapes`, `three`, `lottie`…) is an error, as is a name from `"remotion"`
-  that ngm doesn't have ([the list](#what-you-can-import)).
+  installed. ngm keeps Remotion's core API and doesn't follow it further:
+  any other `@remotion/*` package (`media-utils`, `paths`, `shapes`,
+  `three`, `lottie`…) is an error, and won't be added, as is a name from
+  `"remotion"` that ngm doesn't have ([the list](#what-you-can-import)).
 - **The page is Remotion's page.** A composition's children are laid out as
   in Remotion: flex items in a column as big as the video (a `<Sequence>`'s
   are in a row, as Remotion has them). Boxes are
@@ -168,7 +176,7 @@ ngm supports. What to know:
 
 ## With an AI agent
 
-An agent that writes Remotion videos can render and check them with ngm.
+An agent can write videos for ngm and render and check them.
 [The ngm skill](../skills/ngm/SKILL.md) tells it how:
 
 ```sh
@@ -178,16 +186,16 @@ npx skills add kadaliao/ngm     # for Claude Code, Codex, Cursor and others
 It has the commands, the habit that makes ngm worth it to an agent (render
 a frame of each scene with `ngm still`, 0.2 s, and look at the picture
 before going on), and what to write instead of the things that
-[stop a render](support.md#what-stops-a-render). The video itself is
-written as Remotion's own guidance teaches: what its official skills have
-an agent write (`Interactive`, timing props, `interpolate()` between CSS
-values, `@remotion/transitions`) renders in ngm.
+[stop a render](support.md#what-stops-a-render). The video itself is React
+and CSS with the frame API agents already know; what Remotion's official
+skills have an agent write (`Interactive`, timing props, `interpolate()`
+between CSS values, `@remotion/transitions`) renders in ngm too.
 
 ## What you can import
 
 | Module | |
 |---|---|
-| `"remotion"`, `"ngm"` | `useCurrentFrame`, `useVideoConfig`, `interpolate`, `interpolateColors`, `spring`, `measureSpring`, `Easing`, `random`, `AbsoluteFill`, `Sequence`, `Series`, `Loop`, `Freeze`, `Track`, `Interactive`, `Img`, `Video`, `OffthreadVideo`, `Audio`, `staticFile` (files in `public/`), `registerRoot`, `Composition` (with `calculateMetadata` and `lazyComponent`), `Still`, `Folder`, `getInputProps`, `delayRender`, `continueRender`, `cancelRender`, `useDelayRender`, `getRemotionEnvironment`, `useRemotionEnvironment`, `prefetch`, `VERSION` (of the `remotion` installed) |
+| `"ngm"` (or `"remotion"`, the same) | `useCurrentFrame`, `useVideoConfig`, `interpolate`, `interpolateColors`, `spring`, `measureSpring`, `Easing`, `random`, `AbsoluteFill`, `Sequence`, `Series`, `Loop`, `Freeze`, `Track`, `Interactive`, `Img`, `Video`, `OffthreadVideo`, `Audio`, `staticFile` (files in `public/`), `registerRoot`, `Composition` (with `calculateMetadata` and `lazyComponent`), `Still`, `Folder`, `getInputProps`, `delayRender`, `continueRender`, `cancelRender`, `useDelayRender`, `getRemotionEnvironment`, `useRemotionEnvironment`, `prefetch`, `VERSION` (of the `remotion` installed) |
 | `"@remotion/transitions"` | `TransitionSeries` (`.Sequence`, `.Transition`, `.Overlay`), `linearTiming`, `springTiming`, `useTransitionProgress`; timings and presentations of your own |
 | `"@remotion/transitions/<name>"` | the presentations `fade`, `slide`, `wipe`, `flip`, `clock-wipe` (`clockWipe`), `iris`, `none` |
 | `"@remotion/google-fonts/<Name>"` | `loadFont`, `loadVariableFont`, `fontFamily`, `getInfo`; `getAvailableFonts` from `"@remotion/google-fonts"` |

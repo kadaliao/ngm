@@ -1,40 +1,76 @@
 ---
 name: ngm
-description: Render, preview and check a Remotion video with ngm, a GPU renderer that needs no browser. Use it when the user asks for ngm, or when `ngm` is installed and a Remotion project is to be rendered, previewed or looked at. Gives the commands that stand in for `npx remotion render`, `still` and `studio`, how to look at a frame 0.2 s after an edit, and what to write instead of the few things ngm stops on.
+description: Write, render and check videos with ngm, a GPU renderer that needs no browser. A video is React components styled with CSS, SVG and canvas, each frame a function of its number (the frame API is Remotion's core API). Use it when the user asks for ngm, when a video is to be made in React and CSS and `ngm` is installed, or when a Remotion project is to be rendered, previewed or looked at with ngm. Gives the commands, how to look at a frame 0.2 s after an edit, and what to write instead of the few things ngm stops on.
 ---
 
-# Rendering a Remotion video with ngm
+# Making videos with ngm
 
-ngm renders a Remotion project as it is: the same entry file, compositions,
-`public/` folder and props. It draws on the GPU with no browser, about twice
-as fast as Remotion, and makes one frame in about 0.2 s. It runs on macOS
-with Apple silicon and writes H.264 MP4 with AAC sound.
+ngm renders videos written as web pages are: React components, styled with
+CSS, drawn with SVG and `<canvas>`, each frame a function of its number. It
+draws on the GPU with no browser, about twice as fast as Remotion, and
+makes one frame in about 0.2 s. It runs on macOS with Apple silicon and
+writes H.264 MP4 with AAC sound.
 
-Write the video the way Remotion's own guidance says (its skills, if they are
-installed): frames from `useCurrentFrame()`, `interpolate()`, `spring()`,
-`<Sequence>`, `Interactive`, `@remotion/transitions`. This skill is about
-rendering what you wrote, checking it, and the few things to write
-differently.
+The frame API is Remotion's core API, imported from `ngm` (`remotion` is
+the same module): `useCurrentFrame()`, `useVideoConfig()`, `interpolate()`,
+`spring()`, `<Sequence>`, `<AbsoluteFill>`, `<Img>`, `<Video>`, `<Audio>`,
+`staticFile()`, `<Composition>` and `registerRoot()`. If Remotion's skills
+are installed, what they teach (`Interactive`, timing props,
+`@remotion/transitions`) renders too; Remotion's other packages don't (see
+below). A Remotion project renders as it is when it keeps to that.
+
+A new video needs no project: one `.tsx` file is enough (React is built
+in), and `public/` beside it holds its files.
+
+```tsx
+import { AbsoluteFill, Composition, interpolate, registerRoot, useCurrentFrame } from "ngm";
+
+const Title = () => {
+  const frame = useCurrentFrame();
+  return (
+    <AbsoluteFill style={{ background: "#0b1023", justifyContent: "center", alignItems: "center" }}>
+      <h1 style={{ color: "white", font: "800 120px system-ui", opacity: interpolate(frame, [0, 30], [0, 1]) }}>
+        Hello
+      </h1>
+    </AbsoluteFill>
+  );
+};
+
+registerRoot(() => <Composition id="Title" component={Title} width={1920} height={1080} fps={30} durationInFrames={90} />);
+```
+
+This skill is about rendering what you wrote, checking it, and the few
+things to write differently.
 
 ## Commands
 
-Run them in the project's folder.
+Run them in the video's folder.
 
-| Remotion | ngm |
+```sh
+ngm render video.tsx                          # the first composition, to out/<id>.mp4
+ngm render video.tsx Title out.mp4 --props '{"title":"Hi"}'
+ngm still video.tsx Title --frame 30          # one frame, to out/Title.png
+ngm preview video.tsx                         # a page to scrub and play it
+```
+
+In a Remotion project, the entry can be left out:
+
+| Instead of | Run |
 |---|---|
 | `npx remotion render MyComp` | `ngm render MyComp` (to `out/MyComp.mp4`) |
 | `npx remotion render MyComp out.mp4 --props='{"title":"Hi"}'` | `ngm render MyComp out.mp4 --props '{"title":"Hi"}'` |
 | `npx remotion still MyComp --frame=30` | `ngm still MyComp --frame 30` (to `out/MyComp.png`) |
 | `npx remotion studio` | `ngm preview` |
 
-- The entry file is found as Remotion finds it (`package.json`'s scripts,
-  `remotion.config.ts`'s `setEntryPoint`, `src/index.ts`); name it first to
-  use another: `ngm render src/index.ts MyComp`. Without an id, the first
-  composition is rendered.
+- The entry file is named first: `ngm render video.tsx` or `ngm render
+  src/index.ts MyComp`. Without one, it is found as Remotion finds it
+  (`package.json`'s scripts, `remotion.config.ts`'s `setEntryPoint`,
+  `src/index.ts`). Without an id, the first composition is rendered.
 - `ngm still` also takes `--time SECONDS`, and `-o PATH` for where the
   picture goes.
-- `remotion`, `@remotion/transitions`, `@remotion/google-fonts`,
-  `@remotion/fonts` and `react` are built into ngm. Other npm packages come
+- `ngm` (and `remotion`, the same), `@remotion/transitions`,
+  `@remotion/google-fonts`, `@remotion/fonts` and `react` are built into
+  ngm. Other npm packages come
   from the project's `node_modules`, so install the project's dependencies
   if it imports any (Tailwind counts).
 - `remotion.config.ts` is read only for `setEntryPoint`. Webpack overrides
@@ -62,7 +98,7 @@ a page where the user can scrub it, and redraws when a file is saved.
 
 ## Errors
 
-ngm doesn't quietly draw something differently from Remotion. What it can't
+ngm doesn't quietly draw something differently from a browser. What it can't
 draw stops the render with an error naming the property, the value and the
 element, or the file and line:
 
@@ -84,12 +120,12 @@ nothing in a video.
 | `getBoundingClientRect`, `offsetWidth`, `getBBox`, `getTotalLength` | sizes from constants and `useVideoConfig()`; flex or grid to place things |
 | Floats, multi-column layout, `subgrid` | flex or grid |
 | Form controls; a `<button>` with no background or border of its own | a `<div>` styled as the control, or the button with its own background or border |
-| `font-family: -apple-system` alone | `system-ui` (Remotion's Chromium doesn't know `-apple-system` either) |
+| `font-family: -apple-system` alone | `system-ui` (headless Chromium doesn't know `-apple-system` either) |
 | CSS counters, `::first-letter`, `::first-line`, `hyphens: auto` | the number as text, a `<span>` around the letter |
 | SVG `<textPath>`, a `<tspan>` with its own `x` or `y`, `<foreignObject>`, markers, `<animate>` | a `<text>` for each line, HTML placed over the `<svg>`, arrowheads as `<path>`s, attributes from the frame |
 | SVG filters with `feMorphology`, `feComponentTransfer`, lighting or displacement; `filter: url(#a) blur(2px)` | blurs, `feDropShadow`, `feColorMatrix`, `feTurbulence`; one filter on the element and the other on a wrapper |
 | Canvas `strokeText`, `getImageData`, `toDataURL` | text as paths or in HTML; values kept in the code instead of read back |
-| WebGL, three.js, Lottie | not in ngm: tell the user, and render that video with Remotion |
+| WebGL, three.js, Lottie | not in ngm: tell the user; such a video needs a renderer with a browser, such as Remotion |
 | A `<TransitionSeries>` presentation other than fade, slide, wipe, flip, clock-wipe, iris and none; `motionBlur` on a transition | a presentation of your own (`{ component, props }`) |
 | An odd width or height | even numbers (H.264) |
 | Elements added to `document.body` | elements in the composition |
@@ -117,7 +153,7 @@ first render and are cached after that.
 - **Sound that drives the picture** (`@remotion/media-utils`): there is no
   audio analysis; compute the numbers beforehand and import them as JSON.
 
-## What works as in Remotion
+## What works
 
 So you don't steer around what is fine: React 19; Tailwind 3 and 4, CSS
 files and modules, inline styles; npm packages of components and helpers

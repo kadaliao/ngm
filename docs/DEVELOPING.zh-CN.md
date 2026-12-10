@@ -6,20 +6,21 @@
 
 有两部分只在英文版里维护，因为几乎每次提交都会改到它们：
 
-- 每个对照合成和 Remotion 的差异数字：[Checking against Remotion](DEVELOPING.md#checking-against-remotion)
+- 每个对照合成和 Chromium 的差异数字：[Checking against Chromium](DEVELOPING.md#checking-against-chromium)
 - 实测 Chromium 行为得出的规则，也就是“踩过的坑”：[Things learned the hard way](DEVELOPING.md#things-learned-the-hard-way)（本页末尾有一份中文索引）
 
 ## 原则
 
-- **现有的 Remotion 项目不改就能渲染成视频**，看起来是作者想要的样子：排版、文字、颜色、动画都对。这就是标准。和 Remotion 的 Chromium 逐像素一致不是目标（2026 年 12 月 9 日起）；`bench/compare.py` 用来发现看得出来的错误（盒子错位、文字缺失、颜色不对），不是去追最后一个色阶。
-- **好用优先。** 不追求和每个 `@remotion/*` 包对齐；清楚的报错、快的预览和快的渲染才是目标。
+- **视频像网页一样写**：React 组件，用 CSS 排版上色，用 SVG 和 canvas 作图，每一帧是帧号的函数。渲出来是作者想要的样子：排版、文字、颜色、动画都和 Chromium 画的一样。这就是标准。和 Chromium 逐像素一致不是目标（2026 年 12 月 9 日起）；`bench/compare.py` 用来发现看得出来的错误（盒子错位、文字缺失、颜色不对），不是去追最后一个色阶。
+- **用 Remotion 的核心 API，不跟 Remotion**（2026 年 12 月 10 日起）。帧接口（`useCurrentFrame`、`interpolate`、`spring`、`<Sequence>`、`<Composition>`……）就是 Remotion 文档里的那套：人和 AI 本来就会写，所以给 Remotion 写的视频只要不超出这些就能渲。ngm 已有的 Remotion 部分保留，但不再往下跟：不再补 `@remotion/*` 包，不再加它的 API，也不再为对齐它的行为去实测。新加的东西按 ngm 自己的设计，从 `ngm` 导出。下一步做什么，看写 React 和 CSS 的人会不会用到，不看 Remotion 项目导入了什么。
+- **好用优先**：清楚的报错、快的预览和快的渲染。
 - **功夫下在速度上。** 照 Chromium 的画法画费时间的地方，就用快的画法。`--exact`（`Meta::exact`）为它已经覆盖的部分（颜色滤镜用 8 位图层、渐变加抖动）保留 Chromium 的画法；不再往里加新东西，碍事时可以拿掉。
 - **不运行任何 Remotion 许可的代码。** `remotion`、`remotion/*` 和 `@remotion/*` 只会解析到 ngm 自己照 Remotion 公开文档写的实现。没写的就报错，哪怕原包已经装了。没有开关可以改跑原版。
 - **绝不悄悄替换。** 拿不到的字体（下载失败、文件缺失）、一直没有 continue 的 `delayRender()`、抛异常的组件：每一种都会让渲染停下并报错，说明是什么、在哪里。错的视频比没有视频更糟。
-- **界线在哪：项目在 Remotion 里画出来的东西，这一帧会不会缺掉或画错？** 只有会，ngm 才停下。所以：
-  1. Chromium 丢弃的 CSS（拼错的值、它不认识的属性、它解析不了的选择器），ngm 同样丢弃：这条声明作废，层叠回落到它之前的值。绝不报错：在 Remotion 里能渲染的项目，在 ngm 里也必须能渲染。ngm 靠对照 Chromium 核对过的规则（`CSS.supports`、`dom/css-data.mjs`）区分写错和没实现；分不清的算没实现。
+- **界线在哪：页面在 Chromium 里画出来的东西，这一帧会不会缺掉或画错？** 只有会，ngm 才停下。所以：
+  1. Chromium 丢弃的 CSS（拼错的值、它不认识的属性、它解析不了的选择器），ngm 同样丢弃：这条声明作废，层叠回落到它之前的值。绝不报错：Chromium 照常画出来的，ngm 也必须能渲染。ngm 靠对照 Chromium 核对过的规则（`CSS.supports`、`dom/css-data.mjs`）区分写错和没实现；分不清的算没实现。
   2. 不改变画面的 CSS 放行：`cursor`、`user-select`、`transition`（它只在两帧之间样式变化时起作用，而 Remotion 的文档说明它在渲染中本来就不可用）。
-  3. 会改变画面、而 ngm 画不了的 CSS，渲染会停下并报错，指出属性、值和元素。用系统外观绘制的元素（没加样式的 `<button>`、表单控件）和 CSS 动画也一样：CSS 动画按页面加载后的时钟走，在 Remotion 里元素会动，只是不跟帧同步；在 ngm 里它根本不会动。
+  3. 会改变画面、而 ngm 画不了的 CSS，渲染会停下并报错，指出属性、值和元素。用系统外观绘制的元素（没加样式的 `<button>`、表单控件）和 CSS 动画也一样：CSS 动画按页面加载后的时钟走，在浏览器里元素会动，只是不跟帧同步；在 ngm 里它根本不会动。
 - 目前只支持 Apple 芯片的 macOS。
 
 ## 代码结构
@@ -115,9 +116,9 @@ cargo build --release
 
 objc2 只在 debug 构建里检查 `msg_send!` 的类型编码。改了 `media.rs`（AVFoundation）之后，还要在 debug 下跑它的测试：`cargo test -p ngm --lib media`。
 
-## 和 Remotion 对照
+## 和 Chromium 对照
 
-`bench/` 下每个带 `package.json` 的目录都是一个 Remotion 项目（先在里面 `npm install` 一次）。`compare.py` 用两边各渲染几帧，报告平均差（/255）和相差超过 16 的像素占比；图片写到 `out/compare/<id>/`（`pair-N.png`：上面是 Remotion）。
+标准是 Chromium 画出来的样子，Remotion 的渲染只是拿到 Chromium 画面的办法：它就是 headless Chromium 里页面的截图。所以 `bench/` 下每个带 `package.json` 的目录都是一个 Remotion 项目（先在里面 `npm install` 一次）。`compare.py` 用两边各渲染几帧，报告平均差（/255）和相差超过 16 的像素占比；图片写到 `out/compare/<id>/`（`pair-N.png`：上面是 Remotion）。
 
 ```sh
 python3 bench/compare.py Features --frames 60
@@ -128,7 +129,7 @@ python3 bench/compare.py Showcase --project bench/tailwind --frames 60
 
 `python3 bench/all.py` 跑对照表的每一行，并标出变动的数字（`bench/all.py Canvas` 只跑名字以它开头的）。大约十分钟，改了任何和绘制有关的东西之后都要跑。
 
-当前数字在英文版的[对照表](DEVELOPING.md#checking-against-remotion)里。哪个数字变大了，在解释清楚之前都算回退。这张表就是 `bench/all.py` 的清单（它读的是英文版 DEVELOPING.md），所以新增对照合成要在那张表里加一行；数字因为已知原因变了，也要更新那张表。
+当前数字在英文版的[对照表](DEVELOPING.md#checking-against-chromium)里。哪个数字变大了，在解释清楚之前都算回退。这张表就是 `bench/all.py` 的清单（它读的是英文版 DEVELOPING.md），所以新增对照合成要在那张表里加一行；数字因为已知原因变了，也要更新那张表。
 
 ### 测量新东西
 

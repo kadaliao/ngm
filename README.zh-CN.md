@@ -1,8 +1,8 @@
 <h1 align="center">ngm</h1>
 
 <p align="center">
-  <b>用 GPU 渲染 Remotion 视频，不开浏览器。</b><br>
-  用 Remotion 的 API 写的视频，不管是你写的还是 AI 写的，原样就能渲：看起来和在 Remotion 里一样，速度约是调到最快的 Remotion 的两倍，出一帧只要 0.2 秒，只需一个 25 MB 的可执行文件。
+  <b>用 React 和 CSS 写视频，在 GPU 上渲染，不开浏览器。</b><br>
+  像写网页一样写视频（React 组件、CSS、SVG、canvas），每一帧是帧号的函数。ngm 的渲染速度约是调到最快的 Remotion 的两倍，出一帧只要 0.2 秒，只需一个 25 MB 的可执行文件。用 Remotion 的 API 写的视频也能渲。
 </p>
 
 <p align="center"><a href="README.md">English</a> · <b>简体中文</b></p>
@@ -12,18 +12,36 @@
 </p>
 <p align="center"><sub>一个照 Remotion 模板搭的 Tailwind 4 项目（<a href="bench/tailwind">bench/tailwind</a>）中的一帧。左半边是 Remotion 在 headless Chromium 里渲染的，右半边是 ngm 渲染的。</sub></p>
 
+```tsx
+import { AbsoluteFill, Composition, interpolate, registerRoot, useCurrentFrame } from "ngm";
+
+const Title = () => {
+  const frame = useCurrentFrame();
+  return (
+    <AbsoluteFill style={{ background: "#0b1023", justifyContent: "center", alignItems: "center" }}>
+      <h1 style={{ color: "white", font: "800 120px system-ui", opacity: interpolate(frame, [0, 30], [0, 1]) }}>
+        Hello
+      </h1>
+    </AbsoluteFill>
+  );
+};
+
+registerRoot(() => <Composition id="Title" component={Title} width={1920} height={1080} fps={30} durationInFrames={90} />);
+```
+
 ```sh
-cd my-remotion-project
-ngm render MyComp            # 原来是：npx remotion render MyComp
+ngm render title.tsx         # 输出到 out/Title.mp4
+ngm preview title.tsx        # 在浏览器里拖着看；存盘就重画
 ```
 
 ## 为什么用 ngm
 
 - **快。** 整段视频的渲染速度约是调到最快的 Remotion 的两倍，是 Remotion 默认设置的 3 到 6 倍；用 ngm 自己的绘图 API 写的场景是 2.6 到 2.8 倍。
 - **0.2 秒出一帧。** Remotion 光启动浏览器就要 2.2 秒。改完马上就能看任意一帧：AI agent 每写完一个场景都来得及看一眼，你自己拖预览时，存盘就重画。
-- **AI 写的片子能直接渲。** 让 AI 照几行字的需求从零写了 48 个视频，其中一半装了 Remotion 官方的 agent skills：48 个都原样渲了出来，看起来和在 Remotion 里一样。ngm 自带[一份 skill](#和-ai-agent-一起用)，告诉 agent 怎么渲染、怎么检查自己写的东西。
-- **看起来和在 Remotion 里一样。** 排版、文字、字体、颜色、视频、动画都是作者想要的样子；用 39 个测试合成和 Remotion 自己的渲染对照，专门查错位、缺东西、颜色不对。但不追求逐像素一致：差一个色阶（满分 255）就能快不少的地方，ngm 选快。
-- **不用移植。** 入口文件、合成、props、`public/` 目录都照旧。React 19，Tailwind 3 和 4，CSS 文件和 CSS Modules，npm 包，Web 字体和 Google Fonts，视频和音频，SVG，`<canvas>`。`import { … } from "remotion"` 照常写；Remotion 的其他包里 ngm 有三个（见[暂不支持](#暂不支持)）。
+- **像写网页一样写。** React 19，CSS 文件和 CSS Modules，Tailwind 3 和 4，npm 包，Web 字体和 Google Fonts，SVG，`<canvas>`，视频和音频：都是网页上熟悉的写法。时间就是帧号：`useCurrentFrame()`、`interpolate()`、`spring()`、`<Sequence>`。
+- **画得和浏览器一样。** 排版、文字、字体、颜色、视频、动画都和 Chromium 画的一样；用 41 个测试合成和 Chromium 的渲染（经 Remotion 渲出）对照，专门查错位、缺东西、颜色不对。但不追求逐像素一致：差一个色阶（满分 255）就能快不少的地方，ngm 选快。
+- **AI 写的片子能直接渲。** agent 本来就会这种写法：让 AI 照几行字的需求从零写了 48 个视频，48 个都原样渲了出来，看起来也对。ngm 自带[一份 skill](#和-ai-agent-一起用)，告诉 agent 怎么渲染、怎么检查自己写的东西。
+- **Remotion 的 API 也能用。** ngm 的帧接口就是 Remotion 的核心 API，`import { … } from "remotion"` 也能拿到，所以给 Remotion 写的视频只要不超出这些，原样就能渲。ngm 不再往下跟 Remotion：它的其他包里 ngm 只有三个（见[暂不支持](#暂不支持)）。
 - **省机器。** 绘制、特效和颜色转换都在 GPU 上做，帧不经拷贝直接交给硬件编码器。用硬件编码器渲染 20 秒 1080p 只花 3 到 10 秒 CPU 时间，同样设置下调优后的 Remotion 要 23 到 30 秒；内存只要它的三分之一到五分之一。渲染时可以照常干活，也可以同时渲染好几个视频。
 - **一个文件。** 一个 25 MB 的可执行文件，Remotion 则要 700 多 MB 的 `node_modules`，里面带着一个浏览器。
 - **不会悄悄画错。** 暂时画不了的东西，渲染会停下并报错，指出是哪个属性、哪个值、哪个元素。字体拿不到就报错，不会换成别的字体凑合。
@@ -44,7 +62,7 @@ ngm render MyComp            # 原来是：npx remotion render MyComp
 | 单独一帧 | **0.2 秒** | 2.2 秒 |
 | 安装内容 | **一个 25 MB 的文件** | 700 多 MB |
 
-这里 ngm 渲染的是同一个 Remotion 项目，没做任何改动。测试机是基础款 Apple M2，测法和全部数字见[性能对比](docs/benchmark.zh-CN.md)。
+两边渲染的是同一个项目，没做任何改动。测试机是基础款 Apple M2，测法和全部数字见[性能对比](docs/benchmark.zh-CN.md)。
 
 ## 能画什么
 
@@ -55,13 +73,13 @@ ngm render MyComp            # 原来是：npx remotion render MyComp
 
 | | |
 |---|---|
-| **Remotion API** | `useCurrentFrame`、`useVideoConfig`、`interpolate`、`spring`、`Sequence`、`Series`、`Loop`、`AbsoluteFill`、`Interactive`、`Track`、`TransitionSeries`（`@remotion/transitions`）、`Img`、`Video`、`OffthreadVideo`、`Audio`、`staticFile`、带 `calculateMetadata` 的 `Composition`、`delayRender` 等（[完整列表](docs/guide.zh-CN.md#可以导入什么)） |
+| **帧和时间** | `useCurrentFrame`、`useVideoConfig`、`interpolate`、`spring`、`Sequence`、`Series`、`Loop`、`AbsoluteFill`、`Interactive`、`Track`、`TransitionSeries`、`Img`、`Video`、`OffthreadVideo`、`Audio`、`staticFile`、带 `calculateMetadata` 的 `Composition`、`delayRender` 等，用法和 Remotion 一样（[完整列表](docs/guide.zh-CN.md#可以导入什么)） |
 | **样式** | CSS 文件和 CSS Modules、行内样式、Tailwind 3 和 4（用项目自己装的那份）、选择器、`@layer`、`@media`、嵌套、自定义属性 |
 | **布局** | block、flexbox、grid（含命名区域）、定位和 `z-index`、文字行里的行内盒子、竖排 |
 | **文字** | Web 字体、Google Fonts、`@remotion/google-fonts`，字体回退和断行都和 Chromium 一致，`text-wrap: balance`、文字装饰线、文字阴影、可变字体，中文和日文（标点挤压、竖排） |
 | **特效** | 2D 和 3D 变换、透视和 `preserve-3d`、滤镜、混合模式、`clip-path`、蒙版、任意色彩空间的渐变、阴影 |
 | **图片和媒体** | PNG、JPEG、WebP、GIF、AVIF、SVG 文件；视频（H.264、HEVC、ProRes、VP8、VP9、AV1），颜色和 Remotion 一致；声音混成 AAC |
-| **图形** | 内联 SVG（渐变、图案、裁剪路径、蒙版、滤镜、噪声、文字），`<canvas>` 2D（路径、文字、图片、视频帧、滤镜） |
+| **图形** | 内联 SVG（渐变、图案、裁剪路径、蒙版、滤镜、噪声、文字），`<canvas>` 2D（路径、文字、图片、视频帧、滤镜、阴影、图案） |
 | **代码和数据** | TypeScript、npm 包、`tsconfig` 路径别名、`fetch`、计时器、78 种语言区域的 `Intl` |
 
 逐项细节和对应的测试见[支持范围](docs/support.zh-CN.md)。
@@ -84,7 +102,7 @@ ngm render examples/hello.tsx -o hello.mp4         # 3 秒 1080p，大约 1 秒�
 ngm still examples/hello.tsx --time 1.5 -o hello.png
 ```
 
-在 Remotion 项目里（先 `npm install`），把 `npx remotion` 换成 `ngm`：
+已经有 Remotion 项目？先 `npm install`，再把 `npx remotion` 换成 `ngm`：
 
 | Remotion | ngm |
 |---|---|
@@ -122,14 +140,14 @@ ngm 找入口文件的方式和 Remotion 一样（`package.json` 的 scripts、`
 npx skills add kadaliao/ngm
 ```
 
-这条命令把 [ngm 的 skill](skills/ngm/SKILL.md) 装给 Claude Code、Codex、Cursor 等 agent。片子照 Remotion 自己的指南写，其余的由这份 skill 告诉 agent：用哪些命令；每写完一个场景先渲一帧看一眼（0.2 秒）再往下写；遇到 ngm 会停下的少数写法该换成什么。报错会指出是哪个属性、哪个值、哪个元素，agent 自己就能改。
+这条命令把 [ngm 的 skill](skills/ngm/SKILL.md) 装给 Claude Code、Codex、Cursor 等 agent。片子用 React 和 CSS 写，帧接口是 agent 本来就会的那套，其余的由这份 skill 告诉 agent：用哪些命令；每写完一个场景先渲一帧看一眼（0.2 秒）再往下写；遇到 ngm 会停下的少数写法该换成什么。报错会指出是哪个属性、哪个值、哪个元素，agent 自己就能改。
 
 ## 暂不支持
 
 - **只支持 Apple 芯片的 macOS**，只输出 **H.264 MP4**（带 AAC 音频）。
 - 下面这些还画不了，遇到时渲染会停下并报错：float、多栏布局、断词连字符、CSS 动画（`@keyframes`）、CSS 计数器、`subgrid`；读回
   canvas 像素；WebGL 和 three.js、Lottie。
-- `@remotion/*` 包里只支持 `@remotion/transitions`、`@remotion/google-fonts` 和 `@remotion/fonts`（ngm 自己实现的版本，见下文），导入其他的会报错。现有项目大多卡在这里：2026 年 12 月试了 30 个公开的 Remotion 项目（每个渲两帧），12 个原样能渲，其余的多数导入了 `paths`、`three`、`media-utils`、`noise` 等 ngm 没有的包。
+- ngm 保留 Remotion 的核心 API，不跟 Remotion 的其余部分：`@remotion/*` 包里只有 `@remotion/transitions`、`@remotion/google-fonts` 和 `@remotion/fonts`（ngm 自己实现的版本，见下文），也不会再加别的，导入其他的会报错。现有的 Remotion 项目大多卡在这里：2026 年 12 月试了 30 个公开项目（每个渲两帧），12 个原样能渲，其余的多数导入了 `paths`、`three`、`media-utils`、`noise` 等 ngm 没有的包。
 - WebM、MKV、Ogg、Opus、FLAC 文件需要装 ffmpeg（`brew install ffmpeg`）。MP4、MOV、M4A、MP3、WAV、AAC 不需要。
 
 ngm 从不运行 Remotion 的代码。Remotion 和它的 `@remotion/*` 包用的是 Remotion
@@ -161,7 +179,7 @@ License，不是开源许可证。`"remotion"` 和上面三个包解析到的都
 | [给 AI agent 的 skill](skills/ngm/SKILL.md)（英文） | 用 ngm 渲染和检查视频，以及会让渲染停下的写法该换成什么 |
 | [支持范围](docs/support.zh-CN.md) | CSS、SVG、canvas 和媒体的逐项细节，每项对应的测试，以及哪些情况会中止渲染 |
 | [性能对比](docs/benchmark.zh-CN.md) | 和 Remotion 比速度、CPU、内存、画质；怎么测的；怎么自己跑 |
-| [开发说明](docs/DEVELOPING.zh-CN.md) | 代码结构、构建、和 Remotion 对照检查 |
+| [开发说明](docs/DEVELOPING.zh-CN.md) | 代码结构、构建、和 Chromium 对照检查 |
 
 英文版：[Guide](docs/guide.md) · [What's supported](docs/support.md) ·
 [Benchmark](docs/benchmark.md) · [Developing](docs/DEVELOPING.md)。

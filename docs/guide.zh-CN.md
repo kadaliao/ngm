@@ -5,6 +5,8 @@
 这里讲怎么安装、怎么运行 ngm，以及合成里能用哪些东西。CSS、SVG 和 canvas
 各项功能的细节见[支持范围](support.zh-CN.md)。
 
+视频就是 React 组件，像网页一样用 CSS 排版上色、用 SVG 和 canvas 作图，每一帧是帧号的函数。帧接口（`useCurrentFrame`、`interpolate`、`spring`、`<Sequence>`、`<Composition>`……）就是 Remotion 的核心 API，从 `"ngm"` 导入（写 `"remotion"` 也一样，是同一个模块）：人和 agent 本来就会写。除此之外 ngm 不跟 Remotion。
+
 - [安装](#安装)
 - [命令](#命令)
 - [从 Remotion 迁移](#从-remotion-迁移)
@@ -121,8 +123,8 @@ Remotion 项目不用改就能用 ngm 渲染，只要用到的东西 ngm 都支�
   的 paths 不靠它们也能用。
 - **`remotion` 是 ngm 自己实现的。** ngm 从不运行 Remotion 的代码（Remotion
   的许可证不是开源许可证）。`"remotion"`、`@remotion/transitions`、`@remotion/google-fonts` 和
-  `@remotion/fonts` 都解析到 ngm 根据 Remotion 公开文档自己写的版本，即使项目里装了原包也一样。其他
-  `@remotion/*` 包（`media-utils`、`paths`、`shapes`、`three`、`lottie`……）一律报错；从 `"remotion"`
+  `@remotion/fonts` 都解析到 ngm 根据 Remotion 公开文档自己写的版本，即使项目里装了原包也一样。ngm 保留 Remotion 的核心 API，不再往下跟：其他
+  `@remotion/*` 包（`media-utils`、`paths`、`shapes`、`three`、`lottie`……）一律报错，也不会再加；从 `"remotion"`
   导入 ngm 没有的名字也会报错（[清单见这里](#可以导入什么)）。
 - **页面就是 Remotion 的页面。** 合成的子元素和在 Remotion 里一样排布：放在一个和视频一样大的纵向
   flex 容器里，作为 flex 项目（`<Sequence>` 的子元素则横向排，和 Remotion 一致）。盒子默认 `border-box`，和 Remotion 的页面一致。通用字体族用的是
@@ -134,22 +136,22 @@ Remotion 项目不用改就能用 ngm 渲染，只要用到的东西 ngm 都支�
 
 ## 和 AI agent 一起用
 
-会写 Remotion 视频的 agent，可以用 ngm 来渲染和检查。[ngm 的 skill](../skills/ngm/SKILL.md)（英文）告诉它怎么做：
+agent 可以给 ngm 写视频，再用它渲染和检查。[ngm 的 skill](../skills/ngm/SKILL.md)（英文）告诉它怎么做：
 
 ```sh
 npx skills add kadaliao/ngm     # 装给 Claude Code、Codex、Cursor 等
 ```
 
 里面有命令；有让 ngm 对 agent 真正有用的那个习惯（每写完一个场景，用 `ngm still` 渲一帧，0.2
-秒，看过图再往下写）；还有[会让渲染停下](support.zh-CN.md#哪些情况会停下渲染)的写法该换成什么。片子本身照
-Remotion 自己的指南写：它的官方 skills 教 agent 写的东西（`Interactive`、时间属性、在 CSS
-值之间 `interpolate()`、`@remotion/transitions`），ngm 都能渲。
+秒，看过图再往下写）；还有[会让渲染停下](support.zh-CN.md#哪些情况会停下渲染)的写法该换成什么。片子本身就是 React 和 CSS，
+帧接口是 agent 本来就会的那套；Remotion 官方 skills 教 agent 写的东西（`Interactive`、时间属性、在 CSS
+值之间 `interpolate()`、`@remotion/transitions`），ngm 也都能渲。
 
 ## 可以导入什么
 
 | 模块 | |
 |---|---|
-| `"remotion"`、`"ngm"` | `useCurrentFrame`、`useVideoConfig`、`interpolate`、`interpolateColors`、`spring`、`measureSpring`、`Easing`、`random`、`AbsoluteFill`、`Sequence`、`Series`、`Loop`、`Freeze`、`Track`、`Interactive`、`Img`、`Video`、`OffthreadVideo`、`Audio`、`staticFile`（`public/` 里的文件）、`registerRoot`、`Composition`（支持 `calculateMetadata` 和 `lazyComponent`）、`Still`、`Folder`、`getInputProps`、`delayRender`、`continueRender`、`cancelRender`、`useDelayRender`、`getRemotionEnvironment`、`useRemotionEnvironment`、`prefetch`、`VERSION`（项目里安装的 `remotion` 的版本） |
+| `"ngm"`（写 `"remotion"` 也一样） | `useCurrentFrame`、`useVideoConfig`、`interpolate`、`interpolateColors`、`spring`、`measureSpring`、`Easing`、`random`、`AbsoluteFill`、`Sequence`、`Series`、`Loop`、`Freeze`、`Track`、`Interactive`、`Img`、`Video`、`OffthreadVideo`、`Audio`、`staticFile`（`public/` 里的文件）、`registerRoot`、`Composition`（支持 `calculateMetadata` 和 `lazyComponent`）、`Still`、`Folder`、`getInputProps`、`delayRender`、`continueRender`、`cancelRender`、`useDelayRender`、`getRemotionEnvironment`、`useRemotionEnvironment`、`prefetch`、`VERSION`（项目里安装的 `remotion` 的版本） |
 | `"@remotion/transitions"` | `TransitionSeries`（`.Sequence`、`.Transition`、`.Overlay`）、`linearTiming`、`springTiming`、`useTransitionProgress`；也可以用自己写的 timing 和 presentation |
 | `"@remotion/transitions/<name>"` | 转场效果 `fade`、`slide`、`wipe`、`flip`、`clock-wipe`（导出 `clockWipe`）、`iris`、`none` |
 | `"@remotion/google-fonts/<Name>"` | `loadFont`、`loadVariableFont`、`fontFamily`、`getInfo`；`getAvailableFonts` 从 `"@remotion/google-fonts"` 导入 |
