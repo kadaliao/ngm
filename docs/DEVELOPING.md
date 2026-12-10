@@ -459,6 +459,16 @@ machine are noise: look at `uptime` first.
   `remotion`, else remotion.config's `setEntryPoint`, else the usual.
 - **Module paths are cleaned** (`npm::clean`) so a file imported two ways
   is one module.
+- **Names imported from a package's index load only their modules**
+  (`script/barrel.rs`), as bundlers do where the package says
+  `"sideEffects": false`: the project's own `import { Check } from
+  "lucide-react"` becomes an import of a module that re-exports `Check`
+  from the file the index has it from. QuickJS loads what it is given,
+  and lucide's index is 3,700 modules, loaded by every instance (the
+  metadata's, then each drawing thread's): a still of bench/tailwind
+  took 0.9 s, 0.7 of it that; now 0.2. A name the index gets only
+  through `export *`, a default or namespace import, a package with
+  side effects or one that is CommonJS load the index as written.
 - **Remotion's chrome-headless-shell has no `--screenshot`.** To look at
   the preview page headlessly, use the DevTools protocol
   (`--remote-debugging-port`, `Page.captureScreenshot`).

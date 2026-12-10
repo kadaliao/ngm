@@ -472,6 +472,12 @@ pub fn version(from: &Path, name: &str) -> Option<String> {
     pkg.get("version")?.as_str().map(str::to_string)
 }
 
+/// Whether the package `file` is in says it has no side effects
+/// (`"sideEffects": false` in its package.json).
+pub fn side_effect_free(file: &Path) -> bool {
+    package_root(file).and_then(|root| read_json(&root.join("package.json"))).is_some_and(|p| p.get("sideEffects") == Some(&Value::Bool(false)))
+}
+
 /// Whether a .js file is a CommonJS one: by its extension, its package's
 /// `type`, then by looking for import and export statements.
 pub fn is_commonjs(path: &Path, source: &str) -> bool {

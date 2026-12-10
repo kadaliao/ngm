@@ -14,6 +14,7 @@
 //! - CSS files, which become the page's style sheets (Tailwind's included,
 //!   see `styles`), and pictures, fonts and JSON.
 
+mod barrel;
 mod npm;
 pub(crate) mod styles;
 mod tailwind;
@@ -509,6 +510,7 @@ fn compile(path: &Path, source: &str, version: Option<&str>) -> Result<(String, 
         return Err(format!("{}: {}", path.display(), e.clone().with_source_code(source.to_string())));
     }
     check_remotion_imports(path, source, &program, version)?;
+    barrel::narrow(path, &allocator, &mut program);
     let options = CodegenOptions { source_map_path: Some(path.to_path_buf()), ..CodegenOptions::default() };
     let out = Codegen::new().with_options(options).build(&program);
     let mut map: Vec<[u32; 4]> = out.map.map(|m| m.get_tokens().map(|t| [t.get_dst_line(), t.get_dst_col(), t.get_src_line(), t.get_src_col()]).collect()).unwrap_or_default();
@@ -533,6 +535,9 @@ fn import_error(message: String) -> String {
 
 impl Resolver for Modules {
     fn resolve<'js>(&mut self, _ctx: &Ctx<'js>, base: &str, name: &str, _attributes: Option<ImportAttributes<'js>>) -> rquickjs::Result<String> {
+        if name.starts_with(barrel::PREFIX) {
+            return Ok(name.to_string());
+        }
         resolve_name(base, name, npm::Kind::Import).map_err(|e| {
             import_error(format!("{base}: import {name:?}: {e}"));
             rquickjs::Error::new_resolving_message(base, name, e)
@@ -549,6 +554,7 @@ impl Loader for Modules {
                 None => s,
             },
             Some(s) => s,
+            None if name.starts_with(barrel::PREFIX) => barrel::module(name).map_err(|e| rquickjs::Error::new_loading_message(name, import_error(e)))?,
             None => {
                 let path = Path::new(name);
                 let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -1890,6 +1896,61 @@ mod tests {
         write(&dir, "src/missing.tsx", r#"import { x } from "@/nowhere"; export const y = x;"#);
         let e = find_name(&dir.join("src/missing.tsx").to_string_lossy(), "@/nowhere", npm::Kind::Import).unwrap_err();
         assert!(e.contains("alias") && e.contains("nowhere"), "{e}");
+    }
+
+    #[test]
+    fn names_from_an_index_load_only_their_modules() {
+        let dir = temp("barrel");
+        // Two packages with the same index of re-exports, one of which
+        // throws when it is all loaded; only the first says it has no side
+        // effects.
+        for (name, free) in [("icons", true), ("loud", false)] {
+            let pkg = dir.join("node_modules").join(name);
+            std::fs::create_dir_all(pkg.join("dist/icons")).unwrap();
+            write(&pkg, "package.json", &format!(r#"{{ "name": "{name}", "type": "module", "module": "./dist/index.js", "sideEffects": {} }}"#, !free));
+            write(&pkg, "dist/index.js", r#"import * as all from "./icons/all.js";
+                export { all as icons };
+                export { default as Check, default as CheckIcon } from "./icons/check.js";
+                export { default as Boom } from "./icons/boom.js";
+                export * as Parts from "./icons/parts.js";
+                export * from "./icons/parts.js";"#);
+            write(&pkg, "dist/icons/check.js", r#"export default "check";"#);
+            write(&pkg, "dist/icons/boom.js", r#"throw new Error("loaded the whole index"); export default "boom";"#);
+            write(&pkg, "dist/icons/parts.js", r#"export const part = "part";"#);
+            write(&pkg, "dist/icons/all.js", r#"export const count = 3;"#);
+        }
+        let path = write(
+            &dir,
+            "index.tsx",
+            r##"import { composition } from "ngm";
+            import { Check, CheckIcon, Parts, icons } from "icons";
+            import Plain from "icons/dist/icons/check.js";
+            const C = () => <div>{Check} {String(Check === CheckIcon && Check === Plain)} {Parts.part} {icons.count}</div>;
+            export default composition({ component: C, width: 8, height: 8, fps: 30, durationInFrames: 1 });"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(None, None).unwrap();
+        let Frame::Dom(dom) = instance.frame(0).unwrap() else { panic!() };
+        let json = serde_json::to_string(&dom).unwrap();
+        assert!(json.contains(r#""check"," ","true"," ","part"," ","3""#), "{json}");
+        // A name only an `export *` has, or a package with side effects,
+        // loads the index as written.
+        for (name, import) in [("star", r#"import { part } from "icons";"#), ("loud", r#"import { Check as part } from "loud";"#)] {
+            let path = write(
+                &dir,
+                &format!("{name}.tsx"),
+                &format!(
+                    r##"import {{ composition }} from "ngm";
+                    {import}
+                    const C = () => <div>{{part}}</div>;
+                    export default composition({{ component: C, width: 8, height: 8, fps: 30, durationInFrames: 1 }});"##
+                ),
+            );
+            let script = Script::load(&path).unwrap();
+            let e = Instance::new(&script).err().unwrap_or_default();
+            assert!(e.contains("loaded the whole index"), "{name}: {e}");
+        }
     }
 
     #[test]
