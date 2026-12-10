@@ -74,6 +74,7 @@ In a Remotion project, the entry can be left out:
 | `npx remotion still MyComp --frame=30` | `ngm still MyComp --frame 30` (to `out/MyComp.png`) |
 | `npx remotion render MyComp out.mov --codec=prores --prores-profile=4444 --pixel-format=yuva444p10le --image-format=png` (transparent) | `ngm render MyComp out.mov --transparent` |
 | `npx remotion render MyComp frames --sequence` | `ngm render MyComp frames/` (a PNG a frame) |
+| `npx remotion render MyComp out.gif --codec=gif` | `ngm render MyComp out.gif` |
 | `npx remotion studio` | `ngm preview` |
 
 - The entry file is named first: `ngm render video.tsx` or `ngm render
@@ -82,12 +83,13 @@ In a Remotion project, the entry can be left out:
   `src/index.ts`). Without an id, the first composition is rendered.
 - `ngm still` also takes `--time SECONDS`, and `-o PATH` for where the
   picture goes.
-- The output's path says what it is: `.mp4` is H.264, `.mov` ProRes, a
-  path ending in `/` a folder of PNG frames. For an overlay (a lower
-  third, a title over footage), leave the background out of the
-  composition and render with `--transparent` to a `.mov` (ProRes 4444
-  with alpha) or PNG frames; an `.mp4` can't be transparent. Not HEVC,
-  WebM or GIF: render an MP4 and convert it if the user needs one.
+- The output's path says what it is: `.mp4` is H.264 (HEVC with
+  `--codec hevc`), `.mov` ProRes, `.gif` a GIF, a path ending in `/` a
+  folder of PNG frames. For an overlay (a lower third, a title over
+  footage), leave the background out of the composition and render with
+  `--transparent`: to a `.mov` (ProRes 4444) for editing, an `.mp4` with
+  `--codec hevc` for Safari, or PNG frames. Not WebM: render PNG frames
+  and convert them if the user needs one.
 - `ngm` (and `remotion`, the same), `@remotion/transitions`,
   `@remotion/google-fonts`, `@remotion/fonts` and `react` are built into
   ngm. Other npm packages come

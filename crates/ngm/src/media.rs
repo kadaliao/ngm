@@ -282,6 +282,18 @@ fn turned(w: usize, h: usize, turns: u8, pixel: impl Fn(usize, usize) -> [u8; 4]
     (out, ow as u32, oh as u32)
 }
 
+/// Premultiplied RGBA made straight, rounded.
+fn unpremultiply(rgba: &mut [u8]) {
+    for p in rgba.chunks_exact_mut(4) {
+        let a = p[3] as u32;
+        if a != 0 && a != 255 {
+            for c in &mut p[..3] {
+                *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+}
+
 /// BGRA rows to RGBA, turned `turns` quarter turns clockwise.
 fn to_rgba(src: &[u8], stride: usize, w: usize, h: usize, turns: u8) -> (Vec<u8>, u32, u32) {
     turned(w, h, turns, |x, y| {
@@ -715,6 +727,18 @@ mod av {
             yuv::Shown::core_video(m.as_deref(), p.as_deref(), t.as_deref(), full).ok_or_else(|| format!("a frame in colors ngm doesn't show as Chromium does (matrix {m:?}, primaries {p:?}, transfer {t:?})"))
         }
 
+        /// Whether a frame's alpha is premultiplied (VideoToolbox says so
+        /// where it is, as for HEVC with alpha written that way).
+        unsafe fn premultiplied(img: *mut c_void) -> bool {
+            unsafe {
+                let v = CVBufferCopyAttachment(img, &NSString::from_str("AlphaChannelMode"), std::ptr::null_mut());
+                Retained::from_raw(v).is_some_and(|v| {
+                    let t: Retained<NSString> = msg_send![&*v, description];
+                    t.to_string() == "PremultipliedAlpha"
+                })
+            }
+        }
+
         /// Where the reader is: the time of the frame it holds.
         pub fn position(&self) -> f64 {
             self.held.as_ref().map_or(self.from, |(t, _)| *t)
@@ -792,7 +816,13 @@ mod av {
                     (Making::Decoder, b"BGRA") => {
                         let stride = CVPixelBufferGetBytesPerRow(img);
                         let src = std::slice::from_raw_parts(CVPixelBufferGetBaseAddress(img), stride * h);
-                        Ok(to_rgba(src, stride, w, h, self.turns))
+                        let (mut rgba, ow, oh) = to_rgba(src, stride, w, h, self.turns);
+                        // HEVC with alpha is premultiplied as Apple's tools
+                        // (and ngm) write it; a frame is straight.
+                        if Reader::premultiplied(img) {
+                            unpremultiply(&mut rgba);
+                        }
+                        Ok((rgba, ow, oh))
                     }
                     _ => Err(format!("AVFoundation gave frames as {}", String::from_utf8_lossy(&format))),
                 };

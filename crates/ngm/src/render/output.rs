@@ -84,6 +84,14 @@ fn fs_bgra(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let p = vec2u(pos.xy);
     return vec4f(pixel(p), textureLoad(src, p, 0).a);
 }
+
+// The same, premultiplied.
+@fragment
+fn fs_bgra_premultiplied(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    let p = vec2u(pos.xy);
+    let a = textureLoad(src, p, 0).a;
+    return vec4f(pixel(p) * a, a);
+}
 "#;
 
 const I420_WGSL: &str = r#"
@@ -156,6 +164,7 @@ pub struct Output {
     y: wgpu::RenderPipeline,
     uv: wgpu::RenderPipeline,
     bgra: wgpu::RenderPipeline,
+    bgra_premultiplied: wgpu::RenderPipeline,
     i420: wgpu::ComputePipeline,
     i420_bind: wgpu::BindGroup,
     /// Planar I420 bytes, for copying into a readback buffer.
@@ -221,6 +230,7 @@ impl Output {
         let y = pipeline("fs_y", wgpu::TextureFormat::R8Unorm);
         let uv = pipeline("fs_uv", wgpu::TextureFormat::Rg8Unorm);
         let bgra = pipeline("fs_bgra", wgpu::TextureFormat::Bgra8Unorm);
+        let bgra_premultiplied = pipeline("fs_bgra_premultiplied", wgpu::TextureFormat::Bgra8Unorm);
         let nv12_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("nv12"),
             layout: &nv12_layout,
@@ -283,7 +293,7 @@ impl Output {
                 wgpu::BindGroupEntry { binding: 2, resource: rgba_buffer.as_entire_binding() },
             ],
         });
-        Output { width, height, finish, look, nv12_bind, y, uv, bgra, i420, i420_bind, i420_buffer, rgba, rgba_bind, rgba_buffer }
+        Output { width, height, finish, look, nv12_bind, y, uv, bgra, bgra_premultiplied, i420, i420_bind, i420_buffer, rgba, rgba_bind, rgba_buffer }
     }
 
     /// The bytes of an I420 frame's rows: the width up to a multiple of 8,
@@ -310,9 +320,10 @@ impl Output {
         self.passes(encoder, &[(&self.y, y), (&self.uv, uv)]);
     }
 
-    /// The finished frame into a BGRA texture, alpha and all.
-    pub fn bgra(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
-        self.passes(encoder, &[(&self.bgra, target)]);
+    /// The finished frame into a BGRA texture, alpha and all, its colors
+    /// straight or `premultiplied`.
+    pub fn bgra(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, premultiplied: bool) {
+        self.passes(encoder, &[(if premultiplied { &self.bgra_premultiplied } else { &self.bgra }, target)]);
     }
 
     fn passes(&self, encoder: &mut wgpu::CommandEncoder, passes: &[(&wgpu::RenderPipeline, &wgpu::TextureView)]) {

@@ -1,5 +1,6 @@
 //! A VideoToolbox session that takes IOSurface-backed pixel buffers (NV12
-//! for H.264, BGRA for ProRes) and hands each encoded frame to a sink.
+//! for H.264 and HEVC, BGRA where alpha is kept and for ProRes) and hands
+//! each encoded frame to a sink.
 
 use std::ffi::c_void;
 use std::sync::Mutex;
@@ -11,6 +12,9 @@ use super::mp4::Description;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Codec {
     H264,
+    Hevc,
+    /// HEVC with alpha (premultiplied), as Safari plays it.
+    HevcAlpha,
     /// ProRes 422 HQ, for a `.mov` without alpha.
     ProRes422,
     /// ProRes 4444, alpha kept (straight, not premultiplied).
@@ -21,14 +25,44 @@ impl Codec {
     /// The pixel buffers it takes.
     pub fn pixels(self) -> u32 {
         match self {
-            Codec::H264 => PIXEL_NV12_VIDEO,
-            Codec::ProRes422 | Codec::ProRes4444 => PIXEL_BGRA,
+            Codec::H264 | Codec::Hevc => PIXEL_NV12_VIDEO,
+            Codec::HevcAlpha | Codec::ProRes422 | Codec::ProRes4444 => PIXEL_BGRA,
         }
+    }
+
+    /// Whether it keeps the frame's alpha.
+    pub fn alpha(self) -> bool {
+        matches!(self, Codec::HevcAlpha | Codec::ProRes4444)
+    }
+
+    /// Whether its colors are premultiplied by alpha: where chroma is
+    /// shared by four pixels (HEVC's 4:2:0), a transparent pixel's color
+    /// would bleed into its neighbors' if they weren't.
+    pub fn premultiplied(self) -> bool {
+        self == Codec::HevcAlpha
+    }
+
+    fn alpha_mode(self) -> (CFStringRef, CFStringRef) {
+        unsafe {
+            if self.premultiplied() {
+                (kVTAlphaChannelMode_PremultipliedAlpha, kCVImageBufferAlphaChannelMode_PremultipliedAlpha)
+            } else {
+                (kVTAlphaChannelMode_StraightAlpha, kCVImageBufferAlphaChannelMode_StraightAlpha)
+            }
+        }
+    }
+
+    /// Whether frames depend on others (and are cut into chunks that
+    /// start on a keyframe).
+    fn temporal(self) -> bool {
+        matches!(self, Codec::H264 | Codec::Hevc | Codec::HevcAlpha)
     }
 }
 
 pub struct Settings {
     pub codec: Codec,
+    /// The sample description is for an ISO file (MP4), not QuickTime.
+    pub iso: bool,
     pub width: u32,
     pub height: u32,
     /// Frames a second, as a ratio.
@@ -58,7 +92,8 @@ struct Output {
     error: Option<String>,
     scratch: Vec<u8>,
     codec: Codec,
-    /// The format description last described (ProRes).
+    iso: bool,
+    /// The format description last described (all but H.264).
     described: usize,
 }
 
@@ -77,7 +112,7 @@ unsafe impl Sync for Session {}
 impl Session {
     pub fn new(settings: &Settings) -> Result<Session, String> {
         let codec = settings.codec;
-        let output = Box::new(Mutex::new(Output { sink: None, frames: 0, error: None, scratch: Vec::new(), codec, described: 0 }));
+        let output = Box::new(Mutex::new(Output { sink: None, frames: 0, error: None, scratch: Vec::new(), codec, iso: settings.iso, described: 0 }));
         let spec = Dict::new();
         let attrs = Dict::new();
         let surface_props = Dict::new();
@@ -85,7 +120,7 @@ impl Session {
         let status = unsafe {
             // ProRes is in hardware on some chips only (M1 Pro and up,
             // M2 and up); elsewhere VideoToolbox's own encoder does it.
-            if codec == Codec::H264 {
+            if codec.temporal() {
                 spec.set_bool(kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder, true);
             }
             attrs.set_i64(kCVPixelBufferPixelFormatTypeKey, codec.pixels() as i64);
@@ -99,6 +134,8 @@ impl Session {
                 settings.height as i32,
                 match codec {
                     Codec::H264 => CODEC_H264,
+                    Codec::Hevc => CODEC_HEVC,
+                    Codec::HevcAlpha => CODEC_HEVC_ALPHA,
                     Codec::ProRes422 => CODEC_PRORES_422_HQ,
                     Codec::ProRes4444 => CODEC_PRORES_4444,
                 },
@@ -122,9 +159,13 @@ impl Session {
         };
         unsafe {
             set(kVTCompressionPropertyKey_RealTime, boolean(false), "RealTime")?;
-            if codec == Codec::H264 {
+            if codec.temporal() {
                 set(kVTCompressionPropertyKey_AllowFrameReordering, boolean(false), "AllowFrameReordering")?;
-                set(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel, "ProfileLevel")?;
+            }
+            match codec {
+                Codec::H264 => set(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel, "ProfileLevel")?,
+                Codec::Hevc | Codec::HevcAlpha => set(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_HEVC_Main_AutoLevel, "ProfileLevel")?,
+                _ => {}
             }
             let n = number_i64((settings.rate.0 as f64 / settings.rate.1 as f64).round() as i64);
             // Advisory: some encoders ignore it.
@@ -133,18 +174,22 @@ impl Session {
             set(kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2, "ColorPrimaries")?;
             set(kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_ITU_R_709_2, "TransferFunction")?;
             set(kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2, "YCbCrMatrix")?;
-            match codec {
-                Codec::H264 => {
-                    let n = number_i64(settings.keyframe_interval as i64);
-                    set(kVTCompressionPropertyKey_MaxKeyFrameInterval, n, "MaxKeyFrameInterval")?;
-                    CFRelease(n);
-                    let n = number_i64(settings.bitrate);
-                    set(kVTCompressionPropertyKey_AverageBitRate, n, "AverageBitRate")?;
-                    CFRelease(n);
-                }
-                // Without it the encoder takes the pixels as premultiplied.
-                Codec::ProRes4444 => set(kVTCompressionPropertyKey_AlphaChannelMode, kVTAlphaChannelMode_StraightAlpha, "AlphaChannelMode")?,
-                Codec::ProRes422 => {}
+            if codec.temporal() {
+                let n = number_i64(settings.keyframe_interval as i64);
+                set(kVTCompressionPropertyKey_MaxKeyFrameInterval, n, "MaxKeyFrameInterval")?;
+                CFRelease(n);
+                let n = number_i64(settings.bitrate);
+                set(kVTCompressionPropertyKey_AverageBitRate, n, "AverageBitRate")?;
+                CFRelease(n);
+            }
+            if codec.alpha() {
+                set(kVTCompressionPropertyKey_AlphaChannelMode, codec.alpha_mode().0, "AlphaChannelMode")?;
+            }
+            if codec == Codec::HevcAlpha {
+                // Edges of soft shadows and glows band at the default.
+                let q = number_f64(0.9);
+                set(kVTCompressionPropertyKey_TargetQualityForAlpha, q, "TargetQualityForAlpha")?;
+                CFRelease(q);
             }
             let status = VTCompressionSessionPrepareToEncodeFrames(raw);
             if status != 0 {
@@ -182,8 +227,8 @@ impl Session {
             ] {
                 CVBufferSetAttachment(buffer, key, value, kCVAttachmentMode_ShouldPropagate);
             }
-            if self.codec == Codec::ProRes4444 {
-                CVBufferSetAttachment(buffer, kCVImageBufferAlphaChannelModeKey, kCVImageBufferAlphaChannelMode_StraightAlpha, kCVAttachmentMode_ShouldPropagate);
+            if self.codec.alpha() {
+                CVBufferSetAttachment(buffer, kCVImageBufferAlphaChannelModeKey, self.codec.alpha_mode().1, kCVAttachmentMode_ShouldPropagate);
             }
         }
         Ok(buffer)
@@ -272,11 +317,11 @@ unsafe fn hand_over(out: &mut Output, sample: CMSampleBufferRef) -> Result<(), S
             let desc = unsafe { CMSampleBufferGetFormatDescription(sample) };
             let description = if desc as usize != out.described {
                 out.described = desc as usize;
-                Some(Description::Entry(unsafe { sample_description(desc)? }))
+                Some(Description::Entry(unsafe { sample_description(desc, out.iso)? }))
             } else {
                 None
             };
-            (true, description)
+            (unsafe { is_sync(sample) }, description)
         };
         let sink = out.sink.as_mut().ok_or("the session has no sink")?;
         sink(EncodedFrame { index, data: &data, sync, description })
@@ -288,15 +333,7 @@ unsafe fn hand_over(out: &mut Output, sample: CMSampleBufferRef) -> Result<(), S
 /// Reads an encoded sample: sync flag, parameter sets, and its AVCC data into `scratch`.
 unsafe fn read_sample(sample: CMSampleBufferRef, scratch: &mut Vec<u8>) -> Result<(bool, Vec<Vec<u8>>, usize), String> {
     unsafe {
-        let mut sync = true;
-        let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, 0);
-        if !attachments.is_null() && CFArrayGetCount(attachments) > 0 {
-            let dict = CFArrayGetValueAtIndex(attachments, 0);
-            let not_sync = CFDictionaryGetValue(dict, kCMSampleAttachmentKey_NotSync);
-            if !not_sync.is_null() && not_sync == kCFBooleanTrue {
-                sync = false;
-            }
-        }
+        let sync = is_sync(sample);
         let desc = CMSampleBufferGetFormatDescription(sample);
         let get = CMVideoFormatDescriptionGetH264ParameterSetAtIndex;
         let mut count = 0usize;
@@ -322,6 +359,19 @@ unsafe fn read_sample(sample: CMSampleBufferRef, scratch: &mut Vec<u8>) -> Resul
     }
 }
 
+/// Whether the sample is a sync frame (not marked as not one).
+unsafe fn is_sync(sample: CMSampleBufferRef) -> bool {
+    unsafe {
+        let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, 0);
+        if !attachments.is_null() && CFArrayGetCount(attachments) > 0 {
+            let dict = CFArrayGetValueAtIndex(attachments, 0);
+            let not_sync = CFDictionaryGetValue(dict, kCMSampleAttachmentKey_NotSync);
+            return not_sync.is_null() || not_sync != kCFBooleanTrue;
+        }
+        true
+    }
+}
+
 /// The sample's bytes, into `scratch`.
 unsafe fn copy_data(sample: CMSampleBufferRef, scratch: &mut Vec<u8>) -> Result<(), String> {
     unsafe {
@@ -336,13 +386,15 @@ unsafe fn copy_data(sample: CMSampleBufferRef, scratch: &mut Vec<u8>) -> Result<
     }
 }
 
-/// A QuickTime sample description of the format, as CoreMedia writes it
-/// (its extensions too: color, field order, pixel aspect), with its data
-/// reference index the file's first.
-unsafe fn sample_description(desc: CMFormatDescriptionRef) -> Result<Vec<u8>, String> {
+/// A QuickTime (or with `iso`, an MP4) sample description of the format,
+/// as CoreMedia writes it (its extensions too: the codec's configuration,
+/// color, field order, pixel aspect), with its data reference index the
+/// file's first.
+unsafe fn sample_description(desc: CMFormatDescriptionRef, iso: bool) -> Result<Vec<u8>, String> {
     unsafe {
         let mut block: CMBlockBufferRef = std::ptr::null_mut();
-        let status = CMVideoFormatDescriptionCopyAsBigEndianImageDescriptionBlockBuffer(std::ptr::null(), desc, kCFStringEncodingUTF8, std::ptr::null(), &mut block);
+        let flavor = if iso { kCMImageDescriptionFlavor_ISOFamily } else { std::ptr::null() };
+        let status = CMVideoFormatDescriptionCopyAsBigEndianImageDescriptionBlockBuffer(std::ptr::null(), desc, kCFStringEncodingUTF8, flavor, &mut block);
         if status != 0 || block.is_null() {
             return Err(format!("describing the video failed: {status}"));
         }

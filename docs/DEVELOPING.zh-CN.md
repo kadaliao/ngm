@@ -70,7 +70,8 @@ crates/ngm/src/
                      以及颜色矩阵、合并在它上面得到的结果
   render/            Vello 绘制、特效层（compute）、输出（YUV）
   encode/            pipeline.rs（线程、分块、VT+x264 混合编码、
-                     PNG 帧、预览）、vt.rs（H.264、ProRes）、x264.rs、
+                     PNG 帧、GIF、预览）、vt.rs（H.264、HEVC、ProRes）、
+                     x264.rs、
                      mp4.rs（MP4 和 QuickTime 封装）、audio.rs（混音）、
                      aac.rs（AudioToolbox）
   preview.rs .html   `ngm preview`：只用 std 的 HTTP 服务器和页面

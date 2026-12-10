@@ -288,6 +288,7 @@ impl State {
                     let settings = Settings {
                         out: out.clone(),
                         codec: crate::encode::vt::Codec::H264,
+                        container: crate::encode::mp4::Container::Mp4,
                         workers: 2,
                         vt: true,
                         x264: cfg!(feature = "x264"),

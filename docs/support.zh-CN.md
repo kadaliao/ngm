@@ -108,7 +108,7 @@
 
 见[指南](guide.zh-CN.md#视频和声音)：`<Video>`、`<OffthreadVideo>` 和 `<Audio>`，颜色和混音都和 Remotion 一致。
 
-ngm 能写出的格式（见[输出](guide.zh-CN.md#输出)）：H.264 MP4、ProRes `.mov`（加 `--transparent` 时是带 alpha 的 4444）、PNG 帧、PNG 静帧；声音都是 AAC。HEVC、VP8 或 VP9（WebM）、GIF 和单独的音频还不能写：路径或 `--codec` 要求这些时会报错。
+ngm 能写出的格式（见[输出](guide.zh-CN.md#输出)）：MP4 里的 H.264 或 HEVC，`.mov` 里的 ProRes 或 HEVC，GIF，PNG 帧和静帧；声音都是 AAC。加 `--transparent` 时：ProRes 4444、带 alpha 的 HEVC、GIF、PNG。VP8 或 VP9（WebM）、AV1 和单独的音频还不能写：路径或 `--codec` 要求这些时会报错。
 
 ## 哪些情况会停下渲染
 

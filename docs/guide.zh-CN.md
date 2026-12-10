@@ -48,7 +48,7 @@ x264 的 GPL 约束，见 [README](../README.zh-CN.md#许可证)）。
 ## 命令
 
 ```
-ngm render  [entry.tsx] [composition-id] [out.mp4 | out.mov | frames/] [options]
+ngm render  [entry.tsx] [composition-id] [out.mp4 | .mov | .gif | frames/] [options]
 ngm still   [entry.tsx] [composition-id] [out.png] [--frame N | --time SECONDS]
 ngm preview [entry.tsx] [composition-id] [--port N] [--open no]
 ```
@@ -73,6 +73,7 @@ ngm render Intro --props props.json          # ……或者从文件读
 ngm still Intro --frame 30                   # 一帧，存成 PNG
 ngm still Intro --time 1.5 -o cover.png
 ngm render Title title.mov --transparent     # 带 alpha 的 ProRes 4444
+ngm render Intro intro.gif                   # GIF 动图
 ngm render Intro frames/                     # 每帧一张 PNG
 ngm preview                                  # 在浏览器里打开预览页
 ```
@@ -86,36 +87,48 @@ ngm preview                                  # 在浏览器里打开预览页
 | `--frame N`、`--time SECONDS` | still | 取哪一帧（默认 0） |
 | `--exact` | 全部 | 颜色滤镜和渐变照 Chromium 的画法画，更慢（见下文） |
 | `--transparent` | render、still | 画在透明底上：不画背景，保留 alpha（见[输出](#输出)） |
-| `--encoder hybrid\|hardware\|x264` | render（MP4） | 由谁编码：两者同时（默认）、VideoToolbox，或 x264 |
-| `--crf N` | render（MP4） | x264 的画质（默认 18，越小越好） |
-| `--preset NAME` | render（MP4） | x264 的速度档（默认 `veryfast`） |
-| `--bitrate MBPS` | render（MP4） | 硬件编码器的码率（1080p30 默认 12，按尺寸和帧率换算） |
+| `--codec h264\|hevc\|prores` | render | 视频的编码，路径允许不止一种时用（见[输出](#输出)） |
+| `--encoder hybrid\|hardware\|x264` | render（H.264） | 由谁编码：两者同时（默认）、VideoToolbox，或 x264 |
+| `--crf N` | render（H.264） | x264 的画质（默认 18，越小越好） |
+| `--preset NAME` | render（H.264） | x264 的速度档（默认 `veryfast`） |
+| `--bitrate MBPS` | render（H.264、HEVC） | 硬件编码器的码率（1080p30 时 H.264 默认 12，HEVC 默认 8，按尺寸和帧率换算） |
 | `--workers N` | render | 画帧的线程数（默认 3） |
-| `--chunk N` | render（MP4、MOV） | 每段的帧数，每段从关键帧开始（默认 60） |
+| `--chunk N` | render（H.264、HEVC） | 每段的帧数，每段从关键帧开始（默认 60） |
 | `--port N` | preview | 端口（默认 3100，被占用就用下一个空闲的） |
 | `--open no` | preview | 只打印地址，不打开浏览器 |
 
 在终端里运行时，`render` 会显示已完成的帧数和预计剩余时间。任何偶数尺寸都能渲染（1080×1920
 也行），帧率也不限（29.97 也行）。奇数尺寸会报错停下，因为 H.264 的 4:2:0 色度放不下。
 
-### 输出
-
-`render` 写出什么，由路径决定：
-
-| 路径 | 内容 |
-|---|---|
-| `.mp4`（默认） | H.264，标记为 BT.709；合成里有声音时再带一条 AAC 音轨 |
-| `.mov` | ProRes 422 HQ，加 `--transparent` 时是 ProRes 4444，带 AAC 音频；用于在 Final Cut、Premiere、DaVinci Resolve 里剪辑 |
-| 文件夹（以 `/` 结尾的路径） | 每帧一张 PNG，从 `0000.png` 起，没有声音 |
-
-`--transparent` 把帧画在透明底上：不画合成的背景（没给就是黑色），页面没盖住的地方保持透明。要叠在素材上的字幕条、标题，照常写成一个不带背景的合成，渲染成 `.mov`（`ngm render Title title.mov --transparent`）或 PNG 帧；`ngm still --transparent` 也会在静帧里保留 alpha。alpha 是直通（straight）的，没有预乘；文件里写明了这一点，AVFoundation 和 ffmpeg 都按这个读（After Effects、DaVinci Resolve 之类的剪辑软件问起时，选 straight）。MP4 没有 alpha，和 `--transparent` 一起用会报错。`--codec h264`、`--codec prores` 和路径一致时照收，和 Remotion 的命令一样。
-
-ProRes 由 VideoToolbox 编码（M1 Pro、M2 及以上有硬件编码），文件很大：1080p30 一分钟，422 HQ 约 1.7 GB，4444 约 2.5 GB。PNG 帧比视频慢，压缩 PNG 占了大部分 CPU 时间。
-
 `--encoder hybrid` 把视频切成若干段，每段从关键帧开始；硬件编码器和 x264 谁空下来谁就接下一整段，最后由
 MP4 写入器按顺序拼回去。通常这样最快。`hardware` 几乎不占 CPU；`x264` 在同等画质下文件最小。
 
 `--exact` 会把两样东西照 Chromium 较慢的办法画：带颜色滤镜（`filter: contrast(1.1)`、`saturate()`、`brightness()` 之类）的元素先单独画进一个 8 位图层，再在图层上做滤镜；每个渐变都按色标逐像素混色，再像 Skia 那样抖动。默认情况下，ngm 把颜色滤镜直接乘进元素画出的颜色里，渐变从沿途预先采好的颜色里取，有渐变的帧在写出时整帧抖动一次：这些地方会差一个色阶左右（满分 255），不会有东西错位或缺失；滤镜或渐变盖住整帧时要快得多（见[性能对比](benchmark.zh-CN.md#速度)）。ngm 不追求和 Remotion 逐像素一致，开不开它都一样；它只留给少数在意这一个色阶的场合。
+
+### 输出
+
+`render` 写出什么由路径决定；一种容器能装几种编码时，再看 `--codec`：
+
+| 路径 | 内容 |
+|---|---|
+| `.mp4`（默认） | H.264，标记为 BT.709；合成里有声音时再带一条 AAC 音轨。加 `--codec hevc` 是 HEVC（同样的观感，文件小三分之一） |
+| `.mov` | ProRes 422 HQ，带 AAC 音频，用于在 Final Cut、Premiere、DaVinci Resolve 里剪辑；加 `--codec hevc` 是 HEVC |
+| `.gif` | 循环播放的 GIF 动图，没有声音 |
+| 文件夹（以 `/` 结尾的路径） | 每帧一张 PNG，从 `0000.png` 起，没有声音 |
+
+`--transparent` 把帧画在透明底上：不画合成的背景（没给就是黑色），页面没盖住的地方保持透明。要叠在素材上的字幕条、标题，照常写成一个不带背景的合成，然后：
+
+| | 用途 | |
+|---|---|---|
+| `ngm render Title title.mov --transparent` | 剪辑 | ProRes 4444，alpha 是直通（straight）的（After Effects、DaVinci Resolve 之类问起时选 straight） |
+| `ngm render Title title.mp4 --codec hevc --transparent` | Safari、苹果的应用 | 带 alpha 的 HEVC，颜色是预乘的（和苹果工具写出的一样） |
+| `ngm render Title frames/ --transparent` | 任何地方 | PNG，直通 alpha |
+| `ngm render Title title.gif --transparent` | | GIF，像素只有有和没有：覆盖超过一半的才画出来 |
+| `ngm still Title --transparent` | | 一张 PNG 静帧 |
+
+H.264 没有 alpha，`.mp4` 不加 `--codec hevc` 时和 `--transparent` 一起用会报错。Chrome 和 Firefox 播放透明视频要用 WebM（VP9），ngm 还不能写。
+
+HEVC 和 ProRes 由 VideoToolbox 编码（都是硬件；ProRes 要 M1 Pro、M2 及以上）。ProRes 文件很大：1080p30 一分钟，422 HQ 约 1.7 GB，4444 约 2.5 GB。GIF 每帧 256 色（每帧单独算调色板，渐变会有色带），每秒最多 50 帧：超过时每两帧（或三帧……）取一帧。GIF 和 PNG 帧都出得慢，大部分 CPU 时间花在算颜色和压缩上。`--codec h264`、`hevc`、`prores` 和路径一致时照收，和 Remotion 的命令一样。
 
 ### 预览
 

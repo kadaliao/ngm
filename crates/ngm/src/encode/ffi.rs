@@ -42,6 +42,7 @@ pub const kCVAttachmentMode_ShouldPropagate: u32 = 1;
 
 pub const CODEC_H264: u32 = u32::from_be_bytes(*b"avc1");
 pub const CODEC_HEVC: u32 = u32::from_be_bytes(*b"hvc1");
+pub const CODEC_HEVC_ALPHA: u32 = u32::from_be_bytes(*b"muxa");
 pub const CODEC_PRORES_4444: u32 = u32::from_be_bytes(*b"ap4h");
 pub const CODEC_PRORES_422_HQ: u32 = u32::from_be_bytes(*b"apch");
 pub const kCFStringEncodingUTF8: u32 = 0x0800_0100;
@@ -83,6 +84,7 @@ unsafe extern "C" {
     pub static kCVImageBufferYCbCrMatrixKey: CFStringRef;
     pub static kCVImageBufferAlphaChannelModeKey: CFStringRef;
     pub static kCVImageBufferAlphaChannelMode_StraightAlpha: CFStringRef;
+    pub static kCVImageBufferAlphaChannelMode_PremultipliedAlpha: CFStringRef;
     pub fn CVBufferSetAttachment(buffer: *mut c_void, key: CFStringRef, value: CFTypeRef, mode: u32);
     pub fn CVPixelBufferPoolCreatePixelBuffer(
         allocator: CFAllocatorRef,
@@ -114,6 +116,7 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub static kCMTimeInvalid: CMTime;
     pub static kCMSampleAttachmentKey_NotSync: CFStringRef;
+    pub static kCMImageDescriptionFlavor_ISOFamily: CFStringRef;
     pub fn CMTimeMake(value: i64, timescale: i32) -> CMTime;
     pub fn CMSampleBufferGetDataBuffer(sample: CMSampleBufferRef) -> CMBlockBufferRef;
     pub fn CMSampleBufferGetFormatDescription(sample: CMSampleBufferRef) -> CMFormatDescriptionRef;
@@ -171,6 +174,8 @@ unsafe extern "C" {
     pub static kVTProfileLevel_H264_High_AutoLevel: CFStringRef;
     pub static kVTCompressionPropertyKey_AlphaChannelMode: CFStringRef;
     pub static kVTAlphaChannelMode_StraightAlpha: CFStringRef;
+    pub static kVTAlphaChannelMode_PremultipliedAlpha: CFStringRef;
+    pub static kVTCompressionPropertyKey_TargetQualityForAlpha: CFStringRef;
     pub static kVTEncodeFrameOptionKey_ForceKeyFrame: CFStringRef;
     pub static kVTProfileLevel_HEVC_Main_AutoLevel: CFStringRef;
     pub static kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: CFStringRef;

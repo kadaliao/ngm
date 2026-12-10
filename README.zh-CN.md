@@ -79,7 +79,7 @@ ngm preview title.tsx        # 在浏览器里拖着看；存盘就重画
 | **文字** | Web 字体、Google Fonts、`@remotion/google-fonts`，字体回退和断行都和 Chromium 一致，`text-wrap: balance`、文字装饰线、文字阴影、可变字体，中文和日文（标点挤压、竖排） |
 | **特效** | 2D 和 3D 变换、透视和 `preserve-3d`、滤镜、混合模式、`clip-path`、蒙版、任意色彩空间的渐变、阴影 |
 | **图片和媒体** | PNG、JPEG、WebP、GIF、AVIF、SVG 文件；视频（H.264、HEVC、ProRes、VP8、VP9、AV1），颜色和 Remotion 一致；声音混成 AAC |
-| **输出** | H.264 MP4；ProRes `.mov`，做叠加层用带 alpha 的 4444（`--transparent`）；PNG 帧和静帧（[详见](docs/guide.zh-CN.md#输出)） |
+| **输出** | H.264 和 HEVC 的 MP4、ProRes MOV、GIF、PNG 帧；透明的可以是 ProRes 4444、带 alpha 的 HEVC、GIF 或 PNG（`--transparent`）（[详见](docs/guide.zh-CN.md#输出)） |
 | **图形** | 内联 SVG（渐变、图案、裁剪路径、蒙版、滤镜、噪声、文字），`<canvas>` 2D（路径、文字、图片、视频帧、滤镜、阴影、图案） |
 | **代码和数据** | TypeScript、npm 包、`tsconfig` 路径别名、`fetch`、计时器、78 种语言区域的 `Intl` |
 
@@ -145,7 +145,7 @@ npx skills add kadaliao/ngm
 
 ## 暂不支持
 
-- **只支持 Apple 芯片的 macOS。** 视频只输出 H.264 MP4 或 ProRes MOV，还不能输出 HEVC、WebM、GIF。
+- **只支持 Apple 芯片的 macOS。** 还不能输出 WebM（VP8、VP9）和 AV1。
 - 下面这些还画不了，遇到时渲染会停下并报错：float、多栏布局、断词连字符、`subgrid`；读回
   canvas 像素；WebGL 和 three.js、Lottie。
 - ngm 保留 Remotion 的核心 API，不跟 Remotion 的其余部分：`@remotion/*` 包里只有 `@remotion/transitions`、`@remotion/google-fonts` 和 `@remotion/fonts`（ngm 自己实现的版本，见下文），也不会再加别的，导入其他的会报错。现有的 Remotion 项目大多卡在这里：2026 年 12 月试了 30 个公开项目（每个渲两帧），16 个原样能渲，其余的多数导入了 `paths`、`three`、`media-utils`、`noise` 等 ngm 没有的包。

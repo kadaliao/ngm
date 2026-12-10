@@ -19,7 +19,8 @@ use vello::wgpu;
 
 use super::audio::Cue;
 use super::ffi;
-use super::mp4::{Collector, Container, Description, Placement, Writer};
+use super::mp4::{Collector, Description, Placement, Writer};
+pub use super::mp4::Container;
 use super::vt::{Codec, Session, Settings as VtSettings};
 use crate::display::Meta;
 use crate::gpu::{Gpu, wrap_plane};
@@ -32,9 +33,10 @@ use crate::script::{Frame, Instance, Script};
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub out: PathBuf,
-    /// What the hardware encoder makes: H.264 goes in an MP4, ProRes in
-    /// a QuickTime movie (and x264 has no part in it).
+    /// What the hardware encoder makes (x264 makes only H.264).
     pub codec: Codec,
+    /// What the video goes in.
+    pub container: Container,
     /// Drawing threads.
     pub workers: usize,
     pub vt: bool,
@@ -316,7 +318,11 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
     if meta.width % 2 != 0 || meta.height % 2 != 0 {
         return Err(format!(
             "{} video's width and height must be even, and {}x{} isn't: make the composition {}x{}",
-            if settings.codec == Codec::H264 { "an H.264" } else { "a ProRes" },
+            match settings.codec {
+                Codec::H264 => "an H.264",
+                Codec::Hevc | Codec::HevcAlpha => "an HEVC",
+                Codec::ProRes422 | Codec::ProRes4444 => "a ProRes",
+            },
             meta.width,
             meta.height,
             meta.width + meta.width % 2,
@@ -331,11 +337,10 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
     let chunk = settings.chunk.max(1);
     let n_chunks = frames.div_ceil(chunk) as usize;
     let gpu = Gpu::new()?;
-    let container = if settings.codec == Codec::H264 { Container::Mp4 } else { Container::Mov };
-    if container == Container::Mov && (settings.x264 || !settings.vt) {
-        return Err("ProRes is the hardware encoder's alone".into());
+    if settings.codec != Codec::H264 && (settings.x264 || !settings.vt) {
+        return Err(format!("{:?} is the hardware encoder's alone", settings.codec));
     }
-    let mp4 = Arc::new(Mutex::new(Writer::create(&settings.out, container, w, h, meta.rate(), n_chunks)?));
+    let mp4 = Arc::new(Mutex::new(Writer::create(&settings.out, settings.container, w, h, meta.rate(), n_chunks)?));
     let placements = [Arc::new(Mutex::new(Vec::<Placement>::new())), Arc::new(Mutex::new(Vec::<Placement>::new()))];
     let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let cues: Arc<Mutex<Vec<Cue>>> = Arc::default();
@@ -356,7 +361,7 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
 
     // VideoToolbox: each frame it returns frees a slot.
     let session = if settings.vt {
-        let s = Session::new(&VtSettings { codec: settings.codec, width: w, height: h, rate: meta.rate(), bitrate: settings.vt_bitrate, keyframe_interval: chunk as i32 })?;
+        let s = Session::new(&VtSettings { codec: settings.codec, iso: settings.container == Container::Mp4, width: w, height: h, rate: meta.rate(), bitrate: settings.vt_bitrate, keyframe_interval: chunk as i32 })?;
         Some(Arc::new(s))
     } else {
         None
@@ -444,6 +449,7 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
         .map(|_| {
             let (work_rx, fail, setup_tx, cues) = (work_rx.clone(), fail.clone(), setup_tx.clone(), cues.clone());
             let (vt_tx, x_tx, session, slots) = (vt_tx.clone(), x_tx.clone(), session.clone(), slots.clone());
+            let codec = settings.codec;
             let (gpu, script, meta) = (gpu.clone(), script.clone(), meta.clone());
             std::thread::spawn(move || {
                 interactive();
@@ -480,7 +486,7 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
                                 };
                                 match &d.planes[&id] {
                                     Target::Nv12(y, uv) => d.output.nv12(&mut enc, y, uv),
-                                    Target::Bgra(bgra) => d.output.bgra(&mut enc, bgra),
+                                    Target::Bgra(bgra) => d.output.bgra(&mut enc, bgra, codec.premultiplied()),
                                 }
                                 Ok((d.painter.gpu.queue.submit([enc.finish()]), buffer as usize))
                             }
@@ -677,39 +683,122 @@ pub fn render(script: &Script, meta: &Meta, settings: &Settings) -> Result<Repor
 /// `workers` threads in any order, and written by others.
 pub fn frames(script: &Script, meta: &Meta, dir: &Path, workers: usize, progress: Arc<std::sync::atomic::AtomicU64>) -> Result<Report, String> {
     use std::sync::atomic::{AtomicU64, Ordering};
-    let started = Instant::now();
-    let frames = meta.frames;
-    if frames == 0 {
+    if meta.frames == 0 {
         return Err("the composition has no frames".into());
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let digits = (frames - 1).to_string().len().max(4);
+    let digits = (meta.frames - 1).to_string().len().max(4);
+    let bytes = Arc::new(AtomicU64::new(0));
+    let (written, dir2, size) = (bytes.clone(), dir.to_path_buf(), (meta.width, meta.height));
+    let wanted: Vec<u64> = (0..meta.frames).collect();
+    let (setup, seconds) = each_frame(script, meta, workers, &wanted, move |k, rgba| {
+        written.fetch_add(png(&dir2.join(format!("{k:0digits$}.png")), size.0, size.1, &rgba)?, Ordering::Relaxed);
+        progress.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    })?;
+    Ok(Report { frames: meta.frames, seconds, setup, vt_frames: 0, x264_frames: 0, bytes: bytes.load(Ordering::Relaxed) })
+}
+
+/// The frames a GIF shows: GIF counts time in hundredths of a second and
+/// browsers draw nothing faster than 50 frames a second, so above that
+/// every second frame (or third…) is taken. Each frame's number, and how
+/// long it is shown, in hundredths.
+pub fn gif_frames(frames: u64, fps: f64) -> Vec<(u64, u16)> {
+    let step = (fps / 50.0).ceil().max(1.0) as u64;
+    let at = |k: u64| ((k * step) as f64 * 100.0 / fps).round() as u64;
+    (0..frames.div_ceil(step)).map(|k| (k * step, (at(k + 1) - at(k)).max(2) as u16)).collect()
+}
+
+/// The video as an animated GIF at `path`, looping: each frame made 256
+/// colors of its own (NeuQuant), its transparency all or nothing (pixels
+/// less than half covered are transparent) where the frame is drawn on
+/// nothing. No sound.
+pub fn gif(script: &Script, meta: &Meta, path: &Path, workers: usize, progress: Arc<std::sync::atomic::AtomicU64>) -> Result<Report, String> {
+    use std::sync::atomic::Ordering;
+    if meta.width > u16::MAX as u32 || meta.height > u16::MAX as u32 {
+        return Err(format!("a GIF is at most {0}x{0}", u16::MAX));
+    }
+    let shown = gif_frames(meta.frames, meta.fps);
+    if shown.is_empty() {
+        return Err("the composition has no frames".into());
+    }
+    let (w, h) = (meta.width as u16, meta.height as u16);
+    let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut encoder = gif::Encoder::new(std::io::BufWriter::new(file), w, h, &[]).map_err(|e| format!("{}: {e}", path.display()))?;
+    encoder.set_repeat(gif::Repeat::Infinite).map_err(|e| format!("{}: {e}", path.display()))?;
+    // Frames are made in any order and written in theirs.
+    let (tx, rx) = channel::<(usize, gif::Frame<'static>)>();
+    let (out, total) = (path.to_path_buf(), shown.len());
+    let writer = std::thread::spawn(move || -> Result<u64, String> {
+        let mut waiting = BTreeMap::new();
+        let mut next = 0;
+        for (k, frame) in rx {
+            waiting.insert(k, frame);
+            while let Some(frame) = waiting.remove(&next) {
+                encoder.write_frame(&frame).map_err(|e| format!("{}: {e}", out.display()))?;
+                progress.fetch_add(1, Ordering::Relaxed);
+                next += 1;
+            }
+        }
+        if next != total {
+            return Err(format!("{}: {next} of {total} frames written", out.display()));
+        }
+        let mut file = encoder.into_inner().map_err(|e| format!("{}: {e}", out.display()))?;
+        use std::io::{Seek, Write};
+        file.flush().map_err(|e| format!("{}: {e}", out.display()))?;
+        file.stream_position().map_err(|e| format!("{}: {e}", out.display()))
+    });
+    let wanted: Vec<u64> = shown.iter().map(|(f, _)| *f).collect();
+    let delays: Vec<u16> = shown.iter().map(|(_, d)| *d).collect();
+    let transparent = meta.transparent;
+    let tx = Mutex::new(tx);
+    let drawn = each_frame(script, meta, workers, &wanted, move |k, mut rgba| {
+        if transparent {
+            for a in rgba.iter_mut().skip(3).step_by(4) {
+                if *a < 128 {
+                    *a = 0;
+                }
+            }
+        }
+        let mut frame = gif::Frame::from_rgba_speed(w, h, &mut rgba, 10);
+        frame.delay = delays[k];
+        // Each frame is whole: what a transparent one doesn't cover is
+        // cleared, not left from the frame before.
+        frame.dispose = if transparent { gif::DisposalMethod::Background } else { gif::DisposalMethod::Keep };
+        tx.lock().unwrap().send((k, frame)).map_err(|_| "the GIF writer stopped".to_string())
+    });
+    let bytes = writer.join().map_err(|_| "the GIF writer panicked")?;
+    let (setup, seconds) = drawn?;
+    Ok(Report { frames: total as u64, seconds, setup, vt_frames: 0, x264_frames: 0, bytes: bytes? })
+}
+
+/// Draws the frames `wanted` lists on `workers` threads, in any order, and
+/// hands each (its place in the list, its RGBA rows, finished) to `take`,
+/// on a thread for each core. The time setting up, and the time from when
+/// every drawing thread was ready.
+fn each_frame(script: &Script, meta: &Meta, workers: usize, wanted: &[u64], take: impl Fn(usize, Vec<u8>) -> Result<(), String> + Send + Sync + 'static) -> Result<(f64, f64), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let started = Instant::now();
     let gpu = Gpu::new()?;
     let workers = workers.max(1);
-    let next = Arc::new(AtomicU64::new(0));
-    let bytes = Arc::new(AtomicU64::new(0));
+    let wanted = Arc::new(wanted.to_vec());
+    let next = Arc::new(AtomicUsize::new(0));
     let failure: Arc<Mutex<Option<String>>> = Arc::default();
-    // PNG takes longer than drawing (35 ms a 1080p frame): a thread for
-    // each core, a frame or two waiting for each.
-    let writers = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let (png_tx, png_rx) = sync_channel::<(u64, Vec<u8>)>(writers * 2);
-    let png_rx = Arc::new(Mutex::new(png_rx));
-    let written: Vec<_> = (0..writers)
+    // What is done with a frame (PNG: 35 ms at 1080p) takes longer than
+    // drawing it: a thread for each core, a frame or two waiting for each.
+    let takers = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let (tx, rx) = sync_channel::<(usize, Vec<u8>)>(takers * 2);
+    let rx = Arc::new(Mutex::new(rx));
+    let take = Arc::new(take);
+    let taking: Vec<_> = (0..takers)
         .map(|_| {
-            let (rx, failure, bytes, progress, dir) = (png_rx.clone(), failure.clone(), bytes.clone(), progress.clone(), dir.to_path_buf());
-            let (w, h) = (meta.width, meta.height);
+            let (rx, failure, take) = (rx.clone(), failure.clone(), take.clone());
             std::thread::spawn(move || {
                 loop {
                     let next = rx.lock().unwrap().recv();
-                    let Ok((frame, rgba)) = next else { return };
-                    match png(&dir.join(format!("{frame:0digits$}.png")), w, h, &rgba) {
-                        Ok(n) => {
-                            bytes.fetch_add(n, Ordering::Relaxed);
-                            progress.fetch_add(1, Ordering::Relaxed);
-                        }
-                        Err(e) => {
-                            failure.lock().unwrap().get_or_insert(e);
-                        }
+                    let Ok((k, rgba)) = next else { return };
+                    if let Err(e) = take(k, rgba) {
+                        failure.lock().unwrap().get_or_insert(e);
                     }
                 }
             })
@@ -720,7 +809,7 @@ pub fn frames(script: &Script, meta: &Meta, dir: &Path, workers: usize, progress
     let (setup_tx, setup_rx) = channel::<Result<(), String>>();
     let drawing: Vec<_> = (0..workers)
         .map(|_| {
-            let (gpu, script, meta, next, failure, go, setup_tx, png_tx) = (gpu.clone(), script.clone(), meta.clone(), next.clone(), failure.clone(), go.clone(), setup_tx.clone(), png_tx.clone());
+            let (gpu, script, meta, wanted, next, failure, go, setup_tx, tx) = (gpu.clone(), script.clone(), meta.clone(), wanted.clone(), next.clone(), failure.clone(), go.clone(), setup_tx.clone(), tx.clone());
             std::thread::spawn(move || {
                 interactive();
                 let made = Drawer::new(gpu.clone(), &script, &meta);
@@ -735,11 +824,11 @@ pub fn frames(script: &Script, meta: &Meta, dir: &Path, workers: usize, progress
                 });
                 let result = (|| -> Result<(), String> {
                     loop {
-                        let frame = next.fetch_add(1, Ordering::Relaxed);
-                        if frame >= meta.frames || failure.lock().unwrap().is_some() {
+                        let k = next.fetch_add(1, Ordering::Relaxed);
+                        if k >= wanted.len() || failure.lock().unwrap().is_some() {
                             return Ok(());
                         }
-                        d.draw(frame, meta.fps)?;
+                        d.draw(wanted[k], meta.fps)?;
                         let mut enc = gpu.device.create_command_encoder(&Default::default());
                         d.output.rgba(&mut enc);
                         enc.copy_buffer_to_buffer(&d.output.rgba_buffer, 0, &readback, 0, readback.size());
@@ -747,8 +836,8 @@ pub fn frames(script: &Script, meta: &Meta, dir: &Path, workers: usize, progress
                         map(&gpu.device, &readback)?;
                         let rgba = readback.slice(..).get_mapped_range().map_err(|e| format!("mapped range: {e}"))?.to_vec();
                         readback.unmap();
-                        if png_tx.send((frame, rgba)).is_err() {
-                            return Err("the PNG writers stopped".into());
+                        if tx.send((k, rgba)).is_err() {
+                            return Err("the threads taking the frames stopped".into());
                         }
                     }
                 })();
@@ -758,7 +847,7 @@ pub fn frames(script: &Script, meta: &Meta, dir: &Path, workers: usize, progress
             })
         })
         .collect();
-    drop((setup_tx, png_tx));
+    drop((setup_tx, tx));
     let ready: Vec<_> = setup_rx.iter().take(workers).collect();
     go.wait();
     let setup = started.elapsed().as_secs_f64();
@@ -766,8 +855,8 @@ pub fn frames(script: &Script, meta: &Meta, dir: &Path, workers: usize, progress
     for h in drawing {
         h.join().map_err(|_| "a drawing thread panicked")?;
     }
-    for h in written {
-        h.join().map_err(|_| "a PNG writer panicked")?;
+    for h in taking {
+        h.join().map_err(|_| "a thread taking the frames panicked")?;
     }
     for r in ready {
         r?;
@@ -775,7 +864,7 @@ pub fn frames(script: &Script, meta: &Meta, dir: &Path, workers: usize, progress
     if let Some(e) = failure.lock().unwrap().take() {
         return Err(e);
     }
-    Ok(Report { frames, seconds: started.elapsed().as_secs_f64(), setup, vt_frames: 0, x264_frames: 0, bytes: bytes.load(Ordering::Relaxed) })
+    Ok((setup, started.elapsed().as_secs_f64()))
 }
 
 /// RGBA rows as a PNG at `path`; the file's size.
@@ -909,6 +998,7 @@ mod tests {
         let settings = super::Settings {
             out: mov.clone(),
             codec: super::Codec::ProRes4444,
+            container: super::Container::Mov,
             workers: 1,
             vt: true,
             x264: false,
@@ -924,6 +1014,18 @@ mod tests {
         let frame = video.frame_at(1.0 / 30.0).unwrap();
         let (inside, beside) = (at(&frame.rgba, 10, 10), at(&frame.rgba, 50, 10));
         assert!(near(inside, [255, 160, 0, 128], 2) && beside[3] == 0, "{inside:?} {beside:?}");
+        // HEVC with alpha, premultiplied in the file, straight when read.
+        let mp4 = dir.join("v.mp4");
+        let settings = super::Settings { out: mp4.clone(), codec: super::Codec::HevcAlpha, container: super::Container::Mp4, ..settings };
+        super::render(&script, &meta, &settings).unwrap();
+        let mut video = crate::media::VideoReader::open(&mp4, crate::media::Decode::Browser).unwrap();
+        let frame = video.frame_at(1.0 / 30.0).unwrap();
+        let (inside, beside) = (at(&frame.rgba, 10, 10), at(&frame.rgba, 50, 10));
+        assert!(near(inside, [255, 160, 0, 128], 3) && beside[3] == 0, "{inside:?} {beside:?}");
+        // A GIF: its frames a whole number of hundredths, every other one
+        // above 50 a second.
+        assert_eq!(super::gif_frames(4, 30.0), [(0, 3), (1, 4), (2, 3), (3, 3)]);
+        assert_eq!(super::gif_frames(5, 60.0), [(0, 3), (2, 4), (4, 3)]);
     }
 
     /// Chromium's dither (measured from Remotion's render): (2m - 63) / 128

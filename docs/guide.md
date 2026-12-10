@@ -57,7 +57,7 @@ and AAC are decoded by macOS.
 ## Commands
 
 ```
-ngm render  [entry.tsx] [composition-id] [out.mp4 | out.mov | frames/] [options]
+ngm render  [entry.tsx] [composition-id] [out.mp4 | .mov | .gif | frames/] [options]
 ngm still   [entry.tsx] [composition-id] [out.png] [--frame N | --time SECONDS]
 ngm preview [entry.tsx] [composition-id] [--port N] [--open no]
 ```
@@ -85,6 +85,7 @@ ngm render Intro --props props.json          # ...or from a file
 ngm still Intro --frame 30                   # one frame, as a PNG
 ngm still Intro --time 1.5 -o cover.png
 ngm render Title title.mov --transparent     # ProRes 4444 with alpha
+ngm render Intro intro.gif                   # a GIF
 ngm render Intro frames/                     # a PNG for each frame
 ngm preview                                  # a page in the browser
 ```
@@ -98,45 +99,19 @@ Options take `--name value` or `--name=value`.
 | `--frame N`, `--time SECONDS` | still | which frame (default 0) |
 | `--exact` | all | draw color filters and gradients as Chromium does, slower (below) |
 | `--transparent` | render, still | draw on nothing: no background, the alpha kept ([Output](#output)) |
-| `--encoder hybrid\|hardware\|x264` | render (MP4) | who encodes: both at once (default), VideoToolbox, or x264 |
-| `--crf N` | render (MP4) | x264 quality (default 18; lower is better) |
-| `--preset NAME` | render (MP4) | x264 speed (default `veryfast`) |
-| `--bitrate MBPS` | render (MP4) | the hardware encoder's bitrate (default 12 at 1080p30, scaled to size and frame rate) |
+| `--codec h264\|hevc\|prores` | render | what the video is, where its path allows more than one ([Output](#output)) |
+| `--encoder hybrid\|hardware\|x264` | render (H.264) | who encodes: both at once (default), VideoToolbox, or x264 |
+| `--crf N` | render (H.264) | x264 quality (default 18; lower is better) |
+| `--preset NAME` | render (H.264) | x264 speed (default `veryfast`) |
+| `--bitrate MBPS` | render (H.264, HEVC) | the hardware encoder's bitrate (default 12 at 1080p30 for H.264, 8 for HEVC, scaled to size and frame rate) |
 | `--workers N` | render | drawing threads (default 3) |
-| `--chunk N` | render (MP4, MOV) | frames per chunk, each starting on a keyframe (default 60) |
+| `--chunk N` | render (H.264, HEVC) | frames per chunk, each starting on a keyframe (default 60) |
 | `--port N` | preview | the port (default 3100, or the next free one) |
 | `--open no` | preview | only print the address, don't open a browser |
 
 On a terminal, `render` shows how many frames are done and how long is
 left. Any even size renders (1080×1920 too) at any frame rate (29.97 too);
 an odd size stops with an error, since H.264's 4:2:0 color can't hold it.
-
-### Output
-
-What `render` writes follows from the path:
-
-| Path | What it is |
-|---|---|
-| `.mp4` (the default) | H.264, tagged as BT.709, with an AAC track when the composition has sound |
-| `.mov` | ProRes 422 HQ, or ProRes 4444 with `--transparent`, with AAC sound: for editing in Final Cut, Premiere, DaVinci Resolve |
-| a folder (a path ending in `/`) | a PNG for each frame, `0000.png` on, no sound |
-
-`--transparent` draws the frames on nothing: the composition's background
-(black unless it gives one) is left out, and what the page doesn't cover
-stays see-through. A lower third or a title to put over footage is
-written as any composition is, without a background of its own, and
-rendered to a `.mov` (`ngm render Title title.mov --transparent`) or to
-PNG frames; `ngm still --transparent` keeps the alpha in a still too.
-The alpha is straight, not premultiplied; the file says so, and
-AVFoundation and ffmpeg read it that way (where an editor asks, as After
-Effects and DaVinci Resolve can, it is straight). An MP4 has no alpha: `--transparent` with one is an error.
-`--codec h264` and `--codec prores` are taken where they agree with the
-path, as Remotion's commands have them.
-
-ProRes is VideoToolbox's (in hardware from M1 Pro and M2 up) and large: a
-minute of 1080p30 is about 1.7 GB as 422 HQ, 2.5 GB as 4444. PNG frames
-take longer than a video, as compressing them takes the CPU most of the
-time.
 
 `--encoder hybrid` cuts the video into chunks that each start on a
 keyframe; the hardware encoder and x264 take whole chunks as they free up,
@@ -155,6 +130,44 @@ those are, nothing moved or missing, and much faster where a filter or
 gradients cover the whole frame ([Benchmark](benchmark.md#speed)). ngm
 doesn't aim to match Remotion pixel for pixel, with or without it; it is
 there for the rare frame where that level matters.
+
+### Output
+
+What `render` writes follows from the path, and `--codec` where a
+container takes more than one:
+
+| Path | What it is |
+|---|---|
+| `.mp4` (the default) | H.264, tagged as BT.709, with an AAC track when the composition has sound; HEVC with `--codec hevc` (a third smaller for the same look) |
+| `.mov` | ProRes 422 HQ with AAC sound, for editing in Final Cut, Premiere, DaVinci Resolve; HEVC with `--codec hevc` |
+| `.gif` | an animated GIF that loops, no sound |
+| a folder (a path ending in `/`) | a PNG for each frame, `0000.png` on, no sound |
+
+`--transparent` draws the frames on nothing: the composition's background
+(black unless it gives one) is left out, and what the page doesn't cover
+stays see-through. A lower third or a title to put over footage is
+written as any composition is, without a background of its own, then:
+
+| | For | |
+|---|---|---|
+| `ngm render Title title.mov --transparent` | editing | ProRes 4444, its alpha straight (where an editor asks, as After Effects and DaVinci Resolve can) |
+| `ngm render Title title.mp4 --codec hevc --transparent` | Safari, Apple's apps | HEVC with alpha, its colors premultiplied (as Apple's tools write it) |
+| `ngm render Title frames/ --transparent` | anything | PNGs, straight alpha |
+| `ngm render Title title.gif --transparent` | | a GIF, whose pixels are there or not: those more than half covered are drawn |
+| `ngm still Title --transparent` | | a PNG still |
+
+H.264 has no alpha: `--transparent` with an `.mp4` of it is an error.
+Chrome and Firefox play transparent video as WebM (VP9), which ngm
+doesn't write.
+
+HEVC and ProRes are VideoToolbox's (in hardware, ProRes from M1 Pro and
+M2 up). ProRes is large: a minute of 1080p30 is about 1.7 GB as 422 HQ,
+2.5 GB as 4444. A GIF has 256 colors a frame (made for each frame, so
+gradients band) and at most 50 frames a second: above that it takes every
+second frame (or third…), and it is slow to make, as are PNG frames:
+making the colors or compressing takes the CPU most of the time.
+`--codec h264`, `hevc` and `prores` are taken where the path agrees, as
+Remotion's commands have them.
 
 ### Preview
 

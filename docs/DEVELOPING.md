@@ -109,9 +109,9 @@ crates/ngm/src/
                      what color matrices and merges make of it
   render/            Vello painter, effect layers (compute), output (YUV)
   encode/            pipeline.rs (threads, chunks, hybrid VT+x264,
-                     PNG frames, Preview), vt.rs (H.264, ProRes), x264.rs,
-                     mp4.rs (MP4 and QuickTime mux), audio.rs (mix),
-                     aac.rs (AudioToolbox)
+                     PNG frames, GIF, Preview), vt.rs (H.264, HEVC,
+                     ProRes), x264.rs, mp4.rs (MP4 and QuickTime mux),
+                     audio.rs (mix), aac.rs (AudioToolbox)
   preview.rs .html   `ngm preview`: std-only HTTP server and the page
 runtime/src/         the embedded JS: host.js (React reconciler host),
                      element.js (what a ref gets: live attributes and style,
@@ -1802,17 +1802,27 @@ machine are noise: look at `uptime` first.
 - **Transparent output is the frame drawn on nothing** (`Meta::transparent`,
   `--transparent`): Vello's base color transparent instead of the
   background, and the output passes keep the alpha Vello writes, which is
-  straight (it divides by alpha at the end). ProRes 4444 is fed BGRA from
-  the same IOSurface path as H.264's NV12 (`Target::Bgra`). VideoToolbox
-  takes a pixel buffer's alpha as premultiplied unless told otherwise
-  (`kVTCompressionPropertyKey_AlphaChannelMode`, set to straight, and
-  the buffers tagged so); told, the file says straight and AVFoundation
-  reads it back so (a test reads a `.mov` back through `media.rs`). A `.mov`'s video sample description is
-  CoreMedia's own (`CMVideoFormatDescriptionCopyAsBigEndianImageDescription
-  BlockBuffer`, its data reference index set to 1), with color, field and
-  aspect extensions; its AAC needs QuickTime's version 1 sound description
-  with the `esds` in a `wave` box: in an ISO entry, as in an MP4,
-  AVFoundation found the track and couldn't open it.
+  straight (it divides by alpha at the end). ProRes 4444 and HEVC with
+  alpha are fed BGRA from the same IOSurface path as H.264's NV12
+  (`Target::Bgra`). VideoToolbox takes a pixel buffer's alpha as
+  premultiplied unless told otherwise
+  (`kVTCompressionPropertyKey_AlphaChannelMode`, and the buffers tagged
+  so); the file says which, and AVFoundation reads it back so (a test
+  reads both back through `media.rs`, which makes premultiplied frames
+  straight: it took them all as straight before). ProRes 4444 is straight;
+  HEVC's is premultiplied, as its 4:2:0 shares chroma between four
+  pixels: straight, a transparent pixel's color (black) went into its
+  neighbors', and the edge of a red glow came out 103 levels off, dark
+  and grey. Sample descriptions other than H.264's are CoreMedia's own
+  (`CMVideoFormatDescriptionCopyAsBigEndianImageDescriptionBlockBuffer`,
+  ISO's for an MP4, QuickTime's for a `.mov`; the data reference index set
+  to 1), with the codec's configuration and color, field and aspect
+  extensions. A `.mov`'s AAC needs QuickTime's version 1 sound
+  description with the `esds` in a `wave` box: in an ISO entry, as in an
+  MP4, AVFoundation found the track and couldn't open it. A GIF's frames
+  are made 256 colors on as many threads as there are cores (the `gif`
+  crate's NeuQuant), written in order; its alpha is cut at a half (the
+  crate makes anything not 0 opaque, a faint shadow solid black).
 - **A still is the picture, not a video frame.** `ngm still` and the
   preview read the frame back as RGBA with the finish applied
   (`Output::rgba`); only videos go through NV12/I420, whose 4:2:0 chroma

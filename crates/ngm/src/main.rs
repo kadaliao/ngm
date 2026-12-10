@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use ngm::encode::pipeline::{self, Settings};
+use ngm::encode::pipeline::{self, Container, Settings};
 use ngm::encode::vt::Codec;
 use ngm::script::{Instance, Script};
 
@@ -8,7 +8,7 @@ const USAGE: &str = "\
 ngm: code-driven video, drawn on the GPU
 
 usage:
-  ngm render [entry.tsx] [composition-id] [out.mp4 | out.mov | frames/] [options]
+  ngm render [entry.tsx] [composition-id] [out.mp4 | .mov | .gif | frames/] [options]
   ngm still [entry.tsx] [composition-id] [out.png] [--frame N | --time SECONDS]
   ngm preview [entry.tsx] [composition-id] [--port N] [--open no]
 
@@ -18,8 +18,9 @@ give `remotion`, or remotion.config's setEntryPoint, or src/index.ts (or
 .tsx, .js, .jsx, or src/remotion/, remotion/) is used. Without an id, the first
 composition is. A video goes to out/<id>.mp4, a still to out/<id>.png,
 unless given (or -o PATH). A video is what its path says: .mp4 is H.264
-with AAC sound, .mov ProRes 422 HQ (4444 with --transparent) with AAC
-sound, and a folder (a path ending in /) a PNG for each frame, no sound.
+with AAC sound (HEVC with --codec hevc), .mov ProRes 422 HQ (4444 with
+--transparent; HEVC with --codec hevc) with AAC sound, .gif a looping GIF,
+and a folder (a path ending in /) a PNG for each frame.
 
 options (--name value or --name=value):
   --props JSON|FILE  input props, over the composition's defaultProps
@@ -27,14 +28,17 @@ options (--name value or --name=value):
                      in speed: color filters as layers, gradients dithered
                      (otherwise a level or so off there; render, still, preview)
   --transparent      draw on nothing: the composition's background left out
-                     and the alpha kept (a .mov, PNG frames, a still)
+                     and the alpha kept (ProRes 4444, HEVC with alpha, a
+                     GIF, PNG frames, a still)
 
-render options (--encoder to --chunk: an MP4's):
-  --encoder hybrid|hardware|x264   who encodes (default hybrid: both at once)
+render options:
+  --codec h264|hevc|prores   what the video is, where the path allows it
+  --encoder hybrid|hardware|x264   who encodes H.264 (default hybrid: both at once)
   --workers N        drawing threads (default 3)
   --preset NAME      x264 preset (default veryfast)
   --crf N            x264 quality (default 18)
-  --bitrate MBPS     hardware encoder bitrate (default 12 at 1080p30, scaled)
+  --bitrate MBPS     hardware encoder bitrate (default 12 at 1080p30, scaled;
+                     HEVC two thirds of that)
   --chunk N          frames per chunk; each starts on a keyframe (default 60)
 ";
 
@@ -272,72 +276,69 @@ fn run(args: &[String]) -> Result<(), String> {
 
 /// What `ngm render` writes.
 enum Video {
-    /// H.264 and AAC.
-    Mp4(PathBuf),
-    /// ProRes and AAC.
-    Mov(PathBuf),
+    /// A video file: an MP4 (H.264 or HEVC) or a QuickTime movie
+    /// (ProRes or HEVC), with AAC sound.
+    File(PathBuf, Container, Codec),
+    /// An animated GIF.
+    Gif(PathBuf),
     /// A PNG for each frame, in a folder.
     Frames(PathBuf),
 }
 
-/// The video the options ask for, from its path (or `--codec`, or
-/// `--transparent`, where none is given).
+/// The video the options ask for, from its path and `--codec` (or, where
+/// no path is given, `--codec` and `--transparent`).
 fn video(o: &Options, meta: &ngm::display::Meta) -> Result<Video, String> {
     let codec = o.get("codec");
+    let transparent = meta.transparent;
     let path = match &o.out {
         Some(p) => p.clone(),
         None => {
             let ext = match codec {
                 Some("prores") => "mov",
+                Some("gif") => "gif",
                 Some(_) => "mp4",
-                None if meta.transparent => "mov",
+                None if transparent => "mov",
                 None => "mp4",
             };
             PathBuf::from("out").join(format!("{}.{ext}", meta.id.as_deref().unwrap_or("main")))
         }
     };
+    let shown = path.display();
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-    let video = if path.as_os_str().to_string_lossy().ends_with('/') || path.is_dir() {
-        Video::Frames(path.clone())
-    } else {
-        match ext.as_deref() {
-            Some("mp4" | "m4v") => Video::Mp4(path.clone()),
-            Some("mov") => Video::Mov(path.clone()),
-            _ => {
-                return Err(format!(
-                    "{}: ngm writes MP4s (.mp4: H.264 and AAC), QuickTime movies (.mov: ProRes and AAC) and PNG frames (a folder: a path ending in /)",
-                    path.display()
-                ));
-            }
+    let folder = path.as_os_str().to_string_lossy().ends_with('/') || path.is_dir();
+    let hevc = if transparent { Codec::HevcAlpha } else { Codec::Hevc };
+    let wrong = |what: &str, takes: &str| Err(format!("--codec {}: {shown} is {what}, which takes {takes}", codec.unwrap_or("")));
+    let video = match (folder, ext.as_deref(), codec) {
+        (true, _, None | Some("png")) => Video::Frames(path.clone()),
+        (true, _, Some(_)) => return wrong("a folder of PNG frames", "no --codec"),
+        (false, Some("mp4" | "m4v"), None | Some("h264")) if transparent => {
+            return Err(format!("--transparent: H.264 has no alpha: write {shown} with --codec hevc (HEVC with alpha, as Safari plays it), or a .mov (ProRes 4444), or PNG frames (a folder, as out/frames/)"));
+        }
+        (false, Some("mp4" | "m4v"), None | Some("h264")) => Video::File(path.clone(), Container::Mp4, Codec::H264),
+        (false, Some("mp4" | "m4v"), Some("hevc" | "h265")) => Video::File(path.clone(), Container::Mp4, hevc),
+        (false, Some("mp4" | "m4v"), Some(_)) => return wrong("an MP4", "h264 or hevc"),
+        (false, Some("mov"), None | Some("prores")) => Video::File(path.clone(), Container::Mov, if transparent { Codec::ProRes4444 } else { Codec::ProRes422 }),
+        (false, Some("mov"), Some("hevc" | "h265")) => Video::File(path.clone(), Container::Mov, hevc),
+        (false, Some("mov"), Some(_)) => return wrong("a QuickTime movie", "prores or hevc"),
+        (false, Some("gif"), None | Some("gif")) => Video::Gif(path.clone()),
+        (false, Some("gif"), Some(_)) => return wrong("a GIF", "no other --codec"),
+        _ => {
+            return Err(format!(
+                "{shown}: ngm writes MP4s (.mp4: H.264, or HEVC with --codec hevc), QuickTime movies (.mov: ProRes, or HEVC), GIFs (.gif) and PNG frames (a folder: a path ending in /)"
+            ));
         }
     };
-    let what = match &video {
-        Video::Mp4(_) => "an MP4 (H.264)",
-        Video::Mov(_) => "a QuickTime movie (ProRes)",
-        Video::Frames(_) => "PNG frames",
+    let (what, not): (&str, &[&str]) = match &video {
+        Video::File(_, _, Codec::H264) => ("H.264", &[]),
+        Video::File(_, _, Codec::Hevc | Codec::HevcAlpha) => ("HEVC", &["encoder", "preset", "crf"]),
+        Video::File(..) => ("ProRes", &["encoder", "preset", "crf", "bitrate", "chunk"]),
+        Video::Gif(_) => ("a GIF", &["encoder", "preset", "crf", "bitrate", "chunk"]),
+        Video::Frames(_) => ("PNG frames", &["encoder", "preset", "crf", "bitrate", "chunk"]),
     };
-    match (codec, &video) {
-        (None, _) | (Some("h264"), Video::Mp4(_)) | (Some("prores"), Video::Mov(_)) => {}
-        (Some(c @ ("h264" | "prores")), _) => {
-            return Err(format!("--codec {c}: {} is {what}; {c} goes in {}", path.display(), if c == "h264" { "an .mp4" } else { "a .mov" }));
-        }
-        (Some(c), _) => return Err(format!("--codec {c}: ngm makes H.264 (an .mp4) and ProRes (a .mov) videos, and PNG frames (a folder)")),
+    if let Some(name) = not.iter().find(|n| o.get(n).is_some()) {
+        return Err(format!("--{name} isn't for {what} ({shown})"));
     }
-    if meta.transparent && matches!(video, Video::Mp4(_)) {
-        return Err(format!(
-            "--transparent: {} is an MP4, and H.264 has no alpha: write a .mov (ProRes 4444) or PNG frames (a folder, as out/frames/)",
-            path.display()
-        ));
-    }
-    let mp4_only: &[&str] = match video {
-        Video::Mp4(_) => &[],
-        Video::Mov(_) => &["encoder", "preset", "crf", "bitrate"],
-        Video::Frames(_) => &["encoder", "preset", "crf", "bitrate", "chunk"],
-    };
-    if let Some(name) = mp4_only.iter().find(|n| o.get(n).is_some()) {
-        return Err(format!("--{name} is for MP4s, and {} is {what}", path.display()));
-    }
-    if let Video::Mp4(p) | Video::Mov(p) = &video {
+    if let Video::File(p, ..) | Video::Gif(p) = &video {
         if let Some(dir) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
@@ -352,46 +353,68 @@ fn render(o: &Options) -> Result<(), String> {
     let meta = o.meta(&script)?;
     let video = video(o, &meta)?;
     use std::io::IsTerminal;
-    if let Video::Frames(dir) = &video {
-        let count = std::sync::Arc::<std::sync::atomic::AtomicU64>::default();
+    let count = std::sync::Arc::<std::sync::atomic::AtomicU64>::default();
+    // Shows the progress while `f` runs.
+    let shown = |total: u64, f: &dyn Fn() -> Result<pipeline::Report, String>| {
         let (stop, shown) = std::sync::mpsc::channel();
-        let shown = std::io::stderr().is_terminal().then(|| progress(count.clone(), meta.frames, shown));
-        let r = pipeline::frames(&script, &meta, dir, o.number("workers", 3)?, count);
+        let shown = std::io::stderr().is_terminal().then(|| progress(count.clone(), total, shown));
+        let r = f();
         let _ = stop.send(());
         if let Some(t) = shown {
             let _ = t.join();
         }
-        let r = r?;
-        println!(
-            "{}: {} PNG frames {}x{} in {:.2} s ({:.0} fps; setup {:.2} s), {:.1} MB",
-            dir.display(),
-            r.frames,
-            meta.width,
-            meta.height,
-            r.seconds,
-            r.frames as f64 / r.seconds,
-            r.setup,
-            r.bytes as f64 / 1e6
-        );
-        return Ok(());
-    }
-    let (vt, x264) = match o.get("encoder").unwrap_or(if cfg!(feature = "x264") && matches!(video, Video::Mp4(_)) { "hybrid" } else { "hardware" }) {
+        r
+    };
+    let workers = o.number("workers", 3)?;
+    let (out, container, codec) = match video {
+        Video::Frames(dir) => {
+            let r = shown(meta.frames, &|| pipeline::frames(&script, &meta, &dir, workers, count.clone()))?;
+            println!(
+                "{}: {} PNG frames {}x{} in {:.2} s ({:.0} fps; setup {:.2} s), {:.1} MB",
+                dir.display(),
+                r.frames,
+                meta.width,
+                meta.height,
+                r.seconds,
+                r.frames as f64 / r.seconds,
+                r.setup,
+                r.bytes as f64 / 1e6
+            );
+            return Ok(());
+        }
+        Video::Gif(path) => {
+            let shown_frames = pipeline::gif_frames(meta.frames, meta.fps).len() as u64;
+            let r = shown(shown_frames, &|| pipeline::gif(&script, &meta, &path, workers, count.clone()))?;
+            println!(
+                "{}: {} frames {}x{}{} in {:.2} s ({:.0} fps; setup {:.2} s), {:.1} MB",
+                path.display(),
+                r.frames,
+                meta.width,
+                meta.height,
+                if r.frames < meta.frames { format!(" (every {} of {})", meta.frames.div_ceil(r.frames), meta.frames) } else { String::new() },
+                r.seconds,
+                r.frames as f64 / r.seconds,
+                r.setup,
+                r.bytes as f64 / 1e6
+            );
+            return Ok(());
+        }
+        Video::File(out, container, codec) => (out, container, codec),
+    };
+    let (vt, x264) = match o.get("encoder").unwrap_or(if cfg!(feature = "x264") && codec == Codec::H264 { "hybrid" } else { "hardware" }) {
         "hybrid" => (true, true),
         "hardware" => (true, false),
         "x264" => (false, true),
         other => return Err(format!("--encoder: {other} is not hybrid, hardware or x264")),
     };
-    let scale = (meta.width * meta.height) as f64 * meta.fps as f64 / (1920.0 * 1080.0 * 30.0);
+    // HEVC: as good at two thirds of H.264's bitrate.
+    let scale = (meta.width * meta.height) as f64 * meta.fps as f64 / (1920.0 * 1080.0 * 30.0) * if codec == Codec::H264 { 1.0 } else { 2.0 / 3.0 };
     let bitrate: f64 = o.number("bitrate", 12.0 * scale)?;
-    let (out, codec) = match video {
-        Video::Mp4(p) => (p, Codec::H264),
-        Video::Mov(p) => (p, if meta.transparent { Codec::ProRes4444 } else { Codec::ProRes422 }),
-        Video::Frames(_) => unreachable!("written above"),
-    };
     let settings = Settings {
         out,
         codec,
-        workers: o.number("workers", 3)?,
+        container,
+        workers,
         vt,
         x264,
         chunk: o.number("chunk", 60)?,
@@ -399,16 +422,9 @@ fn render(o: &Options) -> Result<(), String> {
         preset: o.get("preset").unwrap_or("veryfast").to_string(),
         crf: o.number("crf", 18.0)?,
         x264_threads: None,
-        progress: Default::default(),
+        progress: count.clone(),
     };
-    let (stop, shown) = std::sync::mpsc::channel();
-    let shown = std::io::stderr().is_terminal().then(|| progress(settings.progress.clone(), meta.frames, shown));
-    let r = pipeline::render(&script, &meta, &settings);
-    let _ = stop.send(());
-    if let Some(t) = shown {
-        let _ = t.join();
-    }
-    let r = r?;
+    let r = shown(meta.frames, &|| pipeline::render(&script, &meta, &settings))?;
     let share = |n: u64| n as f64 * 100.0 / r.frames as f64;
     println!(
         "{}: {} frames {}x{} in {:.2} s ({:.0} fps; setup {:.2} s), {:.1} MB; {}",
@@ -422,6 +438,8 @@ fn render(o: &Options) -> Result<(), String> {
         r.bytes as f64 / 1e6,
         match codec {
             Codec::H264 => format!("hardware {:.0}%, x264 {:.0}%", share(r.vt_frames), share(r.x264_frames)),
+            Codec::Hevc => "HEVC".into(),
+            Codec::HevcAlpha => "HEVC with alpha".into(),
             Codec::ProRes422 => "ProRes 422 HQ".into(),
             Codec::ProRes4444 => "ProRes 4444, with alpha".into(),
         },
