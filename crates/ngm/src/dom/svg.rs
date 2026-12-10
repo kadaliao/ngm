@@ -1079,6 +1079,7 @@ impl<'e> Lower<'e, '_> {
             inlines: Vec::new(),
             upright: None,
             words: false,
+            around: Vec::new(),
         };
         let mut text = self.text.borrow_mut();
         // dominant-baseline, from the text's own font, as Chromium places it
@@ -3170,6 +3171,7 @@ impl Lower<'_, '_> {
             inlines: Vec::new(),
             upright: None,
             words: false,
+            around: Vec::new(),
         };
         // Each piece's width in 1/64 px, rounded up (Blink's LayoutUnit,
         // measured: 322.3633 is 322.375).

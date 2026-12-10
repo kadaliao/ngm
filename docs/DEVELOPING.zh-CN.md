@@ -178,6 +178,7 @@ python3 bench/compare.py Showcase --project bench/tailwind --frames 60
 - `order` 决定排版和绘制顺序
 - 合成的子元素是一列和视频一样大的 flex 项
 - 行里的绝对定位盒子照 Blink 放：没给偏移的轴取它在行里的位置；在相对定位的行内元素里按这个元素的框定位
+- 浮动由 Taffy 放置，文字在 parley 里逐行绕开：Taffy 把块格式化上下文交给测量函数，每行按它整个高度旁边剩下的宽度来排
 
 **文字与字体**
 
@@ -269,11 +270,9 @@ python3 bench/compare.py Showcase --project bench/tailwind --frames 60
 
 ## 还没做的
 
-接下来大概是浮动，然后是下面其余各项。
-
 - SVG 滤镜：由另一个阴影投出的阴影或发光、内阴影以外的 `arithmetic`、`feTurbulence` 的噪声再做模糊、位移，或和元素自己的画面合在一起（置换贴图、按元素形状裁出的噪声）、给元素自己的画面打光（斜面浮雕）、用元素自己的画面做置换贴图（或一个滤镜里用两张贴图、在发光里做置换）、和元素自己的画面做 normal 以外的混合、不可分离的混合模式（hue、saturation、color、luminosity）、子区域、单独的 `feOffset`、在模糊、位移或阴影之后让透明处变得可见的 `feFuncA`；`<svg>` 里的元素上和其他滤镜串在一起的 SVG 滤镜（`filter: url(#a) blur(2px)`）；两个方向模糊量不同的模糊（`stdDeviation="2 6"`）用作阴影的模糊，或用在旋转了非 90 度整数倍的盒子上；横竖缩放比例不同的盒子上的阴影或发光。都会让渲染停下并报错。
 - 画布上：带虚线的 `strokeText`（Vello 不给字形描虚线）；字号或字重相对画布元素而定的字体（`em`、`%`、`larger`、`bolder`），或带 small-caps、stretch、从右到左的文字；画在画布上的 SVG 图片或 ImageBitmap（`drawImage`）、SVG 滤镜（`url()`）、`isPointInPath`，以及 `clip()` 内的 `source-in`、`source-out` 或 `destination-atop`：都会让渲染停下并报错。读回像素做不到。Chromium 的解码缓存会跨帧保留图片的上传结果（`canvas.js` `uploadFor`）；ngm 每帧都会忘掉，所以在 Chromium 里复用前面帧上传结果的那次绘制，在 ngm 里会按该帧第一次绘制它来画。
-- 作用于 `list-item` 的 `counter-reset`、`-increment` 或 `-set`（它们会给列表项重新编号）、`@counter-style`、`content` 里的图片、`::first-line`、浮动的 `::first-letter`（首字下沉，要靠浮动）、`initial-letter`：都会让渲染停下并报错。图片或展开三角形式的列表标记（`list-style-image`）、从右到左、伪元素上的列表标记，以及找不到第一行的列表项外侧的标记（以 flex 盒子或图片开头，或者只有空块的项）也一样。
+- 作用于 `list-item` 的 `counter-reset`、`-increment` 或 `-set`（它们会给列表项重新编号）、`@counter-style`、`content` 里的图片、`::first-line`、`initial-letter`：都会让渲染停下并报错。图片或展开三角形式的列表标记（`list-style-image`）、从右到左、伪元素上的列表标记，以及找不到第一行的列表项外侧的标记（以 flex 盒子或图片开头，或者只有空块的项）也一样。
 - 表格里的：标题（caption）、列和列组的背景、实线或 hidden 以外的合并边框、行和单元格的百分比高度、`empty-cells: hide`；会让渲染停下并报错。跨行的单元格比它跨的几行都高时，多出的高度按 Taffy 网格的方式分给这几行，没有对照 Chromium 量过。
 - 行内元素里的块不会把行内元素拆开，这个行内元素会按块排版。竖排文字里绝对定位的盒子排在文字后面，不在它在行里本来的位置。
 - `subgrid` 和 `masonry`（Taffy 都没有）；会让渲染停下并报错。
@@ -281,7 +280,8 @@ python3 bench/compare.py Showcase --project bench/tailwind --frames 60
 - `text-spacing-trim: space-first` 和 `trim-start`（行首的开括号或开引号要挤压）；会让渲染停下并报错。
 - 在软连字符处断行（Chromium 会补上连字符并为它留出位置）、`hyphens: auto`；`min-height` 和 `max-height` 里的 `min-content` 等关键字（要先知道盒子的宽度）。都会让渲染停下并报错。
 - 日文的 `word-break: keep-all`：ICU4X 会在 々 和小假名之间断开，Chromium 不会。
-- `preserve-3d` 里互相穿插的盒子、透视中跑到观察者身后的盒子、浮动（见 [README](../README.zh-CN.md)）。
+- `preserve-3d` 里互相穿插的盒子、透视中跑到观察者身后的盒子。
+- 跟在同一行文字后面的浮动（Chromium 会从那一行开始放它）、行内元素里的浮动、竖排文字里的浮动；`shape-outside`。都会让渲染停下并报错。浮动画在所在层叠上下文的整个常规流之后，所以被负外边距拉到浮动上面的文字会被盖住；Chromium 是先画浮动再画文字。
 - 在层叠上下文里，常规流是逐个盒子画的（先背景，再它的文字）；Chromium 是先画所有块的背景，再画所有文字。只有后面的块盖住前面的文字时两者才不同。
 - 同类特效层没有合并成一次 dispatch。
 - 其他平台。

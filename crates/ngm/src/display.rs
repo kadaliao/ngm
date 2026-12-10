@@ -382,6 +382,11 @@ pub struct TextNode {
     /// punctuation isn't trimmed for a character of another word.
     #[serde(default)]
     pub words: bool,
+    /// The room floats leave beside the text, band by band: each band's
+    /// top and bottom, and the x and width of the room, in the text's own
+    /// units from its top left corner. Elsewhere a line is the width.
+    #[serde(default)]
+    pub around: Vec<[f32; 4]>,
 }
 
 /// Which characters of vertical text stand upright.

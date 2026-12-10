@@ -48,6 +48,7 @@ import { Limits } from "./Limits";
 import { Badges } from "./Badges";
 import { Layers } from "./Layers";
 import { Glass } from "./Glass";
+import { Floats } from "./Floats";
 import { Numbering } from "./Numbering";
 import { Lottie } from "./Lottie";
 import { Decorations } from "./Decorations";
@@ -112,6 +113,7 @@ export const Root = () => (
     <Composition id="Badges" component={Badges} durationInFrames={30} fps={30} width={1920} height={1080} />
       <Composition id="Layers" component={Layers} durationInFrames={30} fps={30} width={1920} height={1080} />
       <Composition id="Glass" component={Glass} durationInFrames={30} fps={30} width={1920} height={1080} />
+      <Composition id="Floats" component={Floats} durationInFrames={30} fps={30} width={1920} height={1080} />
     <Composition id="Numbering" component={Numbering} durationInFrames={30} fps={30} width={1680} height={600} />
     <Composition id="Lottie" component={Lottie} durationInFrames={90} fps={30} width={1280} height={720} />
     <Composition id="Decorations" component={Decorations} durationInFrames={30} fps={30} width={1920} height={1080} />

@@ -273,6 +273,7 @@ way are fine; update the table.
 | Badges | bench/remotion | 0 | 0.08 | 0.08 |
 | Layers | bench/remotion | 0 | 0.62 | 0.55 |
 | Glass | bench/remotion | 0 | 0.57 | 0.50 |
+| Floats | bench/remotion | 0 | 0.79 | 0.79 |
 
 By default the largest are Motifs, Dense and Cards: a filter over the
 whole frame folded into the colors, gradients from samples, the whole
@@ -654,6 +655,28 @@ machine are noise: look at `uptime` first.
   doesn't blend is drawn in clip layers a run at a time, and a blending
   group cuts its own layer to the held clips (DestIn) before it is put
   down.
+- **Floats are Taffy's, and text wraps around them in parley**
+  (`vendor/taffy`'s `float_layout`, `BlockContext::float_bands`;
+  `text.rs` `break_around`), measured. A float is a block (CSS's
+  blockification) that Taffy's float context places in its block
+  formatting context. A run of text is a leaf with `display: block`, so
+  it is in that context too, and Taffy hands the measure function the
+  context, from which it takes the room the floats leave, band by band
+  (`TextNode::around`, kept on the item for painting). Each line is
+  broken in the room beside all of its height (first the room at its
+  top, then again if the line came out taller), from where the room
+  starts; a line whose first piece doesn't fit goes down to where the
+  floats end. A leaf in a context with floats isn't cached: what it
+  measures depends on the floats beside it. At its final layout Taffy
+  gives the measure function no known width, only the room; until that
+  was taken as the width, the text was laid out without the floats there
+  and its block was a line short. A float is painted by its stacking
+  context, or the positioned box it is in (painted as one), after the
+  flow: a block after it draws its background under it, as in Chromium.
+  Text after a float in a block is laid out beside it; a float after
+  text in its line would have to be placed from that line, and stops the
+  render. Floats: 24 cases, each as Chromium lays it out (0.79/255 at
+  15px Helvetica, which is what the same text is off by without floats).
 - **Taffy lays out an absolutely positioned box in its parent.** The
   builder moves its node to its containing block (`Builder::cbs`), leaves a
   zero-size stand-in in the parent for axes with no inset (the static
@@ -2098,8 +2121,6 @@ machine are noise: look at `uptime` first.
 
 ## Not done yet
 
-Likely next, in that order: floats, then the rest below.
-
 - SVG filters: a shadow or glow cast by another, `arithmetic` other
   than an inner shadow's, `feTurbulence`'s noise
   blurred, moved or put together with the element's picture (noise cut
@@ -2138,8 +2159,7 @@ Likely next, in that order: floats, then the rest below.
   to mount early.
 - `counter-reset`, `-increment` or `-set` of `list-item` (which would
   renumber list items), `@counter-style`, pictures in
-  `content`, `::first-line`, a floated `::first-letter` (a drop cap,
-  which needs floats), `initial-letter`: all stop the render.
+  `content`, `::first-line`, `initial-letter`: all stop the render.
   So do list markers that are pictures (`list-style-image`) or
   disclosure triangles, right to left, on a pseudo-element,
   or outside an item whose first line can't be found (one that starts
@@ -2165,8 +2185,12 @@ Likely next, in that order: floats, then the rest below.
 - `word-break: keep-all` in Japanese: ICU4X breaks between 々 and a
   small kana, Chromium doesn't.
 - Boxes in `preserve-3d` that cut through each other, a box in
-  perspective that passes behind the viewer, floats (see README "Not
-  yet").
+  perspective that passes behind the viewer.
+- A float after text in its line (Chromium places it from that line),
+  inside an inline element, or in vertical text; `shape-outside`. All
+  stop the render. Floats are painted after the whole flow of their
+  stacking context, so text pulled over one (a negative margin) is under
+  it; Chromium paints floats before text.
 - In a stacking context, the flow is painted box by box (background, then
   its text); Chromium paints all block backgrounds first, then all text.
   They differ only where a later block overlaps earlier text.

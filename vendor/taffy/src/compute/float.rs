@@ -309,6 +309,19 @@ impl FloatContext {
         self.has_floats && self.segments.last().is_some_and(|seg| seg.y.end > min_y)
     }
 
+    /// The room the floats leave in each segment that ends below `min_y`, within
+    /// `containing_block_insets`: its top and bottom, and the x and width of the room.
+    pub fn bands(&self, min_y: f32, containing_block_insets: FloatInsets) -> Vec<[f32; 4]> {
+        self.segments
+            .iter()
+            .filter(|segment| segment.y.end > min_y)
+            .map(|segment| {
+                let insets = containing_block_insets.max(segment.insets);
+                [segment.y.start, segment.y.end, insets.left, self.available_width - insets.left - insets.right]
+            })
+            .collect()
+    }
+
     /// Set the width of the `FloatContext`
     pub fn set_width(&mut self, available_width: f32) {
         self.available_width = available_width;

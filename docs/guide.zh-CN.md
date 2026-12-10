@@ -396,7 +396,7 @@ ngm 宁可停下来，也不交出一个和 Remotion 不一样的视频。判断
 - 会改变画面、而 ngm 暂时画不了的 CSS，会让渲染停下并报错，指出属性、值和元素：
 
   ```
-  ngm can't do `float: left` yet (use flex or grid), on <div class="card">
+  ngm can't do `column-count: 2` yet (use grid or flex), on <div class="card">
   ```
 
   Chromium 用系统外观绘制的元素（表单控件、自己没设背景或边框的 `<button>`）也一样。

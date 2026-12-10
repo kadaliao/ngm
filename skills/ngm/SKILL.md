@@ -125,7 +125,7 @@ draw stops the render with an error naming the property, the value and the
 element, or the file and line:
 
 ```
-ngm can't do `float: left` yet (use flex or grid), on <div class="card">
+ngm can't do `column-count: 2` yet (use grid or flex), on <div class="card">
 ```
 
 Change that one thing (the table below says to what) and render again.
@@ -140,13 +140,14 @@ nothing in a video.
 | `@remotion/*` packages other than `transitions`, `google-fonts` and `fonts` (`paths`, `shapes`, `noise`, `media-utils`, `motion-blur`, `three`…) | the SVG or the arithmetic in the project's own code (next section) |
 | `@remotion/lottie` | lottie-web held at the frame: `lottie.loadAnimation({ container, renderer: "svg", autoplay: false, animationData })` in a layout effect, then `anim.goToAndStop((frame / fps) * 1000)` in one that depends on the frame |
 | `getBBox` of a group or text, `getBoundingClientRect()` of an element inside an `<svg>` | `getBoundingClientRect()` of the `<svg>`, or of an HTML element holding the text; a shape's own `getBBox()`; sizes from constants and `useVideoConfig()` |
-| Floats, multi-column layout, `subgrid` | flex or grid |
+| Multi-column layout, `subgrid` | flex or grid |
+| A float after text in its line, or inside an inline element (`<span>`) | the float first in its block, before the text |
 | A table's `<caption>`, column backgrounds, collapsed borders other than solid, percentage heights on rows or cells | a heading above the table, the background on the cells, `border-collapse: separate` or solid borders, heights in px |
 | `box-shadow` or `backdrop-filter` on an inline element (`<span>`) | the span as `inline-block` |
 | `backdrop-filter` on a box turned in 3D (`rotateY`, `perspective`) | a 2D turn (`rotate()`, `scale()`), or no backdrop filter while it turns |
 | Form controls; a `<button>` with no background or border of its own | a `<div>` styled as the control, or the button with its own background or border |
 | `font-family: -apple-system` alone | `system-ui` (headless Chromium doesn't know `-apple-system` either) |
-| `counter-reset` of `list-item`, `@counter-style`, `::first-line`, a floated `::first-letter` (drop cap), `initial-letter`, `hyphens: auto` | a counter of your own, a predefined counter style (`simp-chinese-informal`, `cjk-decimal`…) or the number as text; a big `::first-letter` in the line, or the letter as a flex item beside the paragraph |
+| `counter-reset` of `list-item`, `@counter-style`, `::first-line`, `initial-letter`, `hyphens: auto` | a counter of your own, a predefined counter style (`simp-chinese-informal`, `cjk-decimal`…) or the number as text; a floated `::first-letter` for a drop cap |
 | SVG `<textPath>`, a position for each character (`x="1 2 3"`, `rotate`), `textLength`, `<foreignObject>`, `<animate>`; `context-fill` from a gradient | a `<tspan>` (or `<text>`) for each piece, HTML placed over the `<svg>`, attributes from the frame; the marker's own gradient |
 | SVG filters displacing by the element's own picture, or lighting it (a bevel); `filter: url(#a) blur(2px)` on an element inside an `<svg>` | blurs, `feDropShadow`, `feColorMatrix`, `feComponentTransfer`, `feMorphology`, `feTurbulence` (lit by `feDiffuseLighting` too, for paper; `feDisplacementMap` by noise for ripples); one filter on the element and the other on a wrapper |
 | Canvas `strokeText` after `setLineDash`, `getImageData`, `toDataURL` | a solid stroke, or text in HTML with `-webkit-text-stroke`; values kept in the code instead of read back |

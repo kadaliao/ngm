@@ -1118,6 +1118,13 @@ fn defaults(tag: &str) -> &'static [(&'static str, &'static str)] {
     }
 }
 
+/// A side a box is floated to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Display {
     Block,
@@ -1322,6 +1329,9 @@ pub struct Computed {
     /// Laid out as a box of its own but standing in a line of text:
     /// inline-block, inline-flex, inline-grid, inline-table.
     pub atomic: bool,
+    /// Floated, to the left or the right (`float`, in a block: not out
+    /// of the flow, not a flex or grid item).
+    pub float: Option<Side>,
     pub positioned: bool,
     pub z_index: Option<i32>,
     pub visible: bool,
@@ -1451,6 +1461,7 @@ impl Computed {
         let Computed {
             decls: _,
             atomic: _,
+            float: _,
             positioned: _,
             z_index: _,
             opacity: _,
@@ -1561,6 +1572,7 @@ impl Computed {
             root_font_size: ROOT_FONT_SIZE,
             display: Display::Block,
             atomic: false,
+            float: None,
             positioned: false,
             z_index: None,
             visible: true,
@@ -1808,7 +1820,20 @@ impl Computed {
         // word blurred in its sentence was on a line by itself.
         let filtered = display == Display::Inline && !out_of_flow && get("filter").is_some_and(|v| v != "none");
         let display = if filtered { Display::InlineBlock } else { display };
-        let atomic = !out_of_flow && (filtered || matches!(get("display"), Some("inline-block" | "inline-flex" | "inline-grid" | "inline-table")));
+        // A float is a block (CSS's blockification) beside which the text
+        // after it wraps; a flex or grid item, or a box out of the flow,
+        // isn't floated.
+        let float = match get("float") {
+            _ if out_of_flow || matches!(parent.display, Display::Flex | Display::Grid) || display == Display::None => None,
+            Some("left" | "inline-start") => Some(Side::Left),
+            Some("right" | "inline-end") => Some(Side::Right),
+            _ => None,
+        };
+        let display = match display {
+            Display::Inline | Display::InlineBlock if float.is_some() => Display::Block,
+            d => d,
+        };
+        let atomic = !out_of_flow && float.is_none() && (filtered || matches!(get("display"), Some("inline-block" | "inline-flex" | "inline-grid" | "inline-table")));
         // A table's parts are boxes of a table only where they are in the
         // flow and not flex or grid items, which are blocks (CSS's
         // blockification); a table stays a table.
@@ -1980,6 +2005,7 @@ impl Computed {
         Computed {
             display,
             atomic,
+            float,
             positioned: matches!(get("position"), Some("absolute" | "relative" | "fixed" | "sticky")),
             z_index: get("zIndex").and_then(css::number).map(|z| z as i32),
             visible: match get("visibility") {

@@ -1128,7 +1128,7 @@ impl<'d> Builder<'d, '_> {
                 let items = &b.items;
                 let viewport = b.viewport;
                 b.taffy
-                    .compute_layout_with_measure(node, Size { width: room, height: AvailableSpace::MaxContent }, |inputs, _id, ctx, style| super::leaf(text, items, viewport, inputs, ctx, style))
+                    .compute_layout_with_measure(node, Size { width: room, height: AvailableSpace::MaxContent }, |inputs, _id, ctx, style, floats| super::leaf(text, items, viewport, inputs, ctx, style, floats))
                     .map_err(|e| e.to_string())?;
                 b.taffy.layout(node).map(|l| *l).map_err(|e| e.to_string())
             };

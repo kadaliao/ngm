@@ -221,6 +221,18 @@ impl BlockContext<'_> {
         })
     }
 
+    /// The room the floats leave for content in this block, band by band below its top: each
+    /// band's top and bottom, and the x and width of the room, relative to this block. Lines of
+    /// text are laid out in it (each in the room beside all of its height).
+    pub fn float_bands(&self) -> Vec<[f32; 4]> {
+        self.bfc
+            .float_context
+            .bands(self.y_offset, self.content_box_insets)
+            .into_iter()
+            .map(|[y0, y1, x, width]| [y0 - self.y_offset, y1 - self.y_offset, x - self.insets.left, width])
+            .collect()
+    }
+
     /// Search a space suitable for laying out non-floated content of the given height into
     pub fn find_content_slot(&self, min_y: f32, height: f32, clear: Clear, after: Option<usize>) -> ContentSlot {
         let mut slot = self.bfc.float_context.find_content_slot(

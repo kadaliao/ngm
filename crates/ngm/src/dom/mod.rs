@@ -436,11 +436,14 @@ struct Item<'d> {
     /// And if that element is a stacking context (a z-index), its layer
     /// (`Span::layer`): painted in it, by z-index about its text.
     context: Option<(usize, i32)>,
+    /// For text beside floats: the room they leave (`TextNode::around`),
+    /// as its last layout had it.
+    around: std::cell::RefCell<Vec<[f32; 4]>>,
 }
 
 impl<'d> Item<'d> {
     fn new(kind: Kind<'d>, style: Rc<Computed>, node: NodeId) -> Item<'d> {
-        Item { kind, style, node, children: Vec::new(), cb: None, probe: None, line_in: None, end: 0, reordered: false, parent: None, of: None, caret: None, inline_cb: None, context: None }
+        Item { kind, style, node, children: Vec::new(), cb: None, probe: None, line_in: None, end: 0, reordered: false, parent: None, of: None, caret: None, inline_cb: None, context: None, around: Default::default() }
     }
 }
 
@@ -1251,7 +1254,7 @@ impl<'d> Builder<'d, '_> {
     /// A `::before` or `::after` in the search for a first letter.
     fn seek_generated(&self, el: &'d Element, parent: &Rc<Computed>, st: &mut Seek, top: bool) -> Result<Letter, String> {
         let s = self.style(el, parent, usize::MAX)?;
-        if s.display == Show::None || matches!(s.get("position"), Some("absolute" | "fixed")) {
+        if s.display == Show::None || matches!(s.get("position"), Some("absolute" | "fixed")) || s.float.is_some() {
             return Ok(Letter::Go);
         }
         if s.atomic || !matches!(s.display, Show::Inline | Show::Block | Show::Contents) || (s.display == Show::Block && (st.inline || !top)) {
@@ -1391,6 +1394,12 @@ impl<'d> Builder<'d, '_> {
         // Out of the flow: a box of its own, placed from where it would
         // have been in the line (its static position, `Text::caret`).
         // In vertical text it is laid out as a box after the text.
+        if style.float.is_some() {
+            if within.is_some() {
+                return Err(format!("ngm can't float {} inside an inline element yet; put it straight in the block, before the text", describe(el)));
+            }
+            return Ok(false);
+        }
         if matches!(style.get("position"), Some("absolute" | "fixed")) {
             if around.writing.vertical() {
                 return Ok(false);
@@ -1611,7 +1620,9 @@ impl<'d> Builder<'d, '_> {
         if !inlines_of.is_empty() {
             self.inlines_of.insert(i, inlines_of);
         }
-        let taffy_node = self.taffy.new_leaf_with_context(Style::default(), Measure::Text(i)).map_err(|e| e.to_string())?;
+        // A block's text, so that it is in its block formatting context
+        // and wraps around the floats there.
+        let taffy_node = self.taffy.new_leaf_with_context(Style { display: taffy::Display::Block, ..Style::default() }, Measure::Text(i)).map_err(|e| e.to_string())?;
         self.items.push(Item::new(Kind::Text(node, decos, span_styles), block.clone(), taffy_node));
         // The boxes in the lines are drawn with the text.
         for (span, a) in atomics {
@@ -1814,13 +1825,25 @@ impl<'d> Builder<'d, '_> {
                             continue;
                         }
                         let away = matches!(s.get("position"), Some("absolute" | "fixed"));
+                        // A float comes before the text that wraps around
+                        // it: one after text on its line would have to be
+                        // placed from that line.
+                        if flow && s.float.is_some() && pieces.iter().any(|p| !p.text.trim().is_empty() || p.atomic.is_some() || p.br || p.away.is_some()) {
+                            return Err(format!("ngm can't float {} after text in its line yet; put it before the text it is beside", describe(e)));
+                        }
+                        if s.float.is_some() && style.writing.vertical() {
+                            return Err(format!("ngm can't float {} in vertical text yet; use flex or grid", describe(e)));
+                        }
+                        if s.float.is_some() && s.get("shapeOutside").is_some_and(|v| v != "none") {
+                            return Err(format!("ngm can't wrap text around a shape yet (`shape-outside: {}` on {})", s.get("shapeOutside").unwrap_or(""), describe(e)));
+                        }
                         if flow && !pieces.is_empty() && away {
                             out_of_flow.push(self.element(e, s, Some(i))?);
                             continue;
                         }
                         // Flex and grid items each stand alone; so do blocks.
                         if !pieces.is_empty() {
-                            let first = !flow || children.iter().all(|c: &usize| matches!(self.items[*c].style.get("position"), Some("absolute" | "fixed")));
+                            let first = !flow || children.iter().all(|c: &usize| matches!(self.items[*c].style.get("position"), Some("absolute" | "fixed")) || self.items[*c].style.float.is_some());
                             self.mark_line(i, &mut pieces, &style, false);
                             if let Some(t) = self.run(std::mem::take(&mut pieces), &style, first, flow)? {
                                 children.push(t);
@@ -1849,7 +1872,7 @@ impl<'d> Builder<'d, '_> {
             // A list item with nothing in it has a line for its marker.
             let empty = own_marker && children.is_empty() && out_of_flow.is_empty() && pieces.iter().all(|p| p.text.trim().is_empty() && p.atomic.is_none());
             if !pieces.is_empty() || empty {
-                let first = !flow || children.iter().all(|c: &usize| matches!(self.items[*c].style.get("position"), Some("absolute" | "fixed")));
+                let first = !flow || children.iter().all(|c: &usize| matches!(self.items[*c].style.get("position"), Some("absolute" | "fixed")) || self.items[*c].style.float.is_some());
                 self.mark_line(i, &mut pieces, &style, empty);
                 if let Some(t) = self.run(pieces, &style, first, flow)? {
                     children.push(t);
@@ -2569,8 +2592,8 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
         let items = &b.items;
         let viewport = b.viewport;
         b.taffy
-            .compute_layout_with_measure(root, Size { width: AvailableSpace::Definite(width), height: AvailableSpace::Definite(height) }, |inputs, _id, ctx, style| {
-                leaf(text, items, viewport, inputs, ctx, style)
+            .compute_layout_with_measure(root, Size { width: AvailableSpace::Definite(width), height: AvailableSpace::Definite(height) }, |inputs, _id, ctx, style, floats| {
+                leaf(text, items, viewport, inputs, ctx, style, floats)
             })
             .map_err(|e| e.to_string())
     };
@@ -2650,7 +2673,7 @@ fn lower_once(dom: &[DomNode], text: &mut Text, assets: &Assets, styles: &Styles
         let lt = *b.taffy.layout(b.items[t].node).map_err(|e| e.to_string())?;
         let Kind::Text(node, ..) = &b.items[t].kind else { continue };
         let area = vello::kurbo::Rect::new(lt.location.x as f64, lt.location.y as f64, (lt.location.x + lt.size.width) as f64, (lt.location.y + lt.size.height) as f64);
-        let placed = paint::placed(&b.items[t].style, node, area);
+        let placed = paint::placed(&b.items[t], node, area);
         if let Some((_, r)) = text.boxes(&placed).into_iter().find(|(s, _)| *s == span) {
             let m = b.taffy.layout(b.items[a].node).map_err(|e| e.to_string())?.margin;
             let (dx, dy) = node.spans[span].moved;
@@ -2760,6 +2783,7 @@ fn text_node(spans: Vec<display::Span>, inlines: Vec<display::Inline>, block: &C
             _ => None,
         },
         words: false,
+        around: Vec::new(),
     }
 }
 
@@ -2809,7 +2833,7 @@ fn out_of_flow_in_lines(b: &mut Builder, text: &mut Text) -> Result<(HashMap<usi
             continue;
         }
         let area = area_of(b, t)?;
-        let placed = paint::placed(&b.items[t].style, node, area);
+        let placed = paint::placed(&b.items[t], node, area);
         for (a, k, block) in carets {
             // A block-level one is on the next line, if anything comes
             // before it on its own, at the line's start.
@@ -2832,7 +2856,7 @@ fn out_of_flow_in_lines(b: &mut Builder, text: &mut Text) -> Result<(HashMap<usi
         if let Some((t, e)) = b.inline_cbs[k].at
             && let Kind::Text(node, ..) = &b.items[t].kind
         {
-            let placed = paint::placed(&b.items[t].style, node, area_of(b, t)?);
+            let placed = paint::placed(&b.items[t], node, area_of(b, t)?);
             let fragments = text.fragments(&placed);
             let within = |span: usize| {
                 let mut at = placed.spans[span].inline;
@@ -2875,7 +2899,7 @@ fn out_of_flow_in_lines(b: &mut Builder, text: &mut Text) -> Result<(HashMap<usi
         let items = &b.items;
         let viewport = b.viewport;
         b.taffy
-            .compute_layout_with_measure(wrapper, Size { width: AvailableSpace::Definite(size.width), height: AvailableSpace::Definite(size.height) }, |inputs, _id, ctx, style| leaf(text, items, viewport, inputs, ctx, style))
+            .compute_layout_with_measure(wrapper, Size { width: AvailableSpace::Definite(size.width), height: AvailableSpace::Definite(size.height) }, |inputs, _id, ctx, style, floats| leaf(text, items, viewport, inputs, ctx, style, floats))
             .map_err(|e| e.to_string())?;
     }
     Ok((statics, wrapped))
@@ -2997,7 +3021,7 @@ impl Builder<'_, '_> {
             let items = &b.items;
             let viewport = b.viewport;
             b.taffy
-                .compute_layout_with_measure(node, Size { width: room, height: AvailableSpace::MaxContent }, |inputs, _id, ctx, style| leaf(text, items, viewport, inputs, ctx, style))
+                .compute_layout_with_measure(node, Size { width: room, height: AvailableSpace::MaxContent }, |inputs, _id, ctx, style, floats| leaf(text, items, viewport, inputs, ctx, style, floats))
                 .map_err(|e| e.to_string())?;
             b.taffy.layout(node).map(|l| *l).map_err(|e| e.to_string())
         };
@@ -3057,7 +3081,7 @@ fn lay_atomic(b: &mut Builder, text: &mut Text, a: usize, room: AvailableSpace, 
     let viewport = b.viewport;
     let height = tall.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite);
     b.taffy
-        .compute_layout_with_measure(node, Size { width: room, height }, |inputs, _id, ctx, style| leaf(text, items, viewport, inputs, ctx, style))
+        .compute_layout_with_measure(node, Size { width: room, height }, |inputs, _id, ctx, style, floats| leaf(text, items, viewport, inputs, ctx, style, floats))
         .map_err(|e| e.to_string())?;
     let l = *b.taffy.layout(node).map_err(|e| e.to_string())?;
     let m = l.margin;
@@ -3066,13 +3090,33 @@ fn lay_atomic(b: &mut Builder, text: &mut Text, a: usize, room: AvailableSpace, 
 }
 
 /// Lays out a leaf: text, or something with a natural size.
-fn leaf(text: &mut Text, items: &[Item], viewport: (f32, f32), inputs: taffy::LayoutInput, ctx: Option<&mut Measure>, style: &Style) -> taffy::LayoutOutput {
+fn leaf(text: &mut Text, items: &[Item], viewport: (f32, f32), inputs: taffy::LayoutInput, ctx: Option<&mut Measure>, style: &Style, floats: Option<&taffy::BlockContext>) -> taffy::LayoutOutput {
     let run = match &ctx {
         Some(Measure::Text(i)) => Some(*i),
         _ => None,
     };
+    // Text beside floats is laid out in the room they leave (the bands
+    // below its top), at the width it is given.
+    let around = floats.filter(|f| f.has_floats()).map(|f| f.float_bands()).unwrap_or_default();
+    if let (Some(i), taffy::RunMode::PerformLayout) = (run, inputs.run_mode) {
+        *items[i].around.borrow_mut() = around.clone();
+    }
     let mut out = taffy::compute_leaf_layout(inputs, style, paint::calc_value, |known, available| match ctx {
         Some(Measure::Text(i)) if items[*i].style.writing.vertical() => measure_vertical(text, &items[*i], viewport, known, available, inputs.axis),
+        Some(Measure::Text(i))
+            if !around.is_empty()
+                && let Some(width) = known.width.or(match available.width {
+                    AvailableSpace::Definite(w) => Some(w),
+                    _ => None,
+                }) =>
+        {
+            // At the width it is given (laid out, known only as the room).
+            let Kind::Text(node, ..) = &items[*i].kind else { return Size::ZERO };
+            let node = TextNode { around: around.clone(), ..node.clone() };
+            let limit = Some(width).filter(|_| items[*i].style.white_space.wraps());
+            let (_, h) = text.measure(&node, limit);
+            Size { width, height: known.height.unwrap_or(h) }
+        }
         Some(Measure::Text(i)) => measure_text(text, &items[*i], known, available),
         Some(Measure::Natural(w, h)) => measure_natural(known, *w, *h),
         None => Size::ZERO,
@@ -3083,7 +3127,7 @@ fn leaf(text: &mut Text, items: &[Item], viewport: (f32, f32), inputs: taffy::La
         && !items[i].style.writing.vertical()
         && let Kind::Text(node, ..) = &items[i].kind
     {
-        let placed = paint::placed(&items[i].style, node, vello::kurbo::Rect::new(0.0, 0.0, out.size.width as f64, out.size.height as f64));
+        let placed = paint::placed(&items[i], node, vello::kurbo::Rect::new(0.0, 0.0, out.size.width as f64, out.size.height as f64));
         if let Some((first, last)) = text.baselines(&placed) {
             out.baselines = taffy::Baselines { first: Some(first as f32), last: Some(last as f32) };
         }
@@ -3119,7 +3163,7 @@ fn find_baseline(b: &Builder, text: &mut Text, i: usize, last: bool) -> Result<O
         }
         if let Kind::Text(node, ..) = &item.kind {
             let l = b.taffy.layout(item.node).map_err(|e| e.to_string())?;
-            let placed = paint::placed(&item.style, node, vello::kurbo::Rect::new(0.0, 0.0, l.size.width as f64, l.size.height as f64));
+            let placed = paint::placed(item, node, vello::kurbo::Rect::new(0.0, 0.0, l.size.width as f64, l.size.height as f64));
             return Ok(text.baselines(&placed).map(|(first, end)| if last { end } else { first }));
         }
         let mut kids: Vec<usize> = item.children.iter().copied().filter(|&c| b.items[c].cb.is_none()).collect();
@@ -3319,8 +3363,8 @@ mod tests {
             let assets = Assets::new(PathBuf::from("/nonexistent"));
             lower(&dom(json), &mut text, &assets, &Styles::default(), 400.0, 200.0).map(|_| ())
         };
-        let err = lower(r##"[{"t":"div","a":{"className":"card"},"s":{"float":"left"}}]"##).unwrap_err();
-        assert_eq!(err, "ngm can't do `float: left` yet (use flex or grid), on <div class=\"card\">");
+        let err = lower(r##"[{"t":"div","a":{"className":"card"},"s":{"columnCount":"2"}}]"##).unwrap_err();
+        assert_eq!(err, "ngm can't do `column-count: 2` yet (use grid or flex), on <div class=\"card\">");
         assert!(lower(r##"[{"t":"div","s":{"font":"menu"}}]"##).unwrap_err().contains("`font: menu`"));
         // Not shown, not drawn wrong.
         assert!(lower(r##"[{"t":"div","s":{"display":"none","float":"left"}}]"##).is_ok());
@@ -3555,7 +3599,9 @@ mod tests {
         assert_eq!(spans(red, r##"{"t":"ul","c":[{"t":"li","c":["ab"]},{"t":"li","c":["cd"]}]}"##).unwrap(), "\u{fffc}|[a]|b|\u{fffc}|[c]|d");
         // What Chromium passes over there, and what stops.
         assert_eq!(spans("p::first-letter{color:red;display:block;position:absolute}", r##"{"t":"p","c":["ab"]}"##).unwrap(), "[a]|b");
-        assert!(spans("p::first-letter{float:left}", r##"{"t":"p","c":["ab"]}"##).unwrap_err().contains("float"));
+        // A floated one is a box beside the text (a drop cap), painted
+        // after the flow.
+        assert_eq!(spans("p::first-letter{float:left;color:red}", r##"{"t":"p","c":["ab"]}"##).unwrap(), "b|[a]");
     }
 
     #[test]
@@ -3604,7 +3650,7 @@ mod tests {
         assert!(all(&sheet("@counter-style thumbs{system:cyclic;symbols:'+'} .a::before{content:counter(x, thumbs)}", el)).unwrap_err().contains("@counter-style"));
         assert!(all(&sheet(".a{counter-reset:var(--n)} .a::before{content:counter(x)}", el)).unwrap_err().contains("var(--n)"));
         assert!(all(&sheet(".a::first-line{color:red}", el)).unwrap_err().contains("::first-line"));
-        assert!(all(&sheet(".a::before{content:'';float:left}", el)).unwrap_err().contains("float"));
+        assert!(all(&sheet(".a::before{content:'';float:left}", el)).is_ok());
         // ...but not what isn't a box.
         assert!(all(&sheet(".a::before{content:none;float:left}", el)).is_ok());
     }
@@ -3679,6 +3725,43 @@ mod tests {
         let (out, ..) = spans(&[s("  a \n b "), s(" c  ")], &HashMap::new()).unwrap();
         let texts: Vec<&str> = out.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(texts, ["a b ", "c"]);
+    }
+
+    #[test]
+    fn text_wraps_around_floats() {
+        // A float 100px wide and 50 tall, then text in 20px lines: the
+        // three lines beside it start after it, the rest at the block's
+        // edge. After text in its line, or in an inline element, a float
+        // stops the frame.
+        let mut text = Text::default();
+        let assets = Assets::new(PathBuf::from("/nonexistent"));
+        let words = "aaa bbb ccc ddd eee fff ggg hhh iii jjj kkk lll mmm nnn ooo ppp qqq rrr sss ttt uuu vvv www xxx yyy zzz";
+        let page = |kids: &str| format!(r##"[{{"t":"div","s":{{"width":200,"fontFamily":"Helvetica","fontSize":16,"lineHeight":"20px"}},"c":[{kids}]}}]"##);
+        let float = r##"{"t":"div","s":{"float":"left","width":100,"height":50}}"##;
+        let nodes = lower(&dom(&page(&format!(r##"{float},"{words}""##))), &mut text, &assets, &Styles::default(), 400.0, 400.0).unwrap();
+        fn find(nodes: &[Node]) -> Option<&TextNode> {
+            nodes.iter().find_map(|n| match n {
+                Node::Text(t) => Some(t),
+                Node::Group(g) => find(&g.children),
+                _ => None,
+            })
+        }
+        let t = find(&nodes).expect("the text").clone();
+        let mut starts: Vec<(usize, f64)> = Vec::new();
+        for f in text.fragments(&t) {
+            match starts.iter_mut().find(|(l, _)| *l == f.line) {
+                Some((_, x)) => *x = x.min(f.x0),
+                None => starts.push((f.line, f.x0)),
+            }
+        }
+        assert!(starts.len() > 4, "{starts:?}");
+        for (line, x) in starts {
+            assert_eq!(x.round(), if line < 3 { 100.0 } else { 0.0 }, "line {line}");
+        }
+        let err = lower(&dom(&page(&format!(r##""Some text",{float}"##))), &mut text, &assets, &Styles::default(), 400.0, 400.0).unwrap_err();
+        assert!(err.contains("after text in its line"), "{err}");
+        let err = lower(&dom(&page(&format!(r##"{{"t":"span","c":[{float}]}},"text""##))), &mut text, &assets, &Styles::default(), 400.0, 400.0).unwrap_err();
+        assert!(err.contains("inside an inline element"), "{err}");
     }
 
     #[test]

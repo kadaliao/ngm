@@ -58,6 +58,8 @@ struct Key {
     wrap: WrapStyle,
     upright: Option<Upright>,
     words: bool,
+    /// The room floats leave, band by band.
+    around: Vec<[u32; 4]>,
     /// The inline elements: size, weight, font, italic, vertical-align,
     /// line height, parent.
     inlines: Vec<(u32, u32, String, bool, Option<u32>, (u8, u32), (u8, u32), Option<u32>)>,
@@ -404,7 +406,10 @@ fn build(fonts: &mut FontContext, layouts: &mut LayoutContext<u32>, runs: &[Run]
     let indent = node.indent.map_or(0.0, |i| i.px + i.fraction * max_width.unwrap_or(0.0));
     let options = node.indent.map_or(IndentOptions::default(), |i| IndentOptions { each_line: i.each_line, hanging: i.hanging });
     layout.set_text_indent(indent, options);
-    break_lines(&mut layout, max_width, node.wrap, node.indent.is_some_and(|i| i.hanging).then_some(indent).unwrap_or(0.0));
+    match max_width {
+        Some(width) if !node.around.is_empty() => break_around(&mut layout, width, &node.around),
+        _ => break_lines(&mut layout, max_width, node.wrap, node.indent.is_some_and(|i| i.hanging).then_some(indent).unwrap_or(0.0)),
+    }
     (layout, ranges)
 }
 
@@ -571,6 +576,82 @@ fn break_lines(layout: &mut Layout<u32>, width: Option<f32>, wrap: WrapStyle, so
             breaker.set_prior_line_width(width);
         }
         i += 1;
+    }
+    breaker.finish();
+}
+
+/// How tall the lines are, from the top of the first to the bottom of
+/// the last: their heights added, unless floats moved some down.
+fn height(layout: &Layout<u32>) -> f32 {
+    let sum = layout.height();
+    match layout.lines().last() {
+        Some(last) if last.metrics().block_min_coord + last.metrics().line_height > sum + 0.01 => last.metrics().block_min_coord + last.metrics().line_height,
+        _ => sum,
+    }
+}
+
+/// Breaks the lines in the room floats leave (`around`, as
+/// `TextNode::around`), as CSS 2 has it: each line as wide as the room
+/// beside all of its height, from where the room starts; a line whose
+/// first piece doesn't fit in room the floats narrow goes down to where
+/// they end, until it fits or they are past. Lines are filled in turn
+/// (`text-wrap: balance` and `pretty` aren't for text beside floats).
+fn break_around(layout: &mut Layout<u32>, width: f32, around: &[[f32; 4]]) {
+    const EPS: f32 = 0.01;
+    // The room beside the band from `top`, `h` tall; and whether floats
+    // narrow it.
+    let room = |top: f32, h: f32| {
+        let (mut x0, mut x1) = (0.0f32, width);
+        for b in around {
+            if b[0] < top + h.max(EPS) && b[1] > top {
+                x0 = x0.max(b[2]);
+                x1 = x1.min(b[2] + b[3]);
+            }
+        }
+        (x0, (x1 - x0).max(0.0), x0 > EPS || x1 < width - EPS)
+    };
+    // Where the floats beside the band from `top`, `h` tall, end first.
+    let past = |top: f32, h: f32| {
+        around
+            .iter()
+            .filter(|b| b[0] < top + h.max(EPS) && b[1] > top + EPS && (b[2] > EPS || b[2] + b[3] < width - EPS))
+            .map(|b| b[1])
+            .reduce(f32::min)
+    };
+    let mut breaker = layout.break_lines();
+    breaker.state_mut().set_layout_max_advance(width);
+    let mut height = 0.0f32;
+    'lines: while !breaker.is_done() {
+        let saved = breaker.state().clone();
+        let mut top = saved.line_y() as f32;
+        let mut tries = 0;
+        loop {
+            let (x, w, _) = room(top, height);
+            breaker.revert_to(saved.clone());
+            breaker.state_mut().set_line_y(top as f64);
+            breaker.state_mut().set_line_x(x);
+            breaker.state_mut().set_line_max_advance(w);
+            let Some(YieldData::LineBreak(line)) = breaker.break_next() else { break 'lines };
+            let h = (line.line_y_end - line.line_y_start) as f32;
+            tries += 1;
+            let (x2, w2, narrowed) = room(top, h);
+            if ((x2 - x).abs() > EPS || (w2 - w).abs() > EPS) && tries < 8 {
+                // Taller than the room it was given: again in the room
+                // beside all of it.
+                height = h;
+                continue;
+            }
+            let content = line.metrics.advance - line.metrics.hanging_advance + line.metrics.indent.max(0.0);
+            if content > w + EPS && narrowed && tries < 64 {
+                if let Some(next) = past(top, h) {
+                    top = next;
+                    height = h;
+                    continue;
+                }
+            }
+            height = h;
+            break;
+        }
     }
     breaker.finish();
 }
@@ -1080,6 +1161,7 @@ impl Text {
             wrap: node.wrap,
             upright: node.upright,
             words: node.words,
+            around: node.around.iter().map(|b| b.map(f32::to_bits)).collect(),
             inlines: node.inlines.iter().map(|e| (e.size.to_bits(), e.weight.to_bits(), e.font.clone(), e.italic, e.stretch.map(f32::to_bits), valign_key(e.valign), leading_key(e.leading), e.parent.map(|p| p as u32))).collect(),
         };
         if self.cache.len() >= CACHE_LIMIT && !self.cache.contains_key(&key) {
@@ -1111,7 +1193,7 @@ impl Text {
     fn origin(&mut self, node: &TextNode) -> (f64, f64, f64, f64) {
         let align = align_code(node.align.as_deref());
         let layout = self.layout(node);
-        let (w, h) = (node.max_width.unwrap_or(layout.width()) as f64, layout.height() as f64);
+        let (w, h) = (node.max_width.unwrap_or(layout.width()) as f64, height(layout) as f64);
         let x = match align {
             1 => node.x - w / 2.0,
             2 => node.x - w,
@@ -1126,9 +1208,9 @@ impl Text {
     pub fn measure(&mut self, node: &TextNode, max_width: Option<f32>) -> (f32, f32) {
         let layout = self.layout_within(node, max_width);
         if max_width == Some(0.0) {
-            return (layout.calculate_content_widths().min, layout.height());
+            return (layout.calculate_content_widths().min, height(layout));
         }
-        (layout.width(), layout.height())
+        (layout.width(), height(layout))
     }
 
     /// Where each span's text (with the room before and after it) is: one
@@ -1245,7 +1327,7 @@ impl Text {
                 }
             }
         }
-        let across = found.unwrap_or(if end == f64::MIN { m.offset as f64 } else { end - m.hanging_advance as f64 });
+        let across = found.unwrap_or(if end == f64::MIN { (m.offset + m.inline_min_coord) as f64 } else { end - m.hanging_advance as f64 });
         Some((x + across, y + m.block_min_coord as f64, y + m.block_max_coord as f64, index > line.text_range().start))
     }
 
@@ -1446,7 +1528,7 @@ impl Text {
                     }
                 }
             }
-            let end = (lm.offset + lm.advance - lm.hanging_advance) as f64;
+            let end = (lm.inline_min_coord + lm.offset + lm.advance - lm.hanging_advance) as f64;
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(run) = item else { continue };
                 let r = run.run();
@@ -1525,6 +1607,7 @@ impl Text {
             inlines: Vec::new(),
             upright: None,
             words: false,
+            around: Vec::new(),
         };
         let layout = self.layout(&node);
         let m = layout
@@ -1618,7 +1701,7 @@ impl Text {
                 }
             }
             // White space hanging at the end isn't decorated.
-            let end = (lm.offset + lm.advance - lm.hanging_advance) as f64;
+            let end = (lm.inline_min_coord + lm.offset + lm.advance - lm.hanging_advance) as f64;
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(run) = item else { continue };
                 let r = run.run();

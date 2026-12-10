@@ -37,7 +37,7 @@ rustc-hash = "2"
 serde = { version = "1", features = ["derive"] }
 skrifa = "0.50"
 serde_json = { version = "1", features = ["preserve_order"] }
-taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size", "parse", "calc"] }
+taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "float_layout", "content_size", "parse", "calc"] }
 vello = "0.12.1"
 wuff = "0.2.10"
 base64 = "0.23"

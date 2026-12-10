@@ -124,7 +124,6 @@ const NOT_DONE: &[(&str, &[&str], &str)] = &[
     ("cornerInlineStartShape", &["round", "superellipse(1)"], ""),
     ("cornerInlineEndShape", &["round", "superellipse(1)"], ""),
     ("direction", &["ltr"], ""),
-    ("float", &["none"], "use flex or grid"),
     // What is left of a `font` shorthand ngm couldn't read: a system font.
     ("font", &[], "give the size and family: `font: 20px Inter`"),
     ("fontLanguageOverride", &["normal"], ""),
@@ -1270,9 +1269,7 @@ mod tests {
     #[test]
     fn what_ngm_cant_draw_stops() {
         let cx = base();
-        assert!(check("float", "none", &cx).is_ok());
-        assert!(check("float", "inherit", &cx).is_ok());
-        assert_eq!(check("float", "left", &cx).unwrap_err(), "ngm can't do `float: left` yet (use flex or grid)");
+        assert!(check("float", "left", &cx).is_ok());
         assert!(check("cursor", "pointer", &cx).is_ok());
         assert!(check("display", "inline-flex", &cx).is_ok());
         assert!(check("display", "table-cell", &cx).is_ok());

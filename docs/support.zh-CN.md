@@ -35,6 +35,7 @@
 - `position` 的 relative、absolute 和 fixed，都和浏览器一样放在各自的包含块里；`z-index` 和层叠上下文，按浏览器的顺序绘制。
 - 外边距、内边距、边框、`box-sizing`；按内容定尺寸（`min-content`、`max-content`、`fit-content`、`stretch`，`min-width` 和 `max-width` 里也行），`min-` 和 `max-` 尺寸，`aspect-ratio`；这些都可以用 `min()`、`max()`、`clamp()` 和 `calc()`；`display: none` 和 `contents`。
 - 嵌在文字行里的 `inline-block`、`inline-flex` 和图片，支持 `vertical-align`。
+- 浮动（`float: left` 和 `right`，Tailwind 的 `float-left`），文字逐行绕开浮动，后面的段落也一样；`clear`；首字下沉（浮动的 `::first-letter`）；包住浮动的盒子（`display: flow-root`、`overflow: hidden`、flex 和 grid 的项目）。
 - 表格，用 `<table>` 或 `display: table` 等写的都行：列宽按 Chromium 的算法分（`table-layout: auto` 和 `fixed`、`colspan`、`rowspan`、`<col>` 的宽度），`border-spacing`，`border-collapse`（实线边框，相邻边框谁胜出和 Chromium 一致），单元格里的 `vertical-align`，行和行组的背景，`<thead>` 排最前、`<tfoot>` 排最后；文字行里的 `inline-table`。KaTeX 的公式也是用表格排版的，可以渲染。
 - 相对定位的行内元素（`<span style={{ position: "relative", top: -4 }}>`），在它所在的行里移动。
 - 文字行里绝对定位的盒子（角标、词下面的横条、词后面的高亮）：放在它在行里本来的位置，或者按包着它的相对定位行内元素来定位；那个行内元素设了 z-index 时会形成层叠上下文。
@@ -77,7 +78,7 @@
 
 - 带 `content` 的 `::before` 和 `::after`（字符串、`attr()`、引号，`<q>` 的引号也算，按元素的 `lang` 取对应语言的引号：`zh-Hant` 和 `ja` 是「」，`fr` 是 «»，`de` 是 „“……），和普通元素一样排版：行内、块、flex 或 grid 项目、定位的覆盖层。
 - 计数器：`counter-reset`、`counter-increment` 和 `counter-set`，在 `::before`、`::after` 和 `::marker` 里用 `counter()` 和 `counters()`（2.1.3 这样的多级编号）读出，计数样式和列表标记支持的一样；list-item 计数器也能读。
-- `::first-letter`：块的首字连同前后的标点，不管它在哪里（span 里、块里第一个段落里、`::before` 加的内容里），Chromium 在首字上认的属性都支持：字体、颜色、背景、边框、内外边距、装饰线、阴影。
+- `::first-letter`：块的首字连同前后的标点，不管它在哪里（span 里、块里第一个段落里、`::before` 加的内容里），Chromium 在首字上认的属性都支持：字体、颜色、背景、边框、内外边距、装饰线、阴影、`float`（首字下沉，首字直接在块里时）。
 - 列表标记的位置和大小和 Chromium 画的一致：实心圆、空心圆和方块，CSS 预定义计数样式里的数字（十进制、罗马数字、字母、希腊字母；中日韩数字，比如 `simp-chinese-informal` 的“十一、”和 `cjk-decimal`；假名；阿拉伯、波斯、天城文、泰文等文字的数字；希伯来、亚美尼亚、格鲁吉亚、埃塞俄比亚数字），带各自的后缀，以及字符串，放在列表项外面或里面；编号按列表的 `start`、`reversed` 和列表项的 `value` 计算，样式由 `::marker` 决定（Tailwind 的 `marker:`）。
 
 ## 图片
@@ -134,12 +135,13 @@ ngm 能写出的格式（见[输出](guide.zh-CN.md#输出)）：MP4 里的 H.26
 
 **布局和 CSS**
 
-- 浮动、多栏布局、`subgrid`、`masonry`；MathML。
+- 多栏布局、`subgrid`、`masonry`；MathML。
+- 跟在同一行文字后面的浮动，或者行内元素里面的浮动（把它放到块的最前面）；竖排文字里的浮动；`shape-outside`。
 - 表格里的：标题（caption），列和列组的背景，实线以外的合并边框（dashed、double……），行和单元格的百分比高度，`empty-cells: hide`；表格以外的表格部件（`display: table-row` 等）。
 - 行内元素上的：`box-shadow`、`backdrop-filter`，百分比的相对偏移。
 - 在透视里（或者在透视里的盒子里面）的盒子上的 `backdrop-filter`，以及用 SVG 滤镜（`url()`）的 `backdrop-filter`。
 - 断词连字符（在软连字符处断行、`hyphens: auto`）；`min-height` 和 `max-height` 里的 `min-content` 等关键字。
-- `content` 里的图片，`::first-line`，浮动的 `::first-letter`（首字下沉），`initial-letter`；页面自己定义的计数样式（`@counter-style`），图片或展开三角形式的列表标记；对 list-item 计数器用 `counter-reset` 等（给列表项重新编号）。
+- `content` 里的图片，`::first-line`，`initial-letter`；页面自己定义的计数样式（`@counter-style`），图片或展开三角形式的列表标记；对 list-item 计数器用 `counter-reset` 等（给列表项重新编号）。
 - `preserve-3d` 里互相穿插的盒子；透视中跑到观察者身后的盒子。
 - 更多竖排情形：竖排文字里的盒子、flex 或 grid，多行 `vertical-lr`，`text-combine-upright`。
 - `text-spacing-trim: space-first` 和 `trim-start`。
@@ -187,6 +189,7 @@ ngm 能写出的格式（见[输出](guide.zh-CN.md#输出)）：MP4 里的 H.26
 | 竖排、中日韩标点 | [`Vertical.tsx`](../bench/remotion/src/Vertical.tsx), [`Punctuation.tsx`](../bench/remotion/src/Punctuation.tsx) |
 | 混合模式、蒙版、渐变 | [`Compositing.tsx`](../bench/remotion/src/Compositing.tsx)、[`Layers.tsx`](../bench/remotion/src/Layers.tsx) |
 | 背景滤镜 | [`Glass.tsx`](../bench/remotion/src/Glass.tsx) |
+| 浮动 | [`Floats.tsx`](../bench/remotion/src/Floats.tsx) |
 | 包含块、z-index；文字行里定位的盒子 | [`Positioning.tsx`](../bench/remotion/src/Positioning.tsx)、[`Badges.tsx`](../bench/remotion/src/Badges.tsx) |
 | `clip-path` | [`Clipping.tsx`](../bench/remotion/src/Clipping.tsx) |
 | 变换、透视、`preserve-3d` | [`Transforms.tsx`](../bench/remotion/src/Transforms.tsx), [`Perspective.tsx`](../bench/remotion/src/Perspective.tsx) |

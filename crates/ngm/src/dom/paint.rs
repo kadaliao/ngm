@@ -294,6 +294,8 @@ pub fn layout_style(c: &Computed, u: &Units, calcs: &Calcs) -> Style {
             Show::Flex => taffy::Display::Flex,
             Show::Grid => taffy::Display::Grid,
             Show::None => taffy::Display::None,
+            // A block formatting context of its own: it holds its floats.
+            _ if c.get("display") == Some("flow-root") => taffy::Display::FlowRoot,
             _ => taffy::Display::Block,
         },
         // Remotion's page sets `* { box-sizing: border-box }`, and
@@ -306,6 +308,17 @@ pub fn layout_style(c: &Computed, u: &Units, calcs: &Calcs) -> Style {
         Some("absolute" | "fixed") => s.position = taffy::Position::Absolute,
         _ => s.position = taffy::Position::Relative,
     }
+    s.float = match c.float {
+        Some(super::style::Side::Left) => taffy::Float::Left,
+        Some(super::style::Side::Right) => taffy::Float::Right,
+        None => taffy::Float::None,
+    };
+    s.clear = match c.get("clear") {
+        Some("left" | "inline-start") => taffy::Clear::Left,
+        Some("right" | "inline-end") => taffy::Clear::Right,
+        Some("both") => taffy::Clear::Both,
+        _ => taffy::Clear::None,
+    };
     if matches!(get("position"), Some("absolute" | "fixed" | "relative" | "sticky")) {
         s.inset = rect4(|side| lpa(get(&side.to_lowercase()), u, calcs, LengthPercentageAuto::auto()));
     }
@@ -389,8 +402,10 @@ pub fn layout_style(c: &Computed, u: &Units, calcs: &Calcs) -> Style {
 }
 
 /// A run of text set in `b`, the box Taffy gave it: as it is drawn.
-pub fn placed(style: &Computed, node: &TextNode, b: KRect) -> TextNode {
+pub fn placed(item: &Item, node: &TextNode, b: KRect) -> TextNode {
+    let style = &item.style;
     let mut n = node.clone();
+    n.around = item.around.borrow().clone();
     let wraps = style.white_space.wraps();
     n.max_width = if wraps { Some(b.width() as f32 + 0.02) } else { None };
     n.x = match n.align.as_deref() {
@@ -427,8 +442,9 @@ pub fn stacking(items: &[Item], list: &[usize]) -> Vec<usize> {
         let layered = s.positioned || stacking_context(s);
         match s.z_index {
             Some(z) if z < 0 => (0, z),
-            Some(z) if z > 0 => (3, z),
-            _ if layered => (2, 0),
+            Some(z) if z > 0 => (4, z),
+            _ if layered => (3, 0),
+            _ if s.float.is_some() => (2, 0),
             _ => (1, 0),
         }
     });
@@ -1928,9 +1944,10 @@ fn snapped(o: (f64, f64), r: KRect) -> KRect {
 /// its parent: positioned, or a stacking context itself. Handed up, it is
 /// placed in the coordinates of the box it was handed to.
 pub struct Layered {
-    /// Paint order: below the flow (negative z-index), with it, or above
-    /// (positive), then z-index, then document order (a box's place, and
-    /// 1; a positioned inline element's, after the box before it, 2).
+    /// Paint order: below the flow (negative z-index), floats, with it
+    /// (positioned, z-index 0 or none), or above (positive), then
+    /// z-index, then document order (a box's place, and 1; a positioned
+    /// inline element's, after the box before it, 2).
     order: (u8, i32, usize, u8),
     node: Node,
     /// Whether the clips of the boxes it is handed through apply: those
@@ -1945,8 +1962,8 @@ pub struct Layered {
 fn layer_order(z: i32, after: (usize, u8)) -> (u8, i32, usize, u8) {
     match z {
         z if z < 0 => (0, z, after.0, after.1),
-        z if z > 0 => (2, z, after.0, after.1),
-        _ => (1, 0, after.0, after.1),
+        z if z > 0 => (3, z, after.0, after.1),
+        _ => (2, 0, after.0, after.1),
     }
 }
 
@@ -2066,7 +2083,7 @@ impl Lowering<'_, '_> {
                 if let Some(list) = inlines.get(&i) {
                     let l = *self.taffy.layout(item.node).map_err(|e| e.to_string())?;
                     let (x, y) = self.location(i, &l);
-                    let placed = placed(&item.style, node, KRect::new(x, y, x + l.size.width as f64, y + l.size.height as f64));
+                    let placed = placed(item, node, KRect::new(x, y, x + l.size.width as f64, y + l.size.height as f64));
                     let fragments = self.text.fragments(&placed);
                     for (at, of, s) in list {
                         let within = |span: usize| {
@@ -2453,7 +2470,10 @@ impl Lowering<'_, '_> {
         if sc {
             children.extend(stack(content, layered, own_clip));
         } else {
-            children.extend(stack(content, Vec::new(), own_clip.clone()));
+            // A positioned box is painted as a stacking context is, but
+            // for what is positioned in it: its floats are its own.
+            let floats = if s.positioned { layered.extract_if(.., |l| l.order.0 == 1).collect() } else { Vec::new() };
+            children.extend(stack(content, floats, own_clip.clone()));
             // Not a stacking context: nothing changes its coordinates but
             // where it is, so what it hands up only moves.
             for mut l in layered {
@@ -2566,6 +2586,11 @@ impl Lowering<'_, '_> {
             let order = layer_order(s.z_index.filter(|_| sc).unwrap_or(0), (n, 1));
             let cb = self.items[i].cb.flatten();
             up.push(Layered { order, node: Node::Group(g), clipped: self.items[i].cb.is_none(), cb });
+        } else if s.float.is_some() {
+            // A float is painted by the stacking context it is in, after
+            // the flow's boxes (a block after it draws its background
+            // under it), before what is positioned.
+            up.push(Layered { order: (1, 0, self.seq[i], 1), node: Node::Group(g), clipped: true, cb: None });
         } else {
             out.push(Node::Group(g));
         }
@@ -2871,7 +2896,7 @@ impl Lowering<'_, '_> {
 
     /// A run of text placed in its box `b`.
     fn placed(&self, item: &Item, node: &TextNode, b: KRect) -> TextNode {
-        placed(&item.style, node, b)
+        placed(item, node, b)
     }
 
     /// Text in vertical writing: laid out across, in the box with its
@@ -2884,7 +2909,7 @@ impl Lowering<'_, '_> {
         let (w, h) = (b.width(), b.height());
         let turned = KRect::new(0.0, 0.0, h, w);
         let back = s.writing == Writing::SidewaysLr;
-        if s.writing == Writing::VerticalLr && self.text.baselines(&placed(s, node, turned)).is_some_and(|(first, last)| first != last) {
+        if s.writing == Writing::VerticalLr && self.text.baselines(&placed(item, node, turned)).is_some_and(|(first, last)| first != last) {
             let words: String = node.spans.iter().map(|s| s.text.as_str()).collect();
             return Err(format!("ngm can't stack lines of vertical-lr text yet (\"{}\" takes more than one): give it room for one line, or use vertical-rl", words.trim()));
         }
@@ -2953,7 +2978,7 @@ impl Lowering<'_, '_> {
         if if node.spans.is_empty() { !s.visible } else { node.spans.iter().all(|s| s.hidden) } {
             return;
         }
-        let n = placed(s, node, b);
+        let n = placed(item, node, b);
         if shadows {
             // Each span's shadows are its own (in its color, by its
             // font's size); where they are all the block's, its spans go

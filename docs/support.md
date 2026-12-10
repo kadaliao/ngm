@@ -70,6 +70,10 @@ pixel. The current difference for each is in
   `contents`.
 - `inline-block`, `inline-flex` and pictures standing in lines of text, with
   `vertical-align`.
+- Floats (`float: left` and `right`, Tailwind's `float-left`) with text
+  wrapping around them, line by line, paragraphs after them too; `clear`;
+  drop caps (a floated `::first-letter`); boxes that hold their floats
+  (`display: flow-root`, `overflow: hidden`, flex and grid items).
 - Tables, as `<table>` or `display: table` and the rest: column widths by
   Chromium's algorithm (`table-layout: auto` and `fixed`, `colspan`,
   `rowspan`, `<col>` widths), `border-spacing`, `border-collapse`
@@ -175,7 +179,8 @@ pixel. The current difference for each is in
 - `::first-letter`: a block's first letter with the punctuation around
   it, wherever it is (in a span, the block's first paragraph, what
   `::before` adds), with what Chromium applies there: fonts, colors,
-  backgrounds, borders, padding, margins, decorations, shadows.
+  backgrounds, borders, padding, margins, decorations, shadows, `float`
+  (a drop cap, when the letter is straight in its block).
 - List markers placed and sized as Chromium draws them: discs, circles and
   squares, numbers in CSS's predefined counter styles (decimal, roman,
   alphabetic, Greek; Chinese, Japanese and Korean numbers such as
@@ -309,7 +314,9 @@ core API and doesn't follow it further. None is drawn wrong instead.
 
 **Layout and CSS**
 
-- Floats, multi-column layout, `subgrid`, `masonry`; MathML.
+- Multi-column layout, `subgrid`, `masonry`; MathML.
+- A float after text in its line, or inside an inline element (put it
+  first in its block); a float in vertical text; `shape-outside`.
 - In tables: captions, column and column-group backgrounds, collapsed
   borders other than solid (dashed, double…), percentage heights on rows
   and cells, `empty-cells: hide`; a table part (`display: table-row`…)
@@ -320,8 +327,7 @@ core API and doesn't follow it further. None is drawn wrong instead.
   SVG filter (`url()`).
 - Hyphenation (a line broken at a soft hyphen, `hyphens: auto`);
   `min-content` and other keywords in `min-height` and `max-height`.
-- Pictures in `content`, `::first-line`, a floated `::first-letter` (a
-  drop cap), `initial-letter`; counter styles of the page's own
+- Pictures in `content`, `::first-line`, `initial-letter`; counter styles of the page's own
   (`@counter-style`), list markers that are pictures or disclosure
   triangles; `counter-reset` and the rest of the list-item
   counter (renumbering list items).
@@ -402,6 +408,7 @@ core API and doesn't follow it further. None is drawn wrong instead.
 | Vertical text, CJK punctuation | [`Vertical.tsx`](../bench/remotion/src/Vertical.tsx), [`Punctuation.tsx`](../bench/remotion/src/Punctuation.tsx) |
 | Blend modes, masks, gradients | [`Compositing.tsx`](../bench/remotion/src/Compositing.tsx), [`Layers.tsx`](../bench/remotion/src/Layers.tsx) |
 | Backdrop filters | [`Glass.tsx`](../bench/remotion/src/Glass.tsx) |
+| Floats | [`Floats.tsx`](../bench/remotion/src/Floats.tsx) |
 | Containing blocks, z-index; boxes positioned in lines of text | [`Positioning.tsx`](../bench/remotion/src/Positioning.tsx), [`Badges.tsx`](../bench/remotion/src/Badges.tsx) |
 | `clip-path` | [`Clipping.tsx`](../bench/remotion/src/Clipping.tsx) |
 | Transforms, perspective, `preserve-3d` | [`Transforms.tsx`](../bench/remotion/src/Transforms.tsx), [`Perspective.tsx`](../bench/remotion/src/Perspective.tsx) |
