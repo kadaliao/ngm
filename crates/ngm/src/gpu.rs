@@ -22,6 +22,24 @@ enum Spare {
     Making(wgpu::Device, std::thread::JoinHandle<Result<vello::Renderer, String>>),
 }
 static SPARE: std::sync::Mutex<Option<Spare>> = std::sync::Mutex::new(None);
+/// The GPU the last painter was made on: a canvas's pixels are read back
+/// on it (`current`).
+static CURRENT: std::sync::Mutex<Option<Gpu>> = std::sync::Mutex::new(None);
+
+/// The GPU frames are drawn on; one of its own if none is yet.
+pub fn current() -> Result<Gpu, String> {
+    if let Some(gpu) = CURRENT.lock().unwrap().clone() {
+        return Ok(gpu);
+    }
+    let gpu = Gpu::new()?;
+    *CURRENT.lock().unwrap() = Some(gpu.clone());
+    Ok(gpu)
+}
+
+/// Frames are drawn on `gpu` from now on.
+pub fn drawing_on(gpu: &Gpu) {
+    *CURRENT.lock().unwrap() = Some(gpu.clone());
+}
 
 /// Starts making the GPU and a renderer while the code loads: a still
 /// is ready sooner by the time that takes (Vello's shaders, about 50 ms).

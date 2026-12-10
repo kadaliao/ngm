@@ -107,6 +107,7 @@
 - 图片：`drawImage` 画 `new Image()`、`<img>`、另一个画布或 `OffscreenCanvas`，整张或局部，支持 `imageSmoothingEnabled` 和 `imageSmoothingQuality`，取样和缩小方式和 Chromium 一致。
 - 视频帧（`<OffthreadVideo>` 和 `<Video>` 的 `onVideoFrame`，颜色分别和 Chromium 对这两者的处理一致）。
 - `filter`，支持所有 CSS 滤镜函数。
+- 像素：`ImageData`、`createImageData` 和 `putImageData`（也可以只放其中一块；和浏览器一样，放上去的像素直接替换原来的内容，不受变换、裁剪和 `globalAlpha` 影响），以及读回：`getImageData` 和 `toDataURL`（PNG 或 JPEG）会把画布画出来再读回，所以从文字或图片取样生成粒子、逐像素写的滤镜、把画布当 `<img>` 显示都能用。
 
 设为 `src` 的图片会立刻读取（读不到就渲染会停下并报错），它的 `load` 事件在下一轮触发，`<img>` 的 `onLoad` 也一样。
 
@@ -159,7 +160,6 @@ ngm 能写出的格式（见[输出](guide.zh-CN.md#输出)）：MP4 里的 H.26
 
 - 带虚线（`setLineDash`）的 `strokeText`；字号或字重相对画布元素来定的字体（`2em`、`larger`、`bolder`），small-caps，从右到左的文字。
 - SVG 滤镜（`url()`），在画布上画 SVG 图片或 ImageBitmap，`isPointInPath`。
-- 读回像素（`getImageData`、`toDataURL`）：ngm 是在这一帧生成之后才在 GPU 上绘制的。
 - 在 `clip()` 里用 `source-in`、`source-out`、`destination-atop`（lottie-web 的 canvas 渲染器画某些遮罩时会用到，改用它的 SVG 渲染器）。
 - WebGL。
 
@@ -201,7 +201,7 @@ ngm 能写出的格式（见[输出](guide.zh-CN.md#输出)）：MP4 里的 H.26
 | 合成自身的布局 | [`Stage.tsx`](../bench/remotion/src/Stage.tsx) |
 | 图片、SVG 文件做背景 | [`Pictures.tsx`](../bench/remotion/src/Pictures.tsx), [`Patterns.tsx`](../bench/remotion/src/Patterns.tsx) |
 | 内联 SVG、图案、噪声、页面元素上的 SVG 滤镜 | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx)、[`Tiles.tsx`](../bench/remotion/src/Tiles.tsx)、[`Grain.tsx`](../bench/remotion/src/Grain.tsx)、[`Filtered.tsx`](../bench/remotion/src/Filtered.tsx)、[`Transfers.tsx`](../bench/remotion/src/Transfers.tsx)、[`Morphology.tsx`](../bench/remotion/src/Morphology.tsx)、[`Tspans.tsx`](../bench/remotion/src/Tspans.tsx)、[`Chains.tsx`](../bench/remotion/src/Chains.tsx)、[`Stacked.tsx`](../bench/remotion/src/Stacked.tsx)、[`Inner.tsx`](../bench/remotion/src/Inner.tsx)、[`Markers.tsx`](../bench/remotion/src/Markers.tsx)、[`Lighting.tsx`](../bench/remotion/src/Lighting.tsx)、[`Displaced.tsx`](../bench/remotion/src/Displaced.tsx) |
-| 画布 | [`Canvas.tsx`](../bench/remotion/src/Canvas.tsx), [`CanvasText.tsx`](../bench/remotion/src/CanvasText.tsx), [`CanvasImages.tsx`](../bench/remotion/src/CanvasImages.tsx), [`CanvasFilters.tsx`](../bench/remotion/src/CanvasFilters.tsx), [`CanvasShadows.tsx`](../bench/remotion/src/CanvasShadows.tsx), [`CanvasPatterns.tsx`](../bench/remotion/src/CanvasPatterns.tsx)、[`CanvasStroke.tsx`](../bench/remotion/src/CanvasStroke.tsx) |
+| 画布 | [`Canvas.tsx`](../bench/remotion/src/Canvas.tsx), [`CanvasText.tsx`](../bench/remotion/src/CanvasText.tsx), [`CanvasImages.tsx`](../bench/remotion/src/CanvasImages.tsx), [`CanvasFilters.tsx`](../bench/remotion/src/CanvasFilters.tsx), [`CanvasShadows.tsx`](../bench/remotion/src/CanvasShadows.tsx), [`CanvasPatterns.tsx`](../bench/remotion/src/CanvasPatterns.tsx)、[`CanvasStroke.tsx`](../bench/remotion/src/CanvasStroke.tsx)、[`CanvasPixels.tsx`](../bench/remotion/src/CanvasPixels.tsx) |
 | 视频、声音、画在画布上的视频帧 | [`bench/media`](../bench/media)（素材由 `./make-assets.sh` 生成） |
 | 数据、`fetch`、`calculateMetadata`、图表 | [`bench/data`](../bench/data) |
 | Lottie（lottie-web：蒙版、遮罩、图片、文字） | [`Lottie.tsx`](../bench/remotion/src/Lottie.tsx) |

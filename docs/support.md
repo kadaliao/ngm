@@ -257,6 +257,12 @@ pixel. The current difference for each is in
 - Video frames (`onVideoFrame` of `<OffthreadVideo>` and `<Video>`, in
   Chromium's colors for each).
 - `filter`, with every CSS filter function.
+- Pixels: `ImageData`, `createImageData` and `putImageData` (a part of the
+  pixels too; they replace what was there, the transform, clip and
+  `globalAlpha` left out, as in a browser), and reading them back:
+  `getImageData` and `toDataURL` (PNG or JPEG) draw the canvas and read
+  it, so particles sampled from text or a picture, filters written a
+  pixel at a time, and a canvas shown as an `<img>` work.
 
 A picture set as `src` is read at once (one that can't be had stops the
 render) and its `load` fires on the next turn, an `<img>`'s `onLoad` too.
@@ -366,8 +372,6 @@ core API and doesn't follow it further. None is drawn wrong instead.
   element's (`2em`, `larger`, `bolder`), small-caps, right-to-left text.
 - SVG filters (`url()`), an SVG picture or an ImageBitmap drawn on a
   canvas, `isPointInPath`.
-- Reading pixels back (`getImageData`, `toDataURL`): ngm draws on the GPU
-  after the frame is made.
 - `source-in`, `source-out` and `destination-atop` inside a `clip()`
   (lottie-web's canvas renderer uses them for some mattes: use its SVG
   renderer).
@@ -420,7 +424,7 @@ core API and doesn't follow it further. None is drawn wrong instead.
 | The composition's own layout | [`Stage.tsx`](../bench/remotion/src/Stage.tsx) |
 | Pictures, SVG files as backgrounds | [`Pictures.tsx`](../bench/remotion/src/Pictures.tsx), [`Patterns.tsx`](../bench/remotion/src/Patterns.tsx) |
 | Inline SVG, patterns, noise, SVG filters on boxes | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx), [`Tiles.tsx`](../bench/remotion/src/Tiles.tsx), [`Grain.tsx`](../bench/remotion/src/Grain.tsx), [`Filtered.tsx`](../bench/remotion/src/Filtered.tsx), [`Transfers.tsx`](../bench/remotion/src/Transfers.tsx), [`Morphology.tsx`](../bench/remotion/src/Morphology.tsx), [`Tspans.tsx`](../bench/remotion/src/Tspans.tsx), [`Chains.tsx`](../bench/remotion/src/Chains.tsx), [`Stacked.tsx`](../bench/remotion/src/Stacked.tsx), [`Inner.tsx`](../bench/remotion/src/Inner.tsx), [`Markers.tsx`](../bench/remotion/src/Markers.tsx), [`Lighting.tsx`](../bench/remotion/src/Lighting.tsx), [`Displaced.tsx`](../bench/remotion/src/Displaced.tsx) |
-| Canvas | [`Canvas.tsx`](../bench/remotion/src/Canvas.tsx), [`CanvasText.tsx`](../bench/remotion/src/CanvasText.tsx), [`CanvasImages.tsx`](../bench/remotion/src/CanvasImages.tsx), [`CanvasFilters.tsx`](../bench/remotion/src/CanvasFilters.tsx), [`CanvasShadows.tsx`](../bench/remotion/src/CanvasShadows.tsx), [`CanvasPatterns.tsx`](../bench/remotion/src/CanvasPatterns.tsx), [`CanvasStroke.tsx`](../bench/remotion/src/CanvasStroke.tsx) |
+| Canvas | [`Canvas.tsx`](../bench/remotion/src/Canvas.tsx), [`CanvasText.tsx`](../bench/remotion/src/CanvasText.tsx), [`CanvasImages.tsx`](../bench/remotion/src/CanvasImages.tsx), [`CanvasFilters.tsx`](../bench/remotion/src/CanvasFilters.tsx), [`CanvasShadows.tsx`](../bench/remotion/src/CanvasShadows.tsx), [`CanvasPatterns.tsx`](../bench/remotion/src/CanvasPatterns.tsx), [`CanvasStroke.tsx`](../bench/remotion/src/CanvasStroke.tsx), [`CanvasPixels.tsx`](../bench/remotion/src/CanvasPixels.tsx) |
 | Video, sound, video frames on a canvas | [`bench/media`](../bench/media) (`./make-assets.sh` makes its files) |
 | Data, `fetch`, `calculateMetadata`, charts | [`bench/data`](../bench/data) |
 | Lottie (lottie-web: mattes, masks, pictures, text) | [`Lottie.tsx`](../bench/remotion/src/Lottie.tsx) |

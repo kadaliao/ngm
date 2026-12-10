@@ -260,7 +260,7 @@ fn ring(device: &wgpu::Device, slots: usize, bytes: u64) -> Arc<Vec<wgpu::Buffer
 }
 
 /// Maps `buffer` for reading, polling the device until it is.
-fn map(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<(), String> {
+pub(crate) fn map(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<(), String> {
     let (done_tx, done_rx) = channel();
     buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
         let _ = done_tx.send(r);
@@ -958,6 +958,48 @@ impl Preview {
 mod tests {
     use super::still;
     use crate::script::{Instance, Script};
+
+    #[test]
+    fn canvas_pixels_are_put_and_read_back() {
+        let dir = std::env::temp_dir().join(format!("ngm-test-pixels-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("index.tsx");
+        // Put (a picture made a pixel at a time, half of it see-through),
+        // read back (a color drawn, a pixel off the canvas), put again.
+        std::fs::write(
+            &path,
+            r#"import { useEffect, useRef } from "react";
+            import { Composition, registerRoot } from "remotion";
+            const Video = () => {
+              const ref = useRef(null);
+              useEffect(() => {
+                const ctx = ref.current.getContext("2d");
+                ctx.fillStyle = "rgb(200, 100, 50)";
+                ctx.fillRect(0, 0, 64, 64);
+                const img = ctx.createImageData(16, 16);
+                for (let i = 0; i < img.data.length; i += 4) img.data.set([0, 0, 255, i < img.data.length / 2 ? 255 : 0], i);
+                ctx.translate(30, 30);
+                ctx.putImageData(img, 0, 0);
+                const [r, g, b, a] = ctx.getImageData(40, 40, 1, 1).data;
+                const off = ctx.getImageData(-1, -1, 1, 1).data;
+                const back = new ImageData(new Uint8ClampedArray([r, g, b, a, ...off]), 2);
+                ctx.putImageData(back, 40, 0);
+              }, []);
+              return <canvas ref={ref} width={64} height={64} style={{ position: "absolute", left: 0, top: 0 }} />;
+            };
+            registerRoot(() => <Composition id="V" component={Video} width={64} height={64} fps={30} durationInFrames={1} />);"#,
+        )
+        .unwrap();
+        let script = Script::load(&path).unwrap();
+        let meta = Instance::new(&script).unwrap().meta(None, None).unwrap();
+        let rgba = still(&script, &meta, 0, None).unwrap();
+        let at = |x: usize, y: usize| -> [u8; 4] { rgba[(y * 64 + x) * 4..][..4].try_into().unwrap() };
+        // The transform doesn't move it; its see-through half clears.
+        assert_eq!((at(4, 4), at(4, 12), at(20, 4)), ([0, 0, 255, 255], [0, 0, 0, 255], [200, 100, 50, 255]));
+        // What was read: the color drawn, and nothing off the canvas.
+        assert_eq!((at(40, 0), at(41, 0)), ([200, 100, 50, 255], [0, 0, 0, 255]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn transparent_videos_keep_their_alpha() {

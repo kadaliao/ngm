@@ -905,6 +905,18 @@ impl Instance {
             globals.set("__ngm_measure_text", measure).map_err(|e| e.to_string())?;
             let layout = measure_layout(&ctx, measurer, handed.clone(), bytes.clone(), script.clone()).map_err(|e| e.to_string())?;
             globals.set("__ngm_layout", layout).map_err(|e| e.to_string())?;
+            let (pixels, png) = canvas_pixels(&ctx, Default::default(), handed.clone(), bytes.clone(), script.clone()).map_err(|e| e.to_string())?;
+            globals.set("__ngm_canvas_pixels", pixels).map_err(|e| e.to_string())?;
+            globals.set("__ngm_canvas_png", png).map_err(|e| e.to_string())?;
+            let put = Function::new(ctx.clone(), |ctx: Ctx<'_>, buffer: rquickjs::ArrayBuffer<'_>, w: u32, h: u32| -> rquickjs::Result<String> {
+                let data = unsafe { buffer.as_bytes() }.map(<[u8]>::to_vec).unwrap_or_default();
+                if data.len() != w as usize * h as usize * 4 {
+                    return Err(rquickjs::Exception::throw_message(&ctx, "putImageData: the pixels aren't as many as the size says"));
+                }
+                Ok(crate::pixels::put(data, w, h))
+            })
+            .map_err(|e| e.to_string())?;
+            globals.set("__ngm_pixels", put).map_err(|e| e.to_string())?;
             ctx.eval::<(), _>(PRELUDE).map_err(|e| js_error(&ctx, e))?;
             ctx.eval::<(), _>(WEB).map_err(|e| js_error(&ctx, e))?;
             ctx.eval::<(), _>(INTL).map_err(|e| js_error(&ctx, e))?;
@@ -1107,20 +1119,173 @@ impl Measurer {
         public: &Path,
         more: Vec<crate::fonts::Face>,
     ) -> Result<&'a mut Measurer, String> {
-        let waiting: String = ctx.eval("JSON.stringify(globalThis.__ngm_fonts || [])").map_err(|e| js_error(ctx, e))?;
-        let mut faces = handed.lock().unwrap().clone();
-        faces.extend(read_faces(&waiting, bytes)?);
-        faces.extend(more);
+        let faces = faces_now(ctx, handed, bytes, more)?;
         let m = slot.get_or_insert_with(|| Measurer { text: crate::text::Text::default(), assets: crate::dom::Assets::new(public.to_path_buf()), seen: Default::default() });
-        let new: Vec<crate::fonts::Face> = faces
-            .into_iter()
-            .filter(|f| m.seen.insert(format!("{}|{}|{}|{}|{}", f.family, f.src, f.weight, f.style, f.unicode_range)))
-            .collect();
+        let new: Vec<crate::fonts::Face> = faces.into_iter().filter(|f| m.seen.insert(face_key(f))).collect();
         if !new.is_empty() {
             m.text.add_faces(new, public)?;
         }
         Ok(m)
     }
+}
+
+/// The fonts handed over so far, those waiting in the script
+/// (`__ngm_fonts`), and `more`.
+fn faces_now(ctx: &Ctx<'_>, handed: &Mutex<Vec<crate::fonts::Face>>, bytes: &Mutex<Vec<Arc<Vec<u8>>>>, more: Vec<crate::fonts::Face>) -> Result<Vec<crate::fonts::Face>, String> {
+    let waiting: String = ctx.eval("JSON.stringify(globalThis.__ngm_fonts || [])").map_err(|e| js_error(ctx, e))?;
+    let mut faces = handed.lock().unwrap().clone();
+    faces.extend(read_faces(&waiting, bytes)?);
+    faces.extend(more);
+    Ok(faces)
+}
+
+fn face_key(f: &crate::fonts::Face) -> String {
+    format!("{}|{}|{}|{}|{}", f.family, f.src, f.weight, f.style, f.unicode_range)
+}
+
+/// What a canvas's pixels are read back with (`getImageData`,
+/// `toDataURL`): a painter of its own, on the GPU frames are drawn on,
+/// made the first time and as big as the largest canvas read so far.
+struct Readback {
+    painter: crate::render::Painter,
+    output: crate::render::output::Output,
+    buffer: vello::wgpu::Buffer,
+    seen: std::collections::HashSet<String>,
+}
+
+impl Readback {
+    fn ready<'a>(slot: &'a mut Option<Readback>, (w, h): (u32, u32), faces: Vec<crate::fonts::Face>, public: &Path) -> Result<&'a mut Readback, String> {
+        let had = slot.as_ref().map_or((0, 0), |r| r.painter.size());
+        if had.0 < w || had.1 < h {
+            // Even sides: the output's planes are 4:2:0.
+            let (w, h) = ((w.max(had.0) + 1) & !1, (h.max(had.1) + 1) & !1);
+            let gpu = crate::gpu::current()?;
+            let meta = Meta {
+                id: None,
+                ids: Vec::new(),
+                props: None,
+                exact: false,
+                transparent: true,
+                width: w,
+                height: h,
+                fps: 30.0,
+                frames: 1,
+                background: None,
+                finish: Default::default(),
+                resolved_props: None,
+            };
+            let painter = crate::render::Painter::new(gpu.clone(), &meta)?;
+            let output = crate::render::output::Output::new(&gpu.device, &painter.frame_view, w, h, meta.finish);
+            let buffer = gpu.device.create_buffer(&vello::wgpu::BufferDescriptor {
+                label: Some("canvas pixels"),
+                size: output.rgba_buffer.size(),
+                usage: vello::wgpu::BufferUsages::COPY_DST | vello::wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            *slot = Some(Readback { painter, output, buffer, seen: Default::default() });
+        }
+        let r = slot.as_mut().expect("made above");
+        let new: Vec<crate::fonts::Face> = faces.into_iter().filter(|f| r.seen.insert(face_key(f))).collect();
+        if !new.is_empty() {
+            r.painter.text.add_faces(new, public)?;
+        }
+        Ok(r)
+    }
+
+    /// A canvas's `nodes` (its bitmap, `w` by `h`, as a group) drawn, and
+    /// the pixels of `region` in it: rows of RGBA, alpha not multiplied
+    /// in, transparent outside the bitmap.
+    fn read(&mut self, mut nodes: Vec<Node>, (w, h): (u32, u32), (sx, sy, sw, sh): (i64, i64, u32, u32)) -> Result<Vec<u8>, String> {
+        self.painter.prepare(&mut nodes)?;
+        self.painter.draw(&nodes)?;
+        if let Some(e) = self.painter.text.take_error() {
+            return Err(e);
+        }
+        let gpu = self.painter.gpu.clone();
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        self.output.rgba(&mut enc);
+        enc.copy_buffer_to_buffer(&self.output.rgba_buffer, 0, &self.buffer, 0, self.buffer.size());
+        gpu.wait(gpu.queue.submit([enc.finish()]))?;
+        crate::encode::pipeline::map(&gpu.device, &self.buffer)?;
+        let mut out = vec![0u8; sw as usize * sh as usize * 4];
+        {
+            let data = self.buffer.slice(..).get_mapped_range().map_err(|e| format!("mapped range: {e}"))?;
+            let stride = self.painter.size().0 as usize * 4;
+            let (x0, x1) = (sx.max(0), (sx + sw as i64).min(w as i64));
+            for row in 0..sh as i64 {
+                let y = sy + row;
+                if y < 0 || y >= h as i64 || x1 <= x0 {
+                    continue;
+                }
+                let from = y as usize * stride + x0 as usize * 4;
+                let to = (row as usize * sw as usize + (x0 - sx) as usize) * 4;
+                let n = (x1 - x0) as usize * 4;
+                out[to..to + n].copy_from_slice(&data[from..from + n]);
+            }
+        }
+        self.buffer.unmap();
+        Ok(out)
+    }
+}
+
+/// `__ngm_canvas_pixels(nodes, w, h, [sx, sy, sw, sh])`: what a canvas
+/// holds (its nodes as a bitmap group, JSON), read back: the region's
+/// pixels as an ArrayBuffer of RGBA rows (`getImageData`). With `png`
+/// (`__ngm_canvas_png(nodes, w, h, type, quality)`), the whole bitmap as a
+/// data: URL (`toDataURL`).
+fn canvas_pixels<'js>(
+    ctx: &Ctx<'js>,
+    slot: Rc<RefCell<Option<Readback>>>,
+    handed: Arc<Mutex<Vec<crate::fonts::Face>>>,
+    bytes: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
+    script: Script,
+) -> rquickjs::Result<(Function<'js>, Function<'js>)> {
+    let read = {
+        let (slot, handed, bytes, script) = (slot.clone(), handed.clone(), bytes.clone(), script.clone());
+        move |ctx: &Ctx<'_>, nodes: &str, w: u32, h: u32, region: (i64, i64, u32, u32)| -> Result<Vec<u8>, String> {
+            if w == 0 || h == 0 || w > 16384 || h > 16384 {
+                return Err(format!("ngm can't read back a <canvas> of {w}x{h}"));
+            }
+            let files: Vec<String> = ctx.eval("globalThis.__ngm_css_files || []").map_err(|e| js_error(ctx, e))?;
+            let files: Vec<PathBuf> = files.into_iter().map(PathBuf::from).collect();
+            let styles = script.styles(&files, (w as f32, h as f32))?;
+            let faces = faces_now(ctx, &handed, &bytes, styles.font_faces())?;
+            let nodes: Vec<Node> = serde_json::from_str(nodes).map_err(|e| format!("what is drawn on a <canvas>: {e}"))?;
+            let mut slot = slot.borrow_mut();
+            let r = Readback::ready(&mut slot, (w, h), faces, &script.public)?;
+            r.read(nodes, (w, h), region)
+        }
+    };
+    let read = Rc::new(read);
+    let pixels = {
+        let read = read.clone();
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>, nodes: String, w: u32, h: u32, region: Vec<f64>| -> rquickjs::Result<rquickjs::ArrayBuffer<'js>> {
+            let [sx, sy, sw, sh] = region[..] else { return Err(rquickjs::Exception::throw_message(&ctx, "getImageData: a region of four numbers")) };
+            let out = read(&ctx, &nodes, w, h, (sx as i64, sy as i64, sw as u32, sh as u32)).map_err(|e| rquickjs::Exception::throw_message(&ctx, &e))?;
+            rquickjs::ArrayBuffer::new(ctx.clone(), out)
+        })?
+    };
+    let png = Function::new(ctx.clone(), move |ctx: Ctx<'js>, nodes: String, w: u32, h: u32, kind: String, quality: f64| -> rquickjs::Result<String> {
+        let run = || -> Result<String, String> {
+            use base64::Engine;
+            let rgba = read(&ctx, &nodes, w, h, (0, 0, w, h))?;
+            let mut out = std::io::Cursor::new(Vec::new());
+            let image = image::RgbaImage::from_raw(w, h, rgba).ok_or("a canvas's pixels")?;
+            let kind = if kind == "image/jpeg" {
+                // JPEG has no alpha: Chromium puts the canvas on black.
+                let rgb = image::DynamicImage::ImageRgba8(image).to_rgb8();
+                let q = if (0.0..=1.0).contains(&quality) { (quality * 100.0).round() as u8 } else { 92 };
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, q.max(1)).encode_image(&rgb).map_err(|e| e.to_string())?;
+                "image/jpeg"
+            } else {
+                image.write_to(&mut out, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+                "image/png"
+            };
+            Ok(format!("data:{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(out.into_inner())))
+        };
+        run().map_err(|e| rquickjs::Exception::throw_message(&ctx, &e))
+    })?;
+    Ok((pixels, png))
 }
 
 /// `__ngm_layout(page, width, height)`: the page (a frame's JSON, its
@@ -1963,7 +2128,7 @@ mod tests {
               const p = new Path2D("M0 0 h 10 v 10 z");
               c.fill(p, "evenodd");
             }} />;
-            const Pixels = () => <Draw draw={(c) => { c.getImageData(0, 0, 1, 1); }} />;
+            const Pixels = () => <Draw draw={(c) => { c.isPointInPath(0, 0); }} />;
             const Gl = () => <Draw draw={(c) => { (c.canvas as HTMLCanvasElement).getContext("webgl"); }} />;
             registerRoot(() => <>
               <Composition id="C" component={C} width={40} height={30} fps={30} durationInFrames={1} />
@@ -1981,7 +2146,7 @@ mod tests {
         assert!(text.contains(r##""v":{"w":40,"h":30,"n":[{"k":"group","matrix":[1,0,0,1,5,5],"children":[{"k":"rect","x":0,"y":0,"width":10,"height":10,"fill":"#ff0000ff","opacity":1}]}"##), "{text}");
         assert!(!text.contains("#0000ffff"), "{text}");
         assert!(text.contains(r##""d":"M 0 0 L 10 0 L 10 10 Z","fill":"#ff0000ff","opacity":1,"evenOdd":true"##), "{text}");
-        for (id, says) in [("Pixels", "read pixels back (getImageData)"), ("Gl", "can't draw WebGL")] {
+        for (id, says) in [("Pixels", "isPointInPath"), ("Gl", "can't draw WebGL")] {
             let instance = Instance::new(&script).unwrap();
             instance.meta(Some(id), None).unwrap();
             let err = instance.frame(0).err().expect("stops the render");

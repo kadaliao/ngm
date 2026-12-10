@@ -150,7 +150,7 @@ nothing in a video.
 | `counter-reset` of `list-item`, `@counter-style`, `::first-line`, `initial-letter`, `hyphens: auto` | a counter of your own, a predefined counter style (`simp-chinese-informal`, `cjk-decimal`…) or the number as text; a floated `::first-letter` for a drop cap |
 | SVG `<textPath>`, a position for each character (`x="1 2 3"`, `rotate`), `textLength`, `<foreignObject>`, `<animate>`; `context-fill` from a gradient | a `<tspan>` (or `<text>`) for each piece, HTML placed over the `<svg>`, attributes from the frame; the marker's own gradient |
 | SVG filters displacing by the element's own picture, or lighting it (a bevel); `filter: url(#a) blur(2px)` on an element inside an `<svg>` | blurs, `feDropShadow`, `feColorMatrix`, `feComponentTransfer`, `feMorphology`, `feTurbulence` (lit by `feDiffuseLighting` too, for paper; `feDisplacementMap` by noise for ripples); one filter on the element and the other on a wrapper |
-| Canvas `strokeText` after `setLineDash`, `getImageData`, `toDataURL` | a solid stroke, or text in HTML with `-webkit-text-stroke`; values kept in the code instead of read back |
+| Canvas `strokeText` after `setLineDash` | a solid stroke, or text in HTML with `-webkit-text-stroke` |
 | WebGL, three.js | not in ngm: tell the user; such a video needs a renderer with a browser, such as Remotion |
 | A `<TransitionSeries>` presentation other than fade, slide, wipe, flip, clock-wipe, iris and none; `motionBlur` on a transition | a presentation of your own (`{ component, props }`) |
 | An odd width or height | even numbers (H.264) |

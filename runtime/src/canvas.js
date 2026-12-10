@@ -38,6 +38,8 @@ const isIdentity = (m) => m[0] === 1 && m[1] === 0 && m[2] === 0 && m[3] === 1 &
 const finite = (...v) => v.every(Number.isFinite);
 
 const notDone = (what) => cant(`ngm can't ${what} in a <canvas> yet`);
+/** A number as WebIDL makes it a `long`: truncated, wrapped to 32 bits. */
+const long = (v) => Number(v) | 0;
 const domError = (name, message) => {
   const e = new Error(message);
   e.name = name;
@@ -1153,16 +1155,74 @@ export class CanvasRenderingContext2D extends PathMethods(Object) {
     this.__draw(node, s.m);
   }
 
-  // ------------------------------------------------ not done
+  // ------------------------------------------------ pixels
 
-  createImageData() {
-    throw notDone("make pixels (createImageData)");
+  createImageData(a, b) {
+    if (a instanceof ImageData) return new ImageData(a.width, a.height);
+    const [w, h] = [long(a), long(b)];
+    if (!w || !h) throw domError("IndexSizeError", `createImageData: the ${w ? "height" : "width"} is 0`);
+    return new ImageData(Math.abs(w), Math.abs(h));
   }
-  getImageData() {
-    throw notDone("read pixels back (getImageData); ngm draws on the GPU after the frame is made");
+  /**
+   * The canvas's pixels in a rectangle, as Chromium gives them: alpha not
+   * multiplied in, transparent outside the bitmap. What is drawn is drawn
+   * on the GPU and read back.
+   */
+  getImageData(sx, sy, sw, sh) {
+    if (arguments.length < 4) throw new TypeError(`getImageData: ${arguments.length} arguments; it takes 4`);
+    [sx, sy, sw, sh] = [long(sx), long(sy), long(sw), long(sh)];
+    if (!sw || !sh) throw domError("IndexSizeError", `getImageData: the ${sw ? "height" : "width"} is 0`);
+    if (sw < 0) [sx, sw] = [sx + sw, -sw];
+    if (sh < 0) [sy, sh] = [sy + sh, -sh];
+    const out = new ImageData(sw, sh);
+    if (!this.__nodes.length) return out;
+    const { w, h } = this.canvas.__size();
+    if (sx >= w || sy >= h || sx + sw <= 0 || sy + sh <= 0) return out;
+    const bytes = globalThis.__ngm_canvas_pixels(this.__bitmap(w, h), w, h, [sx, sy, sw, sh]);
+    out.data.set(new Uint8Array(bytes));
+    return out;
   }
-  putImageData() {
-    throw notDone("put pixels (putImageData)");
+  /**
+   * Pixels written into the bitmap where they go, as they are: no
+   * transform, clip, alpha, shadow or operation, and what was there
+   * replaced (transparent pixels clear it).
+   */
+  putImageData(image, dx, dy, dirtyX, dirtyY, dirtyW, dirtyH) {
+    if (arguments.length !== 3 && arguments.length !== 7) throw new TypeError(`putImageData: ${arguments.length} arguments; it takes 3 or 7`);
+    if (!(image instanceof ImageData)) throw new TypeError("putImageData: the first argument is not an ImageData");
+    [dx, dy] = [long(dx), long(dy)];
+    let [x, y, w, h] = arguments.length === 7 ? [long(dirtyX), long(dirtyY), long(dirtyW), long(dirtyH)] : [0, 0, image.width, image.height];
+    if (w < 0) [x, w] = [x + w, -w];
+    if (h < 0) [y, h] = [y + h, -h];
+    // Within the picture, and within the bitmap.
+    const { w: W, h: H } = this.canvas.__size();
+    const x0 = Math.max(x, 0, -dx);
+    const y0 = Math.max(y, 0, -dy);
+    const x1 = Math.min(x + w, image.width, W - dx);
+    const y1 = Math.min(y + h, image.height, H - dy);
+    if (x1 <= x0 || y1 <= y0) return;
+    const [pw, ph] = [x1 - x0, y1 - y0];
+    let bytes;
+    if (pw === image.width && ph === image.height) {
+      const d = image.data;
+      bytes = d.byteOffset === 0 && d.byteLength === d.buffer.byteLength ? d.buffer : d.slice().buffer;
+    } else {
+      const part = new Uint8ClampedArray(pw * ph * 4);
+      for (let row = 0; row < ph; row++) {
+        const from = ((y0 + row) * image.width + x0) * 4;
+        part.set(image.data.subarray(from, from + pw * 4), row * pw * 4);
+      }
+      bytes = part.buffer;
+    }
+    const src = globalThis.__ngm_pixels(bytes, pw, ph);
+    const at = { x: dx + x0, y: dy + y0, width: pw, height: ph };
+    if (at.x <= 0 && at.y <= 0 && at.x + pw >= W && at.y + ph >= H) this.__reset();
+    else this.__emit({ k: "group", blend: "destination-out", children: [{ k: "rect", ...at, fill: "#000000ff" }] }, false);
+    this.__emit({ k: "image", src, ...at, smoothing: "none", opacity: 1, snap: [true, true, true, true] }, false);
+  }
+  /** What is drawn, as the renderer reads a canvas: a group of its bitmap's size. */
+  __bitmap(w, h) {
+    return JSON.stringify([{ k: "group", bitmap: [w, h], children: this.__nodes }]);
   }
 
   // ------------------------------------------------ drawing
@@ -1382,7 +1442,8 @@ function sourceOf(source) {
     return frameOf(source.props.src, time, source.props["data-ngm-decode"] === "offthread" ? "offthread" : "browser");
   }
   const name = source?.constructor?.name;
-  if (name === "ImageBitmap" || name === "VideoFrame" || name === "SVGImageElement" || name === "ImageData") throw notDone(`draw from ${name === "ImageData" ? "ImageData" : `an ${name}`}`);
+  if (source instanceof ImageData) throw new TypeError("drawImage: an ImageData isn't a picture; put it on with putImageData");
+  if (name === "ImageBitmap" || name === "VideoFrame" || name === "SVGImageElement") throw notDone(`draw from an ${name}`);
   throw new TypeError("drawImage: the first argument is not a picture, canvas or video");
 }
 
@@ -1811,8 +1872,13 @@ export class CanvasElement extends Element {
     if (kind === "bitmaprenderer") throw notDone("show an ImageBitmap (\"bitmaprenderer\")");
     return null;
   }
-  toDataURL() {
-    throw notDone("read the picture back (toDataURL)");
+  /** The bitmap as a PNG (or a JPEG), drawn on the GPU and read back. */
+  toDataURL(type, quality) {
+    const { w, h } = this.__size();
+    if (!w || !h) return "data:,";
+    const nodes = this.__context ? this.__context.__nodes : [];
+    const kind = String(type ?? "image/png").toLowerCase() === "image/jpeg" ? "image/jpeg" : "image/png";
+    return globalThis.__ngm_canvas_png(JSON.stringify([{ k: "group", bitmap: [w, h], children: nodes }]), w, h, kind, typeof quality === "number" ? quality : -1);
   }
   toBlob() {
     throw notDone("read the picture back (toBlob)");
@@ -1829,9 +1895,48 @@ export class CanvasElement extends Element {
   }
 }
 
+/**
+ * Pixels: rows of RGBA, alpha not multiplied in (`new ImageData(w, h)`,
+ * or of the bytes given, `new ImageData(data, w, h?)`).
+ */
+export class ImageData {
+  constructor(a, b, c) {
+    let data, w, h;
+    const size = (v, what) => {
+      const n = Number(v);
+      if (!Number.isFinite(n)) throw new TypeError(`ImageData: the ${what} isn't a number`);
+      const t = Math.trunc(n);
+      if (t < 0 || t > 0xffffffff) throw new TypeError(`ImageData: the ${what} is out of range`);
+      if (t === 0) throw domError("IndexSizeError", `ImageData: the ${what} is 0`);
+      return t;
+    };
+    if (a instanceof Uint8ClampedArray) {
+      data = a;
+      const n = data.length;
+      if (!n || n % 4) throw domError("InvalidStateError", "ImageData: the data's length isn't a non-zero multiple of 4");
+      w = size(b, "width");
+      if ((n / 4) % w) throw domError("IndexSizeError", "ImageData: the data's length isn't a multiple of 4 times the width");
+      h = n / 4 / w;
+      if (c !== undefined && size(c, "height") !== h) throw domError("IndexSizeError", "ImageData: the data's length isn't 4 times the width times the height");
+    } else {
+      if (arguments.length < 2) throw new TypeError(`ImageData: ${arguments.length} arguments; it takes 2 or more`);
+      w = size(a, "width");
+      h = size(b, "height");
+      if (w * h > 2 ** 28) throw domError("IndexSizeError", `ImageData: ${w}x${h} is too large`);
+      data = new Uint8ClampedArray(w * h * 4);
+    }
+    Object.defineProperty(this, "width", { value: w, enumerable: true });
+    Object.defineProperty(this, "height", { value: h, enumerable: true });
+    Object.defineProperty(this, "data", { value: data, enumerable: true });
+    Object.defineProperty(this, "colorSpace", { value: "srgb", enumerable: true });
+    Object.defineProperty(this, "pixelFormat", { value: "rgba-unorm8", enumerable: true });
+  }
+}
+
 // What a page has as globals, for code that makes its own paths or checks
 // what it was given.
 globalThis.Path2D ??= Path2D;
+globalThis.ImageData ??= ImageData;
 globalThis.CanvasGradient ??= CanvasGradient;
 globalThis.CanvasPattern ??= CanvasPattern;
 globalThis.CanvasRenderingContext2D ??= CanvasRenderingContext2D;

@@ -112,6 +112,7 @@ crates/ngm/src/
                      (swscale's tables)
   noise.rs           feTurbulence's noise as Chromium's GPU makes it, and
                      what color matrices and merges make of it
+  pixels.rs          pixels code puts on a canvas, kept for the renderer
   render/            Vello painter, effect layers (compute), output (YUV)
   encode/            pipeline.rs (threads, chunks, hybrid VT+x264,
                      PNG frames, GIF, Preview), vt.rs (H.264, HEVC,
@@ -274,6 +275,7 @@ way are fine; update the table.
 | Layers | bench/remotion | 0 | 0.62 | 0.55 |
 | Glass | bench/remotion | 0 | 0.57 | 0.50 |
 | Floats | bench/remotion | 0 | 0.79 | 0.79 |
+| CanvasPixels | bench/remotion | 0 | 0.10 | 0.09 |
 
 By default the largest are Motifs, Dense and Cards: a filter over the
 whole frame folded into the colors, gradients from samples, the whole
@@ -1067,6 +1069,21 @@ machine are noise: look at `uptime` first.
   unmanaged (`Decode::Canvas`, `Shown::unmanaged`: the matrix only, as
   if it were sRGB; measured with H.264, HEVC and VP9, tagged or not,
   either range: every pixel the same), and draws it unhalved.
+- **A canvas's pixels are put and read back** (`canvas.js`
+  `putImageData`, `getImageData`, `toDataURL`; `pixels.rs`; `script`
+  `Readback`). Pixels put are a picture the renderer reads from
+  `pixels`, kept on the thread (an instance and the painter that draws
+  what it makes share one) by what they hold, so a picture put each
+  frame is uploaded once; a canvas keeps its nodes from frame to frame,
+  so they are let go of only past 512 MB, those used longest ago first.
+  They are drawn 1:1 by the nearest pixel after the rectangle they
+  cover is cleared, outside the transform and the clip. Reading back
+  draws what the canvas holds with a painter of the instance's own (on
+  the GPU frames are drawn on, as big as the largest canvas read, with
+  the page's fonts) and reads its pixels with the alpha divided out.
+  Chromium's bitmap is 8 bits premultiplied, so a see-through pixel
+  loses a little there that ngm keeps; not chased. CanvasPixels:
+  0.10/255, what is put exactly.
 - **A canvas is drawn as Chromium composites it**: a group with `bitmap`
   goes the way of a group in perspective, into a cell a pixel to a pixel
   and clipped to the bitmap, then `warp` reads it into place bilinearly,
@@ -2145,8 +2162,7 @@ machine are noise: look at `uptime` first.
   small-caps, stretch, right to left; an SVG picture or an ImageBitmap
   drawn on it (`drawImage`), SVG filters (`url()`),
   `isPointInPath`, and `source-in`, `source-out` or `destination-atop`
-  inside a `clip()`; all stop the render. Reading its pixels back can't
-  be done. Chromium's decode cache keeps a picture's upload from frame to
+  inside a `clip()`; all stop the render. Chromium's decode cache keeps a picture's upload from frame to
   frame (`canvas.js` `uploadFor`); ngm forgets it at each frame, so a
   draw that in Chromium reuses an upload from an earlier frame comes out
   as the frame's first draw of it.

@@ -188,7 +188,7 @@ the value and the element, so the agent can fix it on its own.
 
 - **macOS on Apple silicon only.** No WebM (VP8, VP9) or AV1 output.
 - Not drawn yet, so the render stops with an error: multi-column
-  layout, hyphenation, `subgrid`; reading a canvas's pixels back; WebGL and three.js.
+  layout, hyphenation, `subgrid`; WebGL and three.js.
   Lottie plays through lottie-web (see the [guide](docs/guide.md#lottie)).
 - ngm keeps Remotion's core API, not the rest of Remotion: of the
   `@remotion/*` packages it has `@remotion/transitions`,

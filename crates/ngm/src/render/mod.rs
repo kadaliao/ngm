@@ -460,6 +460,7 @@ pub fn renderer(device: &wgpu::Device) -> Result<Renderer, String> {
 
 impl Painter {
     pub fn new(gpu: Gpu, meta: &Meta) -> Result<Painter, String> {
+        crate::gpu::drawing_on(&gpu);
         let vello = match crate::gpu::spare(&gpu.device) {
             Some(r) => r,
             None => renderer(&gpu.device)?,
@@ -489,6 +490,11 @@ impl Painter {
             held: Vec::new(),
             exact: meta.exact,
         })
+    }
+
+    /// The frame's width and height.
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
     }
 
     /// The box `nodes` cover in the frame, under `transform`.
@@ -678,6 +684,10 @@ impl Painter {
             *last = Some((key, brush.clone()));
             return Ok(brush);
         }
+        // Put on a canvas by code: kept by `pixels`, not here.
+        if src.starts_with("ngm-pixels:") {
+            return Ok(ImageBrush::new(crate::pixels::get(src)?).with_quality(ImageQuality::Medium));
+        }
         if let Some(b) = self.images.get(&(src.to_string(), 0)) {
             return Ok(b.clone());
         }
@@ -730,8 +740,8 @@ impl Painter {
         let base = self.image(src)?;
         let brush = ImageBrush::new(scaled(&base.image, level, nearest)).with_quality(ImageQuality::Medium);
         // A video's frames (an <OffthreadVideo>'s, given by onVideoFrame)
-        // aren't kept: each is drawn once.
-        if !src.starts_with("ngm-video:") {
+        // and pixels code put aren't kept: each is drawn once.
+        if !src.starts_with("ngm-video:") && !src.starts_with("ngm-pixels:") {
             self.images.insert(key, brush.clone());
         }
         Ok(brush)
@@ -860,7 +870,7 @@ impl Painter {
                 let shrink = 1.0 / c[0].hypot(c[1]).max(c[2].hypot(c[3]));
                 if let Some((level, made)) = upload.filter(|(level, _)| *level > 0) {
                     brush = self.upload(src, level, made)?;
-                } else if upload.is_none() && shrink >= 2.0 && !nearest && !src.starts_with("ngm-video:") {
+                } else if upload.is_none() && shrink >= 2.0 && !nearest && !src.starts_with("ngm-video:") && !src.starts_with("ngm-pixels:") {
                     let level = (shrink.log2().floor() as u32).min((w.min(h) as u32).max(1).ilog2());
                     brush = self.image_level(src, level)?;
                 }
