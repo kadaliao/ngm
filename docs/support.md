@@ -168,9 +168,12 @@ pixel. The current difference for each is in
   strokes (caps, joins, miters, dashes), transforms.
 - Linear, radial and conic gradients, clips, `globalAlpha` and the
   composite operations.
+- Patterns (`createPattern` of a picture or a canvas, each repetition,
+  `setTransform`) and shadows (`shadowBlur`, `shadowColor`,
+  `shadowOffsetX`/`Y`), for fills, strokes, text and pictures.
 - Text: `fillText` (with `textAlign`, `textBaseline`, `maxWidth`,
-  `letterSpacing`) and `measureText`, whose numbers are Chromium's to the
-  font unit.
+  `letterSpacing`; in a color, a gradient or a pattern) and `measureText`,
+  whose numbers are Chromium's to the font unit.
 - Pictures: `drawImage` of a `new Image()`, an `<img>`, another canvas or an
   `OffscreenCanvas`, whole or in part, with `imageSmoothingEnabled` and
   `imageSmoothingQuality`, sampled and shrunk as Chromium draws them.
@@ -229,9 +232,8 @@ planned; none is drawn wrong instead.
 
 - `strokeText`; a font sized or weighted from the canvas element's (`2em`,
   `larger`, `bolder`), small-caps, right-to-left text.
-- Patterns (`createPattern`), shadows (`shadowBlur`…), SVG filters
-  (`url()`), an SVG picture or an ImageBitmap drawn on a canvas,
-  `isPointInPath`.
+- SVG filters (`url()`), an SVG picture or an ImageBitmap drawn on a
+  canvas, `isPointInPath`.
 - Reading pixels back (`getImageData`, `toDataURL`): ngm draws on the GPU
   after the frame is made.
 - WebGL.
@@ -273,7 +275,7 @@ planned; none is drawn wrong instead.
 | The composition's own layout | [`Stage.tsx`](../bench/remotion/src/Stage.tsx) |
 | Pictures, SVG files as backgrounds | [`Pictures.tsx`](../bench/remotion/src/Pictures.tsx), [`Patterns.tsx`](../bench/remotion/src/Patterns.tsx) |
 | Inline SVG, patterns, noise, SVG filters on boxes | [`Vectors.tsx`](../bench/remotion/src/Vectors.tsx), [`Tiles.tsx`](../bench/remotion/src/Tiles.tsx), [`Grain.tsx`](../bench/remotion/src/Grain.tsx), [`Filtered.tsx`](../bench/remotion/src/Filtered.tsx) |
-| Canvas | [`Canvas.tsx`](../bench/remotion/src/Canvas.tsx), [`CanvasText.tsx`](../bench/remotion/src/CanvasText.tsx), [`CanvasImages.tsx`](../bench/remotion/src/CanvasImages.tsx), [`CanvasFilters.tsx`](../bench/remotion/src/CanvasFilters.tsx) |
+| Canvas | [`Canvas.tsx`](../bench/remotion/src/Canvas.tsx), [`CanvasText.tsx`](../bench/remotion/src/CanvasText.tsx), [`CanvasImages.tsx`](../bench/remotion/src/CanvasImages.tsx), [`CanvasFilters.tsx`](../bench/remotion/src/CanvasFilters.tsx), [`CanvasShadows.tsx`](../bench/remotion/src/CanvasShadows.tsx), [`CanvasPatterns.tsx`](../bench/remotion/src/CanvasPatterns.tsx) |
 | Video, sound, video frames on a canvas | [`bench/media`](../bench/media) (`./make-assets.sh` makes its files) |
 | Data, `fetch`, `calculateMetadata`, charts | [`bench/data`](../bench/data) |
 | Scenes for speed | [`Cards.tsx`](../bench/remotion/src/Cards.tsx), [`Dense.tsx`](../bench/remotion/src/Dense.tsx) |

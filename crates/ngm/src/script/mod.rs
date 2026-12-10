@@ -1562,6 +1562,83 @@ mod tests {
     }
 
     #[test]
+    fn canvas_shadows_and_patterns() {
+        let dir = temp("canvas-shadow");
+        let path = write(
+            &dir,
+            "C.tsx",
+            r##"import { Composition, registerRoot } from "remotion";
+            import { useEffect, useRef } from "react";
+            const Draw = ({ draw }: { draw: (c: CanvasRenderingContext2D) => void }) => {
+              const ref = useRef<HTMLCanvasElement>(null);
+              useEffect(() => draw(ref.current!.getContext("2d")!), []);
+              return <canvas ref={ref} width={40} height={30} />;
+            };
+            const Shadow = () => <Draw draw={(c) => {
+              c.shadowColor = "rgba(0, 0, 0, 0.5)";
+              c.shadowBlur = 6;
+              c.shadowOffsetX = 2;
+              c.scale(2, 2);
+              c.globalCompositeOperation = "copy";
+              c.fillRect(9, 9, 2, 2);
+              c.globalCompositeOperation = "source-over";
+              c.fillRect(1, 1, 2, 2);
+              c.globalCompositeOperation = "lighter";
+              c.fillRect(5, 5, 2, 2);
+            }} />;
+            const None = () => <Draw draw={(c) => { c.shadowBlur = 6; c.fillRect(1, 1, 2, 2); c.shadowColor = "red"; c.shadowBlur = 0; c.fillRect(1, 1, 2, 2); }} />;
+            const Pattern = () => <Draw draw={(c) => {
+              const t = new OffscreenCanvas(4, 4);
+              t.getContext("2d")!.fillRect(0, 0, 2, 2);
+              const p = c.createPattern(t, "repeat-x")!;
+              p.setTransform({ a: 2, d: 2 });
+              c.fillStyle = p;
+              c.fillRect(0, 0, 10, 10);
+              c.strokeStyle = c.createPattern(t, null)!;
+              c.strokeRect(0, 0, 5, 5);
+            }} />;
+            const BadRepeat = () => <Draw draw={(c) => { c.createPattern(new OffscreenCanvas(2, 2), "both"); }} />;
+            registerRoot(() => <>
+              <Composition id="Shadow" component={Shadow} width={40} height={30} fps={30} durationInFrames={1} />
+              <Composition id="None" component={None} width={40} height={30} fps={30} durationInFrames={1} />
+              <Composition id="Pattern" component={Pattern} width={40} height={30} fps={30} durationInFrames={1} />
+              <Composition id="BadRepeat" component={BadRepeat} width={40} height={30} fps={30} durationInFrames={1} />
+            </>);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let frame = |id: &str| {
+            let instance = Instance::new(&script).unwrap();
+            instance.meta(Some(id), None).unwrap();
+            instance.frame(0).map(|f| match f {
+                Frame::Dom(dom) => serde_json::to_string(&dom).unwrap(),
+                _ => panic!(),
+            })
+        };
+        let text = frame("Shadow").unwrap();
+        // In the canvas's pixels, outside the transform: σ is half of
+        // shadowBlur, so the effect's blur (2σ) is shadowBlur.
+        let shadow = r##"{"k":"shadow","x":2,"y":0,"blur":6,"color":"#00000080"##;
+        assert!(text.contains(&format!(r##"{{"k":"group","effects":[{shadow}"}}],"children":[{{"k":"group","matrix":[2,0,0,2,0,0]"##)), "{text}");
+        // lighter: the shadow composited on its own, then the shape.
+        assert!(text.contains(&format!(r##"{{"k":"group","blend":"plus-lighter","children":[{{"k":"group","effects":[{shadow}","only":true}}]"##)), "{text}");
+        // copy: no shadow.
+        assert!(text.contains(r##"{"k":"group","matrix":[2,0,0,2,0,0],"children":[{"k":"rect","x":9,"y":9"##), "{text}");
+        assert_eq!(text.matches(r#""k":"shadow""#).count(), 2, "{text}");
+        // No color, or no blur and no offset: no shadow.
+        assert!(!frame("None").unwrap().contains("shadow"));
+        let text = frame("Pattern").unwrap();
+        // The fill: the tile's nodes as a bitmap read wrapped around, over
+        // the box (in the pattern's space), cut to its height one way and
+        // to the shape.
+        assert!(text.contains(r##"{"k":"group","clip":{"x":0,"y":0,"width":10,"height":10,"path":"M 0 0 L 10 0 L 10 10 L 0 10 Z","even_odd":false},"children":[{"k":"group","matrix":[2,0,0,2,0,0],"children":[{"k":"group","clip":{"x":-1,"y":0,"width":7,"height":4},"children":[{"k":"group","bitmap":[4,4],"pixelated":false,"children":[{"k":"rect","x":0,"y":0,"width":2,"height":2"##), "{text}");
+        assert!(text.contains(r#""tiles":[-1,0,7,4]"#), "{text}");
+        // The stroke: the pattern over the canvas, where the stroke covers.
+        assert!(text.contains(r##"{"k":"group","mask":[{"k":"path","d":"M 0 0 L 5 0 L 5 5 L 0 5 Z","strokeWidth":1"##), "{text}");
+        let err = frame("BadRepeat").err().expect("an unknown repetition throws");
+        assert!(err.contains("is not repeat"), "{err}");
+    }
+
+    #[test]
     fn canvas_drawing_is_kept_as_nodes() {
         let dir = temp("canvas");
         let path = write(

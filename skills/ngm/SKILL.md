@@ -88,7 +88,7 @@ nothing in a video.
 | CSS counters, `::first-letter`, `::first-line`, `hyphens: auto` | the number as text, a `<span>` around the letter |
 | SVG `<textPath>`, a `<tspan>` with its own `x` or `y`, `<foreignObject>`, markers, `<animate>` | a `<text>` for each line, HTML placed over the `<svg>`, arrowheads as `<path>`s, attributes from the frame |
 | SVG filters with `feMorphology`, `feComponentTransfer`, lighting or displacement; `filter: url(#a) blur(2px)` | blurs, `feDropShadow`, `feColorMatrix`, `feTurbulence`; one filter on the element and the other on a wrapper |
-| Canvas `shadowBlur`, `createPattern`, `strokeText`, `getImageData`, `toDataURL` | `ctx.filter = "drop-shadow(0 4px 8px #0008)"`, the tile drawn in a loop, text as paths or in HTML |
+| Canvas `strokeText`, `getImageData`, `toDataURL` | text as paths or in HTML; values kept in the code instead of read back |
 | WebGL, three.js, Lottie | not in ngm: tell the user, and render that video with Remotion |
 | A `<TransitionSeries>` presentation other than fade, slide, wipe, flip, clock-wipe, iris and none; `motionBlur` on a transition | a presentation of your own (`{ component, props }`) |
 | An odd width or height | even numbers (H.264) |

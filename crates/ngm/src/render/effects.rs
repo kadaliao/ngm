@@ -380,16 +380,15 @@ impl Effects {
     /// the area to where it is read from in the drawing, bilinearly.
     /// `canvas`: read clamped to its edges, covering the pixels whose
     /// centers it is over (a composited layer), instead of reading what is
-    /// around it.
+    /// around it; `nearest`: a canvas's pixels unblended
+    /// (`image-rendering: pixelated`); `tiled`: a canvas's pixels read
+    /// wrapped around both ways, covering the whole area (a pattern).
     #[allow(clippy::too_many_arguments)]
-    /// `canvas`: read as a canvas is (clamped, edges stepped); `nearest`:
-    /// a canvas's pixels unblended (`image-rendering: pixelated`).
-    #[allow(clippy::too_many_arguments)]
-    pub fn warp(&mut self, cell: (u32, u32), flat: (u32, u32), size: (u32, u32), matrix: &[f64; 9], canvas: bool, nearest: bool, tier: usize) -> Result<(), String> {
+    pub fn warp(&mut self, cell: (u32, u32), flat: (u32, u32), size: (u32, u32), matrix: &[f64; 9], canvas: bool, nearest: bool, tiled: bool, tier: usize) -> Result<(), String> {
         let (cx, cy) = (cell.0 as f32, cell.1 as f32);
         let row = |r: usize| [matrix[r * 3] as f32, matrix[r * 3 + 1] as f32, matrix[r * 3 + 2] as f32, 0.0];
         let sizes = [size.0 as f32, size.1 as f32, flat.0 as f32, flat.1 as f32];
-        let flags = [if canvas { 1.0 } else { 0.0 }, if nearest { 1.0 } else { 0.0 }, 0.0, 0.0];
+        let flags = [if canvas { 1.0 } else { 0.0 }, if nearest { 1.0 } else { 0.0 }, if tiled { 1.0 } else { 0.0 }, 0.0];
         self.push(Kernel::Warp, Tex::Source(tier), Tex::Source(tier), Tex::Result(tier), [sizes, [cx, cy, cx, cy], row(0), row(1), row(2), flags])
     }
 

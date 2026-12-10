@@ -744,6 +744,10 @@ pub struct Group {
     /// read bilinearly.
     #[serde(default)]
     pub bitmap: Option<[f64; 2]>,
+    /// A canvas's bitmap repeated over this area of its own units, [x, y,
+    /// width, height] (a canvas's pattern): read wrapped around both ways.
+    #[serde(default)]
+    pub tiles: Option<[f64; 4]>,
     /// Its effects work on linear values, as an SVG filter's do
     /// (color-interpolation-filters: linearRGB); otherwise on the
     /// sRGB-encoded ones, as CSS's filters do in Chromium.
@@ -811,6 +815,7 @@ impl Group {
             blend: None,
             isolate: false,
             bitmap: None,
+            tiles: None,
             linear: false,
             pixelated: false,
             children,

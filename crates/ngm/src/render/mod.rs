@@ -77,6 +77,8 @@ struct Warp {
     canvas: bool,
     /// Its pixels read unblended (`image-rendering: pixelated`).
     nearest: bool,
+    /// A canvas's bitmap read wrapped around (a pattern, `Group::tiles`).
+    tiled: bool,
     /// From the group's own units to its cell's pixels (from the cell's corner).
     flat: Affine,
     /// From a pixel of the area (from its corner) to the cell (from its
@@ -228,13 +230,18 @@ fn scaled(image: &ImageData, level: u32, nearest: bool) -> ImageData {
 /// skewed or seen in perspective is put on whole pixels, as Chromium puts
 /// a picture's box (each edge rounded).
 fn snapped(g: &Group, t: Affine) -> Affine {
-    let (Some([w, h]), None) = (g.bitmap, g.project) else { return t };
+    let (Some([w, h]), None, None) = (g.bitmap, g.project, g.tiles) else { return t };
     let [a, b, c, d, e, f] = t.as_coeffs();
     if b.abs() > 1e-9 || c.abs() > 1e-9 || a <= 0.0 || d <= 0.0 || w <= 0.0 || h <= 0.0 {
         return t;
     }
     let (x0, y0, x1, y1) = (e.round(), f.round(), (e + a * w).round(), (f + d * h).round());
     Affine::new([(x1 - x0) / w, 0.0, 0.0, (y1 - y0) / h, x0, y0])
+}
+
+/// The area a canvas's pattern covers, in its own units (`Group::tiles`).
+fn tiled(g: &Group) -> Option<Rect> {
+    g.tiles.map(|[x, y, w, h]| Rect::new(x, y, x + w, y + h))
 }
 
 /// The largest side of a group in perspective drawn flat.
@@ -480,7 +487,7 @@ impl Painter {
                 Node::Group(g) if g.flat() => {
                     let m = mul3(&m3(transform * g.transform()), &g.project.unwrap_or(IDENTITY3));
                     if let Some(flat) = self.flat_bounds(g)? {
-                        add(projected(&m, flat).ok_or(BEHIND)?);
+                        add(projected(&m, tiled(g).unwrap_or(flat)).ok_or(BEHIND)?);
                     }
                 }
                 Node::Group(g) => {
@@ -529,8 +536,9 @@ impl Painter {
                 }
                 let m = mul3(&m3(snapped(g, t)), &g.project.unwrap_or(IDENTITY3));
                 let flat = self.flat_bounds(g)?;
+                // A pattern covers its tiles; anything else what is drawn flat.
                 let area = match flat {
-                    Some(f) => projected(&m, f).ok_or(BEHIND)?.intersect(view).expand(),
+                    Some(f) => projected(&m, tiled(g).unwrap_or(f)).ok_or(BEHIND)?.intersect(view).expand(),
                     None => Rect::ZERO,
                 };
                 // Seen edge-on (rotateY(90deg), halfway through a flip) it
@@ -553,7 +561,7 @@ impl Painter {
                 let size = ((f.width() * k).ceil().max(1.0) as u32, (f.height() * k).ceil().max(1.0) as u32);
                 // A pixel of the area to the frame, to the group's units, to the cell.
                 let matrix = mul3(&mul3(&m3(flat_at), &back), &m3(Affine::translate((area.x0, area.y0))));
-                out.push(Layer { area: Some(area), scale: 1, cell: (0, 0), depth, warp: Some(Warp { size, canvas: g.bitmap.is_some(), nearest: g.pixelated, flat: flat_at, matrix }), effects: Vec::new(), linear: false, spills: false });
+                out.push(Layer { area: Some(area), scale: 1, cell: (0, 0), depth, warp: Some(Warp { size, canvas: g.bitmap.is_some(), nearest: g.pixelated, tiled: g.tiles.is_some(), flat: flat_at, matrix }), effects: Vec::new(), linear: false, spills: false });
                 let inside = Rect::new(0.0, 0.0, size.0 as f64, size.1 as f64);
                 self.measure(&g.children, flat_at, inside, depth + 1, out)?;
             } else if !g.effects.is_empty() {
@@ -1246,7 +1254,7 @@ impl Painter {
             self.vello.render_to_texture(&gpu.device, &gpu.queue, &scenes[depth + 1], &t.source_view, &params).map_err(|e| format!("Vello: {e}"))?;
             for (_, l) in groups.iter().zip(layers).filter(|(_, l)| l.depth == depth) {
                 match (l.size(), &l.warp, l.area) {
-                    (Some(_), Some(w), Some(area)) => self.effects.warp(l.cell, w.size, (area.width() as u32, area.height() as u32), &w.matrix, w.canvas, w.nearest, tier)?,
+                    (Some(_), Some(w), Some(area)) => self.effects.warp(l.cell, w.size, (area.width() as u32, area.height() as u32), &w.matrix, w.canvas, w.nearest, w.tiled, tier)?,
                     (Some(size), None, _) => self.effects.layer(&l.effects, l.cell, size, tier, l.scale, l.linear)?,
                     _ => {}
                 }

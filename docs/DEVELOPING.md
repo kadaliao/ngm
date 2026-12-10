@@ -220,6 +220,8 @@ way are fine; update the table.
 | CanvasImages | bench/remotion | 0 | 0.09 | 0.09 |
 | Frames | bench/media | 30 | 0.00 | 0.00 |
 | CanvasFilters | bench/remotion | 0 | 0.32 | 0.14 |
+| CanvasShadows | bench/remotion | 0 | 0.31 | 0.31 |
+| CanvasPatterns | bench/remotion | 0 | 0.16 | 0.16 |
 | Motifs | bench/remotion | 0 | 1.10 | 1.03 |
 | Scenes | bench/remotion | 15 | 0.08 | 0.10 |
 | Grain | bench/remotion | 0 | 0.59 | 0.28 |
@@ -1183,6 +1185,32 @@ machine are noise: look at `uptime` first.
   A value Chromium drops (`blur(-1px)`, `wobble()`) leaves the filter as
   it was; `url()`, lengths from the font (`em`) and a `drop-shadow()`
   with no color stop the draw.
+- **A canvas's shadows, from Chromium's source and measured**
+  (`canvas.js` `__draw`; `Canvas2DRecorderContext::Draw`,
+  `CompositedDraw`). σ is half of `shadowBlur`, and the blur and the
+  offset are in the canvas's pixels whatever the transform (Skia's draw
+  looper translates after the matrix). The shadow is the shadow color
+  times what the draw covers, alpha and `globalAlpha` too, of what the
+  filter makes when there is one. With source-over, source-atop and
+  destination-out the shape is drawn on its shadow and the two are put
+  down at once (an `Effect::Shadow` on the draw's group); with the
+  other operations the shadow is composited first, then the shape; with
+  `copy` there is none. A transparent color, or no blur and no offset,
+  draws none. 300 glowing dots a frame, each its own effects layer,
+  render at 69 fps at 1080p.
+- **A canvas's patterns** (`canvas.js` `CanvasPattern`; `Group::tiles`).
+  The pattern is in the user's space where it is drawn, then through
+  its own `setTransform`; a canvas is taken as it is when the pattern is
+  made. A picture is an image node repeated (Vello's brush reads it
+  wrapped around); a canvas is its nodes as a bitmap group with `tiles`,
+  the area it covers, which the `warp` kernel reads wrapped around both
+  ways (bilinearly across the seam, or the nearest pixel without
+  smoothing) instead of clamped. A fill is that cut to the shape (a
+  clip with its path); a stroke, or text with a pattern or a gradient,
+  is the paint over the canvas in a group masked by the stroke or the
+  text. On an axis that doesn't repeat, a picture is cut to itself and
+  a canvas to its tile; Chromium's edge there is read half from
+  nothing (Skia's decal), ngm's is cut.
 - **CSS filters work on sRGB-encoded values** in Chromium, not linear
   light: a blur from red to green passes through (122, 133, 0), not
   (184, 191, 0). The effects pass (`effects.wgsl`) works on what the
@@ -1415,13 +1443,11 @@ machine are noise: look at `uptime` first.
 
 ## Not done yet
 
-Likely next, in that order: canvas shadows (`shadowBlur`,
-`shadowOffsetX/Y`; in the source Blink makes them an image filter on
-each draw, `CanvasRenderingContext2DState`, so `__draw` can put them on
-as it puts on `filter`; the blur is to be measured), canvas patterns
-(`createPattern`), SVG `feComponentTransfer` (`display::Transfer` has
-Blink's tables; SVG filters work in linear light, which the layer's
-steps don't, so it needs the effects pass), then the rest below.
+Likely next, in that order: SVG `feComponentTransfer`
+(`display::Transfer` has Blink's tables; SVG filters work in linear
+light, which the layer's steps don't, so it needs the effects pass),
+`feMorphology`, a `<tspan>` placed on its own, an SVG filter chained
+with others (`filter: url(#a) blur(2px)`), then the rest below.
 
 - SVG filters: more than one shadow or glow under one picture (Figma's
   stacked shadows), inner shadows (`arithmetic`), `feTurbulence`'s noise
@@ -1442,7 +1468,7 @@ steps don't, so it needs the effects pass), then the rest below.
 - On a `<canvas>`: `strokeText`, text in a font sized or weighted from
   the canvas element's (`em`, `%`, `larger`, `bolder`) or with
   small-caps, stretch, right to left; an SVG picture or an ImageBitmap
-  drawn on it (`drawImage`), patterns, shadows, SVG filters (`url()`),
+  drawn on it (`drawImage`), SVG filters (`url()`),
   `isPointInPath`, and `source-in`, `source-out` or `destination-atop`
   inside a `clip()`; all stop the render. Reading its pixels back can't
   be done. Chromium's decode cache keeps a picture's upload from frame to

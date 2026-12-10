@@ -168,8 +168,7 @@ the value and the element, so the agent can fix it on its own.
 - **macOS on Apple silicon only**, and **H.264 MP4** (with AAC sound) only.
 - Not drawn yet, so the render stops with an error: floats, multi-column
   layout, hyphenation, CSS animations (`@keyframes`), CSS counters,
-  `subgrid`; shadows and patterns on a `<canvas>`, reading a canvas's pixels
-  back; WebGL and three.js, Lottie.
+  `subgrid`; reading a canvas's pixels back; WebGL and three.js, Lottie.
 - Of the `@remotion/*` packages, only `@remotion/transitions`,
   `@remotion/google-fonts` and `@remotion/fonts` (ngm's own versions, see
   below). Importing any other is an error. That is what stops most

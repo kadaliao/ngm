@@ -10,8 +10,8 @@
 // Pictures (`drawImage`) are files the renderer reads, placed as Chromium
 // places them; a canvas drawn on another is its nodes, read as a picture.
 //
-// What isn't done throws, saying what: stroked text, patterns, shadows,
-// SVG filters, reading pixels back.
+// What isn't done throws, saying what: stroked text, SVG filters, reading
+// pixels back.
 
 import { Element, SheetElement } from "./element.js";
 import { getMediaInfo } from "./video.js";
@@ -273,9 +273,62 @@ export class CanvasGradient {
   }
 }
 
+// ---------------------------------------------------------------- patterns
+
+const MADE = Symbol("pattern");
+const REPETITIONS = new Set(["repeat", "repeat-x", "repeat-y", "no-repeat"]);
+
+/**
+ * A picture or a canvas repeated, in the user's space where it is drawn
+ * (then through its own `setTransform`). A canvas is taken as it is when
+ * the pattern is made. It is drawn as the renderer's nodes: a picture
+ * repeated (Vello reads it wrapped around), a canvas's nodes as a bitmap
+ * read wrapped around (`Group::tiles`); on the axes that don't repeat,
+ * cut to the picture.
+ */
 export class CanvasPattern {
-  constructor() {
-    throw new TypeError("Illegal constructor");
+  #from;
+  #repeat;
+  #m = IDENTITY;
+  constructor(key, from, repeat) {
+    if (key !== MADE) throw new TypeError("Illegal constructor");
+    this.#from = from;
+    this.#repeat = repeat;
+  }
+  setTransform(m) {
+    const v = m === undefined ? IDENTITY : matrixOf(m);
+    if (finite(...v)) this.#m = v;
+  }
+  /**
+   * The nodes that cover `box` ([x0, y0, x1, y1], in the user's space)
+   * with the pattern, faded by `alpha`, read with `smoothing`.
+   */
+  __nodes(box, alpha, smoothing) {
+    const { w, h } = this.#from;
+    const inv = invert(this.#m);
+    if (!inv) return [];
+    // The box in the pattern's own space, and the tiles over it.
+    const corners = [[box[0], box[1]], [box[2], box[1]], [box[0], box[3]], [box[2], box[3]]].map(([x, y]) => apply(inv, x, y));
+    const xs = corners.map((c) => c[0]);
+    const ys = corners.map((c) => c[1]);
+    const rx = this.#repeat === "repeat" || this.#repeat === "repeat-x";
+    const ry = this.#repeat === "repeat" || this.#repeat === "repeat-y";
+    let [x0, x1] = rx ? [Math.floor(Math.min(...xs)) - 1, Math.ceil(Math.max(...xs)) + 1] : [0, w];
+    let [y0, y1] = ry ? [Math.floor(Math.min(...ys)) - 1, Math.ceil(Math.max(...ys)) + 1] : [0, h];
+    if (x1 <= x0 || y1 <= y0) return [];
+    const tiles = rx || ry;
+    let node;
+    if (this.#from.path) {
+      node = { k: "image", src: this.#from.path, x: 0, y: 0, width: w, height: h, smoothing, opacity: alpha };
+      if (tiles) node.repeat = [x0, y0, x1 - x0, y1 - y0];
+    } else {
+      node = { k: "group", bitmap: [w, h], pixelated: smoothing === "none", children: JSON.parse(JSON.stringify(this.#from.nodes)) };
+      if (tiles) node.tiles = [x0, y0, x1 - x0, y1 - y0];
+      if (alpha < 1) node = { k: "group", opacity: alpha, children: [node] };
+    }
+    // A canvas repeated one way only is cut to its height (or width) the other.
+    if (!this.#from.path && tiles && !(rx && ry)) node = { k: "group", clip: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, children: [node] };
+    return [placed(node, this.#m)];
   }
 }
 
@@ -809,6 +862,7 @@ export class CanvasRenderingContext2D extends PathMethods(Object) {
     const s = this.__s;
     const shape = this.__shape(path);
     if (!shape) return;
+    if (s.stroke instanceof CanvasPattern) return this.__strokeWith(shape.d, shape.m);
     this.__draw({
       k: "path",
       d: shape.d,
@@ -816,6 +870,15 @@ export class CanvasRenderingContext2D extends PathMethods(Object) {
       stroke: this.__paint(s.stroke),
       opacity: s.alpha,
     }, shape.m);
+  }
+  /** A stroke of `d` (in the space `m` places) with a pattern. */
+  __strokeWith(d, m) {
+    const s = this.__s;
+    const inv = invert(s.m);
+    if (!inv) return;
+    // The stroke in the user's space of the moment, as the pattern is.
+    const node = placed({ k: "path", d, ...this.__line(), stroke: "#000000ff" }, mul(inv, m));
+    this.__masked(node, s.stroke);
   }
   clip(a, b) {
     const [path, rule] = a instanceof Path2D ? [a, b] : [null, a];
@@ -842,6 +905,12 @@ export class CanvasRenderingContext2D extends PathMethods(Object) {
   fillRect(x, y, w, h) {
     if (!finite(x, y, w, h) || !w || !h) return;
     const s = this.__s;
+    if (s.fill instanceof CanvasPattern) {
+      const r = box(+x, +y, +w, +h);
+      const d = `M ${r.x} ${r.y} L ${r.x + r.width} ${r.y} L ${r.x + r.width} ${r.y + r.height} L ${r.x} ${r.y + r.height} Z`;
+      const clip = { ...r, path: d, even_odd: false };
+      return this.__draw({ k: "group", clip, children: s.fill.__nodes([r.x, r.y, r.x + r.width, r.y + r.height], s.alpha, this.__smoothing()) }, s.m);
+    }
     const rect = { k: "rect", ...box(+x, +y, +w, +h), fill: this.__paint(s.fill), opacity: s.alpha };
     // Opaque over the whole canvas: what was drawn before can't show.
     if (s.op === "source-over" && s.alpha === 1 && typeof s.fill === "string" && alphaOf(s.fill) === 1 && this.__covers(x, y, w, h)) this.__reset();
@@ -853,6 +922,7 @@ export class CanvasRenderingContext2D extends PathMethods(Object) {
     if (!w && !h) return;
     const s = this.__s;
     const d = w && h ? `M ${x} ${y} L ${x + w} ${y} L ${x + w} ${y + h} L ${x} ${y + h} Z` : `M ${x} ${y} L ${x + w} ${y + h}`;
+    if (s.stroke instanceof CanvasPattern) return this.__strokeWith(d, s.m);
     this.__draw({ k: "path", d, ...this.__line(), stroke: this.__paint(s.stroke), opacity: s.alpha }, s.m);
   }
   clearRect(x, y, w, h) {
@@ -883,8 +953,15 @@ export class CanvasRenderingContext2D extends PathMethods(Object) {
     if (!finite(angle, x, y)) throw new TypeError("createConicGradient: the arguments must be finite");
     return new CanvasGradient("conic", [+angle, +x, +y]);
   }
-  createPattern() {
-    throw notDone("fill with a pattern (createPattern)");
+  createPattern(image, repetition) {
+    const rep = repetition === null || repetition === undefined || repetition === "" ? "repeat" : String(repetition);
+    if (!REPETITIONS.has(rep)) throw domError("SyntaxError", `createPattern: ${JSON.stringify(rep)} is not repeat, repeat-x, repeat-y or no-repeat`);
+    // A picture not loaded yet makes no pattern.
+    if (image instanceof ImageElement && !image.complete) return null;
+    const from = sourceOf(image);
+    if (!from) return null;
+    if (from.canvas) return new CanvasPattern(MADE, { nodes: from.canvas.__context?.__nodes ?? [], w: from.w, h: from.h }, rep);
+    return new CanvasPattern(MADE, { path: from.path, w: from.w, h: from.h }, rep);
   }
   setLineDash(segments) {
     const list = Array.from(segments ?? [], Number);
@@ -919,7 +996,6 @@ export class CanvasRenderingContext2D extends PathMethods(Object) {
     // A maxWidth that is no number or not above 0 draws nothing.
     if (limited && !(Number(maxWidth) > 0)) return;
     const s = this.__s;
-    if (typeof s.fill !== "string") throw notDone("fill text with a gradient");
     const node = this.__textNode(text);
     if (!node.text) return;
     const m = this.__measure(node);
@@ -928,10 +1004,17 @@ export class CanvasRenderingContext2D extends PathMethods(Object) {
     const width = squeezed ? Number(maxWidth) : m.width;
     const { dx, dy } = this.__anchor(m, width);
     const at = [+x - dx, +y + dy];
-    const drawn = { k: "text", ...node, font: m.font, color: s.fill, opacity: s.alpha };
-    if (!squeezed) return this.__draw({ ...drawn, x: at[0], y: at[1] - m.baseline }, s.m);
-    const placedAt = mul(mul(s.m, [1, 0, 0, 1, at[0], at[1]]), [m.width > 0 ? width / m.width : 0, 0, 0, 1, 0, 0]);
-    this.__draw({ ...drawn, x: 0, y: -m.baseline }, placedAt);
+    // A gradient or a pattern is painted where the text covers.
+    const plain = typeof s.fill === "string";
+    const drawn = { k: "text", ...node, font: m.font, color: plain ? s.fill : "#000000ff", opacity: plain ? s.alpha : 1 };
+    if (!squeezed) {
+      const line = { ...drawn, x: at[0], y: at[1] - m.baseline };
+      return plain ? this.__draw(line, s.m) : this.__masked(line, s.fill);
+    }
+    const squeeze = mul([1, 0, 0, 1, at[0], at[1]], [m.width > 0 ? width / m.width : 0, 0, 0, 1, 0, 0]);
+    const line = { ...drawn, x: 0, y: -m.baseline };
+    if (plain) return this.__draw(line, mul(s.m, squeeze));
+    this.__masked(placed(line, squeeze), s.fill);
   }
   strokeText() {
     throw notDone("draw stroked text (strokeText)");
@@ -1083,7 +1166,32 @@ export class CanvasRenderingContext2D extends PathMethods(Object) {
     const s = this.__s;
     const shape = this.__shape(path);
     if (!shape) return;
-    this.__draw({ k: "path", d: shape.d, fill: this.__paint(s.fill), opacity: s.alpha, evenOdd: rule === "evenodd" }, shape.m);
+    const evenOdd = rule === "evenodd";
+    if (s.fill instanceof CanvasPattern) {
+      // The pattern over the shape's box, cut to the shape.
+      const box = path ? corners(path.__path.bounds()) : spanned(this.__path.bounds(), invert(s.m));
+      const clip = { x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1], path: shape.d, even_odd: evenOdd };
+      return this.__draw({ k: "group", clip, children: s.fill.__nodes(box, s.alpha, this.__smoothing()) }, shape.m);
+    }
+    this.__draw({ k: "path", d: shape.d, fill: this.__paint(s.fill), opacity: s.alpha, evenOdd }, shape.m);
+  }
+  /**
+   * `node` (a stroke, or text) drawn with a pattern, or text with a
+   * gradient: the paint over the canvas, where `node` covers it.
+   */
+  __masked(node, paint) {
+    const s = this.__s;
+    const { w, h } = this.canvas.__size();
+    const inv = invert(s.m);
+    if (!inv) return;
+    const box = spanned([0, 0, w, h], inv);
+    const children = paint instanceof CanvasPattern
+      ? paint.__nodes(box, s.alpha, this.__smoothing())
+      : [{ k: "rect", x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1], fill: paint.__paint, opacity: s.alpha }];
+    this.__draw({ k: "group", mask: [node], children }, s.m);
+  }
+  __smoothing() {
+    return this.__s.smoothing ? this.__s.smoothingQuality : "none";
   }
   __line() {
     const s = this.__s;
@@ -1104,10 +1212,19 @@ export class CanvasRenderingContext2D extends PathMethods(Object) {
     const { w: W, h: H } = this.canvas.__size();
     return Math.min(ax, bx) <= 0 && Math.min(ay, by) <= 0 && Math.max(ax, bx) >= W && Math.max(ay, by) >= H;
   }
-  /** A shape, with the state's shadow, filter and compositing. */
+  /**
+   * A shape, with the state's shadow, filter and compositing, as Chromium
+   * draws it (`Canvas2DRecorderContext::Draw`): the filter first, then
+   * the shadow of what it makes, in the canvas's pixels whatever the
+   * transform (σ half of shadowBlur; the offset not turned or scaled), as
+   * the shadow color times the shape's alpha (globalAlpha too). With
+   * source-over, source-atop and destination-out the shape is drawn on
+   * its shadow and the two composited at once; with any other operation
+   * the shadow is composited first, then the shape; with copy there is
+   * no shadow.
+   */
   __draw(node, m) {
     const s = this.__s;
-    if (alphaOf(s.shadowColor) > 0 && (s.shadowBlur > 0 || s.shadowOffsetX !== 0 || s.shadowOffsetY !== 0)) throw notDone("draw shadows (shadowBlur, shadowOffsetX/Y)");
     if (s.filterFx?.error) throw new Error(s.filterFx.error);
     if (!invert(m)) return;
     node = placed(node, m);
@@ -1125,6 +1242,18 @@ export class CanvasRenderingContext2D extends PathMethods(Object) {
         }
       }
     }
+    const op = s.op;
+    const shadow = op !== "copy" && alphaOf(s.shadowColor) > 0 && (s.shadowBlur > 0 || s.shadowOffsetX !== 0 || s.shadowOffsetY !== 0);
+    if (shadow) {
+      const effect = { k: "shadow", x: s.shadowOffsetX, y: s.shadowOffsetY, blur: s.shadowBlur, color: s.shadowColor };
+      if (op === "source-over" || op === "source-atop" || op === "destination-out") node = { k: "group", effects: [effect], children: [node] };
+      else this.__compose({ k: "group", effects: [{ ...effect, only: true }], children: [node] });
+    }
+    this.__compose(node);
+  }
+  /** A node drawn with the state's compositing, inside its clip. */
+  __compose(node) {
+    const s = this.__s;
     const op = s.op;
     if (op === "source-over") return this.__emit(node, true);
     const blend = op === "lighter" ? "plus-lighter" : op;
@@ -1183,6 +1312,17 @@ export class CanvasRenderingContext2D extends PathMethods(Object) {
 }
 
 const box = (x, y, w, h) => ({ x: Math.min(x, x + w), y: Math.min(y, y + h), width: Math.abs(w), height: Math.abs(h) });
+/** A box [x, y, w, h] as [x0, y0, x1, y1]. */
+const corners = (b) => [b[0], b[1], b[0] + b[2], b[1] + b[3]];
+/** What box [x, y, w, h] spans through `m`, as [x0, y0, x1, y1]. */
+function spanned(b, m) {
+  if (!m) return [0, 0, 0, 0];
+  const [x0, y0, x1, y1] = corners(b);
+  const p = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(([x, y]) => apply(m, x, y));
+  const xs = p.map((q) => q[0]);
+  const ys = p.map((q) => q[1]);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+}
 
 /**
  * Whether Chromium draws a picture `dw` by `dh` with anti-aliasing under
@@ -1451,7 +1591,7 @@ Object.defineProperties(CanvasRenderingContext2D.prototype, {
       return typeof f === "string" ? serializeColor(f) : f;
     },
     set(v) {
-      if (v instanceof CanvasGradient) this.__s.fill = v;
+      if (v instanceof CanvasGradient || v instanceof CanvasPattern) this.__s.fill = v;
       else {
         const c = parseColor(v);
         if (c !== null) this.__s.fill = c;
@@ -1464,7 +1604,7 @@ Object.defineProperties(CanvasRenderingContext2D.prototype, {
       return typeof f === "string" ? serializeColor(f) : f;
     },
     set(v) {
-      if (v instanceof CanvasGradient) this.__s.stroke = v;
+      if (v instanceof CanvasGradient || v instanceof CanvasPattern) this.__s.stroke = v;
       else {
         const c = parseColor(v);
         if (c !== null) this.__s.stroke = c;
