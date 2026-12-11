@@ -150,6 +150,13 @@ gh workflow run bump.yml -R kadaliao/homebrew-tap   # 不跑的话 tap 也会在
 所以按 GPL 发布：x264 的源码一起放在发布页上，压缩包里的 NOTICE.md 列出其中各部分的许可
 （x264、React 和各个 crate）。
 
+它用 Developer ID（`SIGN_IDENTITY`）给程序签名，开 hardened runtime、带时间戳，再提交公证，
+这样用浏览器直接下载的程序 macOS 也会放行（Homebrew 下载的文件不带隔离标记，`brew install`
+本来就不受影响）。公证用 App Store Connect API 密钥：`NOTARY_KEY`、`NOTARY_KEY_ID`、
+`NOTARY_ISSUER`，没设置时从 `~/.appstoreconnect/notary.env` 读。签名要用登录钥匙串，SSH 会话里
+用不了（codesign 报 `errSecInternalComponent`）：在这台 Mac 自己的终端里跑，或者写个 `.command`
+用 `open -a Terminal` 打开。
+
 ## 和 Chromium 对照
 
 标准是 Chromium 画出来的样子，Remotion 的渲染只是拿到 Chromium 画面的办法：它就是 headless Chromium 里页面的截图。所以 `bench/` 下每个带 `package.json` 的目录都是一个 Remotion 项目（先在里面 `npm install` 一次）。`compare.py` 用两边各渲染几帧，报告平均差（/255）和相差超过 16 的像素占比；图片写到 `out/compare/<id>/`（`pair-N.png`：上面是 Remotion）。

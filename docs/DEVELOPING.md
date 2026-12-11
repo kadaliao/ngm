@@ -206,6 +206,16 @@ panic messages carry. The binary links x264, so it goes out under
 the GPL: with x264's source beside it, and NOTICE.md in the archive (the
 licenses of what it holds: x264, React, the crates).
 
+It signs the binary with the Developer ID (`SIGN_IDENTITY`), hardened
+runtime and a timestamp, and has it notarized, so that macOS runs it when
+it is downloaded with a browser too (Homebrew's downloads aren't
+quarantined, so `brew install` never needed it). Notarizing takes an App
+Store Connect API key, `NOTARY_KEY`, `NOTARY_KEY_ID` and `NOTARY_ISSUER`,
+read from `~/.appstoreconnect/notary.env` when not set. Signing needs the
+login keychain, which a session over SSH can't use (codesign says
+`errSecInternalComponent`): run it in Terminal on the Mac itself, or
+`open -a Terminal` a `.command` that runs it.
+
 ## Checking against Chromium
 
 What Chromium draws is the reference, and Remotion's render is how its

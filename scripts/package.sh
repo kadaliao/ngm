@@ -4,8 +4,23 @@
 #   x264-<revision>.tar.bz2            the source of the x264 linked into it
 # The binary links libx264 (GPL-2.0-or-later) statically, so it goes out
 # under the GPL, with x264's source beside it.
+#
+# The binary is signed with a Developer ID (SIGN_IDENTITY) and notarized,
+# so that macOS runs it when it is downloaded with a browser too. Signing
+# needs the login keychain: run this in a desktop session, not over SSH
+# (codesign says errSecInternalComponent there). Notarizing takes an App
+# Store Connect API key: NOTARY_KEY (the .p8 file), NOTARY_KEY_ID and
+# NOTARY_ISSUER, read from ~/.appstoreconnect/notary.env when not set.
+# NOTARIZE=0 only signs; don't release what that makes.
 set -eu
 cd "$(dirname "$0")/.."
+identity=${SIGN_IDENTITY:-"Developer ID Application: Xingyi Liao (HMDAVG9B8J)"}
+if [ "${NOTARIZE:-1}" != 0 ]; then
+  if [ -z "${NOTARY_KEY:-}" ] && [ -f "$HOME/.appstoreconnect/notary.env" ]; then . "$HOME/.appstoreconnect/notary.env"; fi
+  : "${NOTARY_KEY:?no notarization key: set NOTARY_KEY, NOTARY_KEY_ID and NOTARY_ISSUER, or NOTARIZE=0}"
+  notary="--key $NOTARY_KEY --key-id $NOTARY_KEY_ID --issuer $NOTARY_ISSUER"
+  xcrun notarytool history $notary >/dev/null || { echo "notarytool can't sign in with this key" >&2; exit 1; }
+fi
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 x264=${X264_PREFIX:-/opt/homebrew/opt/x264}
 revision=$(brew info --json=v2 x264 | python3 -c 'import json, sys; f = json.load(sys.stdin)["formulae"][0]; print(f["urls"]["stable"]["revision"])')
@@ -22,6 +37,19 @@ CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=debuginfo X264_PREFIX=
   cargo build --release --locked -p ngm
 cp target/dist/release/ngm "$stage/"
 if strings "$stage/ngm" | grep -q "$HOME"; then echo "the binary still holds $HOME" >&2; exit 1; fi
+
+# Hardened runtime and a secure timestamp, which notarization asks for.
+codesign --force --sign "$identity" --options runtime --timestamp --identifier ngm "$stage/ngm"
+codesign --verify --strict "$stage/ngm"
+"$stage/ngm" --version >/dev/null
+if [ "${NOTARIZE:-1}" != 0 ]; then
+  # A bare binary can't be stapled: macOS looks its ticket up when it is run.
+  rm -f "$dist/notarize.zip"; ditto -c -k "$stage/ngm" "$dist/notarize.zip"
+  xcrun notarytool submit "$dist/notarize.zip" $notary --wait --output-format json > "$dist/notarize.json"
+  rm "$dist/notarize.zip"
+  status=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["status"])' "$dist/notarize.json")
+  if [ "$status" != Accepted ]; then echo "notarization: $status (xcrun notarytool log <id> for why; $dist/notarize.json)" >&2; exit 1; fi
+fi
 
 curl -fsSL -o "$dist/x264-$revision.tar.bz2" "https://code.videolan.org/videolan/x264/-/archive/$revision/x264-$revision.tar.bz2"
 tar xjf "$dist/x264-$revision.tar.bz2" -O "x264-$revision/COPYING" > "$stage/COPYING.x264"
