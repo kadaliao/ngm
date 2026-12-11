@@ -87,20 +87,18 @@ ngm preview title.tsx        # 在浏览器里拖着看；存盘就重画
 
 ## 快速上手
 
-需要一台 Apple 芯片的 Mac，装好 [Rust](https://rustup.rs)。
+需要一台 Apple 芯片的 Mac，系统是 macOS 26 或更新的版本。
 
 ```sh
-brew install x264
-git clone https://github.com/kadaliao/ngm && cd ngm
-cargo build --release
-cp target/release/ngm /usr/local/bin/     # 放进 PATH 里任意目录都行：就一个文件，不依赖别的
+brew install kadaliao/tap/ngm
 ```
 
-试一下：
+想自己编译，见[使用指南](docs/guide.zh-CN.md#安装)。试一下：
 
 ```sh
-ngm render examples/hello.tsx -o hello.mp4         # 3 秒 1080p，大约 1 秒渲染完
-ngm still examples/hello.tsx --time 1.5 -o hello.png
+curl -O https://raw.githubusercontent.com/kadaliao/ngm/main/examples/hello.tsx
+ngm render hello.tsx -o hello.mp4         # 3 秒 1080p，大约 1 秒渲染完
+ngm still hello.tsx --time 1.5 -o hello.png
 ```
 
 已经有 Remotion 项目？先 `npm install`，再把 `npx remotion` 换成 `ngm`：
@@ -193,6 +191,7 @@ ngm 采用 [Apache License 2.0](LICENSE-APACHE) 或 [MIT](LICENSE-MIT) 双许可
 Meta Platforms, Inc. and affiliates），它们的许可声明保留在打包后的运行时里（`crates/ngm/src/script/runtime.js`）。
 
 默认构建会链接 [x264](https://www.videolan.org/developers/x264.html)，它是
-GPL-2.0-or-later，所以带 `x264` 特性（默认开启）构建出的程序整体受 GPL 约束。用
-`cargo build --release --no-default-features` 构建则只用系统的硬件编码器，仍是
+GPL-2.0-or-later，所以带 `x264` 特性（默认开启）构建出的程序整体受 GPL 约束。发布页上的
+预编译程序（Homebrew 装的就是它）就是这样构建的，x264 的源码放在同一个发布页上，各项许可见包里的
+NOTICE.md。用 `cargo build --release --no-default-features` 构建则只用系统的硬件编码器，仍是
 MIT 或 Apache-2.0。

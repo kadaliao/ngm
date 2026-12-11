@@ -143,6 +143,7 @@ vendor/vello*        Vello 0.12: curves flattened finer, working buffers
                      checked, glyphs grown and bent as Chromium's
                      (vendor/README.md)
 bench/               comparison projects (each a Remotion project) and tools
+scripts/package.sh   what a release ships (Releasing, below)
 docs/                this file; the user guides, each in English (x.md) and
                      Chinese (x.zh-CN.md); images/ for the README
 skills/ngm/          the skill AI agents install (npx skills add): the
@@ -185,6 +186,25 @@ cargo directly; no npm step.
 objc2 checks `msg_send!` type encodings only in debug builds. After
 touching `media.rs` (AVFoundation), also run its tests in debug:
 `cargo test -p ngm --lib media`.
+
+### Releasing
+
+A release is a tag with the binary on its page, which the Homebrew tap
+(kadaliao/homebrew-tap, `Formula/ngm.rb`) installs. The version is the
+workspace's, in Cargo.toml.
+
+```sh
+./scripts/package.sh    # dist/ngm-v<version>-macos-arm64.tar.gz and x264's source
+git tag v<version> && git push origin main v<version>
+gh release create v<version> dist/ngm-v<version>-macos-arm64.tar.gz dist/x264-*.tar.bz2
+gh workflow run bump.yml -R kadaliao/homebrew-tap   # else the tap follows within 6 hours
+```
+
+`package.sh` builds for macOS 26 and later (Homebrew's x264 is built
+for 26), without debug info and with `$HOME` taken out of the paths
+panic messages carry. The binary links x264, so it goes out under
+the GPL: with x264's source beside it, and NOTICE.md in the archive (the
+licenses of what it holds: x264, React, the crates).
 
 ## Checking against Chromium
 

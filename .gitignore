@@ -7,3 +7,4 @@ out/
 !bench/remotion/public/*.png
 !docs/images/*.png
 __pycache__/
+dist/

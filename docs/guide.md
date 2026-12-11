@@ -31,8 +31,16 @@ doesn't follow Remotion beyond it.
 
 ## Install
 
-You need a Mac with Apple silicon (developed on macOS 27; older versions
-are untested) and a recent stable [Rust](https://rustup.rs).
+You need a Mac with Apple silicon and macOS 26 or later.
+
+```sh
+brew install kadaliao/tap/ngm
+```
+
+Homebrew installs the release's binary: one file, `ngm`, that needs
+nothing else. `brew upgrade ngm` gets the next release.
+
+To build it yourself, with a recent stable [Rust](https://rustup.rs):
 
 ```sh
 brew install x264

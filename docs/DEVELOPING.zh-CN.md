@@ -99,6 +99,7 @@ vendor/parley*       parley 0.14：行位于小数像素位置、Blink 额外的
 vendor/vello*        Vello 0.12：曲线展平更细、检查工作缓冲区、
                      字形照 Chromium 加粗和弯曲（vendor/README.md）
 bench/               对照项目（每个都是 Remotion 项目）和工具
+scripts/package.sh   发布时打包的内容（见下面的“发布”）
 docs/                本文件；面向用户的文档，各有英文（x.md）和中文
                      （x.zh-CN.md）两版；images/ 放 README 的图
 skills/ngm/          给 AI agent 装的 skill（npx skills add）：命令、怎么看帧、
@@ -132,6 +133,22 @@ cargo build --release
 `crates/ngm/src/script/web.js` 和 `src/preview.html` 由 cargo 直接嵌入，不需要 npm 这一步。
 
 objc2 只在 debug 构建里检查 `msg_send!` 的类型编码。改了 `media.rs`（AVFoundation）之后，还要在 debug 下跑它的测试：`cargo test -p ngm --lib media`。
+
+### 发布
+
+发布就是打一个 tag，在它的发布页上放预编译的程序，Homebrew tap（kadaliao/homebrew-tap 的
+`Formula/ngm.rb`）装的就是它。版本号是 Cargo.toml 里 workspace 的版本。
+
+```sh
+./scripts/package.sh    # 写出 dist/ngm-v<版本>-macos-arm64.tar.gz 和 x264 的源码包
+git tag v<版本> && git push origin main v<版本>
+gh release create v<版本> dist/ngm-v<版本>-macos-arm64.tar.gz dist/x264-*.tar.bz2
+gh workflow run bump.yml -R kadaliao/homebrew-tap   # 不跑的话 tap 也会在 6 小时内跟上
+```
+
+`package.sh` 构建的程序支持 macOS 26 及更新的版本（Homebrew 的 x264 是为 26 编译的），不带调试信息，并把 panic 信息里路径中的 `$HOME` 去掉。程序链接了 x264，
+所以按 GPL 发布：x264 的源码一起放在发布页上，压缩包里的 NOTICE.md 列出其中各部分的许可
+（x264、React 和各个 crate）。
 
 ## 和 Chromium 对照
 

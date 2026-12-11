@@ -118,20 +118,18 @@ All of it in detail, with the test for each: [docs/support.md](docs/support.md).
 
 ## Quick start
 
-You need a Mac with Apple silicon and [Rust](https://rustup.rs).
+You need a Mac with Apple silicon and macOS 26 or later.
 
 ```sh
-brew install x264
-git clone https://github.com/kadaliao/ngm && cd ngm
-cargo build --release
-cp target/release/ngm /usr/local/bin/     # any folder on your PATH: it is one file, it needs nothing else
+brew install kadaliao/tap/ngm
 ```
 
-Try it:
+Building it yourself is in the [guide](docs/guide.md#install). Try it:
 
 ```sh
-ngm render examples/hello.tsx -o hello.mp4         # 3 s of 1080p, in about a second
-ngm still examples/hello.tsx --time 1.5 -o hello.png
+curl -O https://raw.githubusercontent.com/kadaliao/ngm/main/examples/hello.tsx
+ngm render hello.tsx -o hello.mp4         # 3 s of 1080p, in about a second
+ngm still hello.tsx --time 1.5 -o hello.png
 ```
 
 Already have a Remotion project? After `npm install`, use `ngm` where you
@@ -257,6 +255,8 @@ kept in the bundled runtime (`crates/ngm/src/script/runtime.js`).
 
 The default build links [x264](https://www.videolan.org/developers/x264.html),
 which is GPL-2.0-or-later, so a binary built with the `x264` feature (the
-default) is covered by the GPL as a whole. `cargo build --release
+default) is covered by the GPL as a whole. The binary of a release, which
+Homebrew installs, is one; x264's source is beside it on the release page,
+and its licenses in NOTICE.md. `cargo build --release
 --no-default-features` uses only the system's hardware encoder and stays
 under MIT or Apache-2.0.

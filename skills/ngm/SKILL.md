@@ -99,9 +99,9 @@ In a Remotion project, the entry can be left out:
   aren't needed: Tailwind 3 and 4, CSS modules and `tsconfig.json` paths
   work without them.
 
-If `ngm` isn't installed, say so and point to
-https://github.com/kadaliao/ngm#quick-start. Don't fall back to
-`npx remotion` without telling the user.
+If `ngm` isn't installed, say so: `brew install kadaliao/tap/ngm`
+installs it (https://github.com/kadaliao/ngm#quick-start). Don't fall
+back to `npx remotion` without telling the user.
 
 ## Look at frames as you go
 

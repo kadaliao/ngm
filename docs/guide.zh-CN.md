@@ -26,7 +26,16 @@
 
 ## 安装
 
-需要一台 Apple 芯片的 Mac（在 macOS 27 上开发，更早的版本没有测过），以及较新的稳定版 [Rust](https://rustup.rs)。
+需要一台 Apple 芯片的 Mac，系统是 macOS 26 或更新的版本。
+
+```sh
+brew install kadaliao/tap/ngm
+```
+
+Homebrew 装的是发布版的预编译程序，只有一个 `ngm`，不依赖别的东西。
+`brew upgrade ngm` 升级到下一个发布版。
+
+想自己编译的话，需要较新的稳定版 [Rust](https://rustup.rs)：
 
 ```sh
 brew install x264
