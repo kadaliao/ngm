@@ -75,9 +75,11 @@ crates/ngm/src/
   yuv.rs             把视频采样转成 RGB，和 Remotion 的进程转出来的一样
                      （swscale 的查找表）
   noise.rs           feTurbulence 的噪声（和 Chromium 的 GPU 算出来的一样），
-                     以及颜色矩阵、合并在它上面得到的结果
+                     以及颜色矩阵、合并在它上面得到的结果，编译给
+                     render/made.wgsl 在 GPU 上生成
   pixels.rs          代码放到画布上的像素，留给渲染器用
-  render/            Vello 绘制、特效层（compute）、输出（YUV）
+  render/            Vello 绘制、特效层（compute）、滤镜自己生成的图
+                     （made.rs）、输出（YUV）
   encode/            pipeline.rs（线程、分块、VT+x264 混合编码、
                      PNG 帧、GIF、预览）、vt.rs（H.264、HEVC、ProRes）、
                      x264.rs、

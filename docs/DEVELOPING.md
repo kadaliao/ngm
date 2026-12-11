@@ -116,9 +116,11 @@ crates/ngm/src/
   yuv.rs             video samples to RGB as Remotion's process makes them
                      (swscale's tables)
   noise.rs           feTurbulence's noise as Chromium's GPU makes it, and
-                     what color matrices and merges make of it
+                     what color matrices and merges make of it, compiled
+                     for render/made.wgsl, which makes it on the GPU
   pixels.rs          pixels code puts on a canvas, kept for the renderer
-  render/            Vello painter, effect layers (compute), output (YUV)
+  render/            Vello painter, effect layers (compute), pictures
+                     filters make (made.rs), output (YUV)
   encode/            pipeline.rs (threads, chunks, hybrid VT+x264,
                      PNG frames, GIF, Preview), vt.rs (H.264, HEVC,
                      ProRes), x264.rs, mp4.rs (MP4 and QuickTime mux),
@@ -256,7 +258,7 @@ way are fine; update the table.
 | Grain | bench/remotion | 0 | 0.56 | 0.24 |
 | Tiles | bench/remotion | 0 | 0.64 | 0.63 |
 | Filtered | bench/remotion | 0 | 0.37 | 0.35 |
-| Transfers | bench/remotion | 0 | 0.34 | 0.34 |
+| Transfers | bench/remotion | 0 | 0.33 | 0.33 |
 | Morphology | bench/remotion | 0 | 0.22 | 0.22 |
 | Tspans | bench/remotion | 0 | 0.17 | 0.17 |
 | Chains | bench/remotion | 0 | 0.20 | 0.18 |
@@ -1439,44 +1441,54 @@ machine are noise: look at `uptime` first.
   inherits that.
 - **feTurbulence is a picture made a pixel at a time**, measured from
   Chromium (`noise.rs`; `svg.rs` `Fx::Noise`, `Fx::made`;
-  `Painter::made`). Of 48 videos written by an AI in December 2026, 6
-  had it, each as film grain or paper: a rect as big as the frame whose
-  filter is noise through an feColorMatrix or two, under `opacity` or a
-  blend mode. Such a filter takes nothing from its element, so the
-  element is replaced by a picture of the filter's region, named by
-  what it is made of (`ngm-noise:` and JSON: noise, floods, whole color
-  matrices, merges, `in` and `out`), and the renderer makes its pixels
-  where it is drawn: each pixel's center taken into the element's
-  space, so the noise is as fine as the frame at any scale, as
-  Chromium's is. Noise blurred, moved or put together with the
-  element's own picture stops the render. The noise is the SVG
-  specification's, with what Skia's GPU code does to it: a point is its
-  place plus half a unit, times the frequency (the pixel in the
+  `Painter::made`, `render/made.rs`). Of 48 videos written by an AI in
+  December 2026, 6 had it, each as film grain or paper: a rect as big
+  as the frame whose filter is noise through an feColorMatrix or two,
+  under `opacity` or a blend mode. Such a filter takes nothing from
+  its element, so the element is replaced by a picture of the filter's
+  region, named by what it is made of (`ngm-noise:` and JSON: noise,
+  floods, whole color matrices, merges, `in` and `out`), and the
+  renderer makes its pixels where it is drawn: each pixel's center
+  taken into the element's space, so the noise is as fine as the frame
+  at any scale, as Chromium's is. Noise blurred, moved or put together
+  with the element's own picture stops the render. The noise is the
+  SVG specification's, with what Skia's GPU code does to it: a point
+  is its place plus half a unit, times the frequency (the pixel in the
   `<svg>`'s corner is at (1, 1) times it), from the space's origin
-  wherever the region is; the gradients are kept in 16 bits and read as
-  two bytes of a texture, (high + low / 256) / 255 × 2 − 1 (read as the
-  CPU code reads them, 90% of channels matched; so, 99.9%); the lattice
-  is read from bytes too, each a 255th, times 256, so its 255 is 256
-  and wraps to 0: one lattice line in 256 has another's gradients
-  (whole columns up to 99/255 off, 301px apart at a frequency of 0.85,
-  until that was found); at most 9 octaves; a negative frequency is
-  none, and no frequency or no octaves is every channel at a half
-  (fractalNoise) or nothing; the seed is truncated, and one of 0 or
-  less is 1 less it (−3.7 is 4, by C's `%`). Stitched, the frequency is
-  fitted to the tile, which is the region's size in whole pixels as
-  Blink's single precision has it (120% of 1920 is 2304; a hair under
-  in double, and every pixel differed). The type is `turbulence` unless
-  given, the work in linear light unless the filter says `sRGB`: the
-  result is encoded at the end (from a table: a power for each channel
-  of each pixel took as long as the noise). Chromium keeps each
-  primitive's result premultiplied in 8 bits, which shows where a
+  wherever the region is; the gradients are kept in 16 bits and read
+  as two bytes of a texture, (high + low / 256) / 255 × 2 − 1 (read as
+  the CPU code reads them, 90% of channels matched; so, 99.9%); the
+  lattice is read from bytes too, each a 255th, times 256, so its 255
+  is 256 and wraps to 0: one lattice line in 256 has another's
+  gradients (whole columns up to 99/255 off, 301px apart at a
+  frequency of 0.85, until that was found); at most 9 octaves; a
+  negative frequency is none, and no frequency or no octaves is every
+  channel at a half (fractalNoise) or nothing; the seed is truncated,
+  and one of 0 or less is 1 less it (−3.7 is 4, by C's `%`). Stitched,
+  the frequency is fitted to the tile, which is the region's size in
+  whole pixels as Blink's single precision has it (120% of 1920 is
+  2304; a hair under in double, and every pixel differed). The type is
+  `turbulence` unless given, the work in linear light unless the
+  filter says `sRGB`: the result is encoded at the end. Chromium keeps
+  each primitive's result premultiplied in 8 bits, which shows where a
   matrix makes alpha out of little (`0 0 0 1.6 -0.72`): a matrix's
-  input is rounded so (`noise::held`), and so is the result before it
-  is encoded (a dark flood in linear light: #1e293b comes out 28, 42,
-  59; Grain 0.28 to 0.24 with `--exact`). What a place takes from its x is
-  worked out once a column; with that a grain of 1920×1080 with a new
-  seed each frame renders at 30 fps (19 before), and the last four
-  pictures are kept, so a still grain is made once.
+  input is rounded so (`held` in `made.wgsl`), and so is the result
+  before it is encoded (a dark flood in linear light: #1e293b comes
+  out 28, 42, 59; Grain 0.28 to 0.24 with `--exact`). The picture is
+  made on the GPU, as Chromium makes it: `Picture::kernel` compiles
+  what it is made of to words (each noise's lattice and gradients, a
+  program for a stack of colors, a pass before it for each light's
+  heights), and `made.wgsl` runs them a pixel a thread into a texture
+  Vello draws (`register_texture`). Made on the CPU, until December
+  2026, a grain with a new seed every frame (as an AI writes film
+  grain: `seed={frame}`) held a render to 30 fps, the drawing threads'
+  cores all on it, and a product launch with one was only twice as
+  fast as Remotion; on the GPU the same grain renders at 182 fps,
+  which is what VideoToolbox takes, and the launch in 3 s to
+  Remotion's 24. The GPU's single precision puts a channel in a
+  thousand a level off where the CPU's double did, a few by 3 on a
+  turned box at a lattice line (as Chromium's GPU would). The last
+  four pictures are kept, so a still grain is made once.
 - **feDiffuseLighting and feSpecularLighting, from Skia's source and
   measured** (`noise.rs` `Lit`; `svg.rs` `lighting`). They light what
   noise and floods make (paper, stone, relief: noise for heights), so

@@ -15,6 +15,7 @@
 
 pub mod effects;
 pub mod fold;
+pub mod made;
 pub mod output;
 
 use std::collections::HashMap;
@@ -277,9 +278,10 @@ pub struct Painter {
     scenes: Vec<Scene>,
     /// Pictures by file and how many times halved (`image_level`).
     images: HashMap<(String, u32), ImageBrush>,
-    /// Pictures made for filters (`noise::Picture`), the last few: by
-    /// what they are of, where, and through which transform.
+    /// Pictures made for filters (`noise::Picture`) on the GPU, kept a
+    /// while: by what they are of, where, and through which transform.
     made: Vec<(String, ImageBrush)>,
+    maker: made::Maker,
     /// Videos being drawn, by file: readers (one for each place the file
     /// plays at once), each with its last frame as a brush.
     videos: HashMap<String, Vec<(crate::media::VideoReader, Option<(usize, ImageBrush)>)>>,
@@ -486,6 +488,7 @@ impl Painter {
             scenes: Vec::new(),
             images: HashMap::new(),
             made: Vec::new(),
+            maker: made::Maker::new(),
             videos: HashMap::new(),
             held: Vec::new(),
             exact: meta.exact,
@@ -747,20 +750,30 @@ impl Painter {
         Ok(brush)
     }
 
+    /// Lets go of the pictures made for filters but the last few, before
+    /// a frame: a still grain is made once, one with a new seed each frame
+    /// doesn't pile up. Never while a frame is drawn: its scene may hold
+    /// any of them.
+    fn forget_made(&mut self) {
+        let over = self.made.len().saturating_sub(4);
+        for (_, brush) in self.made.drain(..over) {
+            self.vello.unregister_texture(brush.image);
+        }
+    }
+
     /// A picture a filter makes itself (noise), in `region`: made for the
     /// pixels the region covers here, each worked out where it is in the
     /// element's space, as Chromium does, so it is as fine as the frame
-    /// whatever the scale. The last few are kept: a still grain is made
-    /// once, one with a new seed each frame doesn't pile up.
-    fn made(&mut self, scene: &mut Scene, picture: &crate::noise::Picture, src: &str, region: Rect, opacity: f64, transform: Affine) {
+    /// whatever the scale.
+    fn made(&mut self, scene: &mut Scene, picture: &crate::noise::Picture, src: &str, region: Rect, opacity: f64, transform: Affine) -> Result<(), String> {
         if transform.determinant().abs() < 1e-12 || region.width() <= 0.0 || region.height() <= 0.0 {
-            return;
+            return Ok(());
         }
         // No further than a GPU's largest texture: the rest isn't in any frame.
         let r = transform.transform_rect_bbox(region).intersect(Rect::new(0.0, 0.0, 16384.0, 16384.0));
         let (x0, y0, x1, y1) = (r.x0.floor(), r.y0.floor(), r.x1.ceil(), r.y1.ceil());
         if x1 <= x0 || y1 <= y0 {
-            return;
+            return Ok(());
         }
         let key = format!("{src}|{:?}|{x0},{y0},{x1},{y1}", transform.as_coeffs());
         let brush = match self.made.iter().position(|(k, _)| *k == key) {
@@ -771,12 +784,9 @@ impl Painter {
             }
             None => {
                 let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
-                let pixels = picture.render(transform.inverse(), x0 as i32, y0 as i32, w, h);
-                let data = ImageData { data: Blob::new(Arc::new(pixels)), format: ImageFormat::Rgba8, alpha_type: ImageAlphaType::Alpha, width: w, height: h };
-                let brush = ImageBrush::new(data).with_quality(ImageQuality::Low);
-                if self.made.len() >= 4 {
-                    self.made.remove(0);
-                }
+                let texture = self.maker.make(&self.gpu, picture, transform.inverse(), x0 as i32, y0 as i32, w, h)?;
+                // Straight, as the kernel writes it.
+                let brush = ImageBrush::new(self.vello.register_texture(texture)).with_quality(ImageQuality::Low);
                 self.made.push((key, brush.clone()));
                 brush
             }
@@ -784,6 +794,7 @@ impl Painter {
         let brush = if opacity < 1.0 { brush.multiply_alpha(opacity.max(0.0) as f32) } else { brush };
         // A pixel of it to a pixel of the frame.
         scene.fill(Fill::NonZero, transform, &brush, Some(transform.inverse() * Affine::translate((x0, y0))), &region);
+        Ok(())
     }
 
     fn shape(&mut self, scene: &mut Scene, node: &Node, transform: Affine) -> Result<(), String> {
@@ -851,7 +862,7 @@ impl Painter {
             }
             Node::Image { src, x, y, width, height, opacity, .. } if src.starts_with("ngm-noise:") => {
                 let picture = crate::noise::Picture::named(src).expect("its prefix")?;
-                self.made(scene, &picture, src, Rect::new(*x, *y, x + width, y + height), *opacity, transform);
+                self.made(scene, &picture, src, Rect::new(*x, *y, x + width, y + height), *opacity, transform)?;
                 Ok(())
             }
             Node::Image { src, x, y, width, height, opacity, repeat, pixelated, area, smoothing, upload, snap } => {
@@ -1279,6 +1290,7 @@ impl Painter {
     /// Draws frame `nodes` (`prepare`d) into `frame_view`, waiting for the GPU to see
     /// that Vello had room enough (`verified`).
     pub fn draw(&mut self, nodes: &[Node]) -> Result<(), String> {
+        self.forget_made();
         for _ in 0..8 {
             self.draw_unchecked(nodes)?;
             if self.verified()? {
