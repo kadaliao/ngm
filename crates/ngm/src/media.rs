@@ -217,21 +217,31 @@ impl VideoReader {
                 t + 1e-4 < p || t > p + SEEK_AHEAD
             }
         };
-        if restart {
-            self.inner = None;
-            let making = self.info.making(self.decode);
-            self.inner = Some(if self.info.ffmpeg.is_none() {
-                Inner::Av(av::Reader::video(&self.path, t, self.info.turns, making)?)
-            } else {
-                Inner::Ff(ff::Reader::video(&self.path, &self.info, t, making)?)
-            });
+        let mut frame = None;
+        // ffmpeg, started at a time inside the last frame, gives nothing
+        // (it drops what starts before the time it is given): then it is
+        // started a frame earlier.
+        let fps = if self.info.fps > 0.0 { self.info.fps } else { 30.0 };
+        for start in if restart { vec![t, (t - 1.0 / fps).max(0.0)] } else { vec![t] } {
+            if restart {
+                self.inner = None;
+                let making = self.info.making(self.decode);
+                self.inner = Some(if self.info.ffmpeg.is_none() {
+                    Inner::Av(av::Reader::video(&self.path, start, self.info.turns, making)?)
+                } else {
+                    Inner::Ff(ff::Reader::video(&self.path, &self.info, start, making)?)
+                });
+            }
+            let inner = self.inner.as_mut().unwrap();
+            frame = match inner {
+                Inner::Av(r) => r.frame_at(t),
+                Inner::Ff(r) => r.frame_at(t),
+            }
+            .map_err(|e| format!("{}: {e}", self.path.display()))?;
+            if frame.is_some() || start == 0.0 {
+                break;
+            }
         }
-        let inner = self.inner.as_mut().unwrap();
-        let frame = match inner {
-            Inner::Av(r) => r.frame_at(t),
-            Inner::Ff(r) => r.frame_at(t),
-        }
-        .map_err(|e| format!("{}: {e}", self.path.display()))?;
         match frame {
             Some((time, f)) => {
                 self.shown = Some((time, f.clone()));
@@ -1078,6 +1088,11 @@ mod ff {
         /// samples as decoded), or as ffmpeg does by default.
         pub fn video(path: &Path, info: &Info, from: f64, making: Making) -> Result<Reader, String> {
             let fps = if info.fps > 0.0 { info.fps } else { 30.0 };
+            // ffmpeg drops what starts before the time it is given, so the
+            // frame on screen then too, and the next was shown in its
+            // place: it is given where that frame starts (on the stream's
+            // grid), a hair before.
+            let from = ((from * fps + 1e-6).floor() / fps - 5e-4).max(0.0);
             let mut cmd = Command::new(program("ffmpeg")?);
             cmd.args(["-v", "error", "-nostdin"]);
             if let Some(d) = info.ffmpeg.as_ref().and_then(|f| f.decoder) {
@@ -1202,6 +1217,34 @@ mod tests {
             b.extend_from_slice(&s.to_le_bytes());
         }
         std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn the_frame_on_screen_is_the_one_shown() {
+        // A 25 fps clip whose frames carry their number as 8 bars, black
+        // or white, read at times inside frames, on their starts and past
+        // the end; with a fresh reader each time (a still) and reading on
+        // (a render). Through ffmpeg (WebM) the next frame was shown inside
+        // a frame, and nothing at all in the last one.
+        let Ok(ffmpeg) = ff::program("ffmpeg") else { return eprintln!("no ffmpeg: skipped") };
+        let dir = std::env::temp_dir().join(format!("ngm-media-frames-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bars = "color=c=black:s=320x180:r=25:d=2,format=yuv444p,geq=lum='16+219*mod(floor(N/pow(2,floor(X/40))),2)':cb=128:cr=128";
+        let number = |f: &Frame| (0..8).map(|i| ((f.rgba[((90 * f.width + 20 + 40 * i) * 4) as usize] > 128) as u32) << i).sum::<u32>();
+        for (file, codec) in [("bars.webm", "libvpx-vp9"), ("bars.mp4", "libx264")] {
+            let path = dir.join(file);
+            let made = Command::new(&ffmpeg).args(["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", bars, "-c:v", codec, "-pix_fmt", "yuv420p"]).arg(&path).status().unwrap();
+            assert!(made.success());
+            for decode in [Decode::Offthread, Decode::Browser] {
+                let mut reading = VideoReader::open(&path, decode).unwrap();
+                for t in [0.0, 0.03, 0.05, 0.08, 1.0 / 3.0, 1.0, 1.37, 1.97, 1.99, 2.0, 3.0] {
+                    let want = ((t * 25.0 + 1e-6) as u32).min(49);
+                    let mut fresh = VideoReader::open(&path, decode).unwrap();
+                    assert_eq!(number(&fresh.frame_at(t).unwrap()), want, "{file} {decode:?} at {t}, a still");
+                    assert_eq!(number(&reading.frame_at(t).unwrap()), want, "{file} {decode:?} at {t}, read on");
+                }
+            }
+        }
     }
 
     #[test]

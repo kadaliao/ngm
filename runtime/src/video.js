@@ -348,13 +348,24 @@ export const getMediaInfo = (src) => {
 // host draws a video's frame at that time and mixes the sound from it.
 function useMedia(kind, props) {
   const timeline = useTimeline();
-  const frame = timeline.frame;
   const { fps } = timeline.config;
-  const { src, volume = 1, playbackRate = 1, muted = false, loop = false, loopVolumeCurveBehavior = "repeat" } = props;
+  const { src, volume = 1, playbackRate = 1, muted = false, loop = false, loopVolumeCurveBehavior = "repeat", from = 0, durationInFrames, hidden = false } = props;
   if (!src) throw new Error(`<${kind}> needs src`);
+  if (props.freeze !== undefined && props.freeze !== null) throw new Error(`<${kind}>: freeze isn't taken on media; put it in <Freeze frame={...}> instead`);
+  if (typeof from !== "number" || !Number.isFinite(from)) throw new Error(`<${kind}>: from must be a number, not ${String(from)}`);
+  if (hidden) return null;
+  // As on any element (`timed`): `from` is where it starts in the
+  // timeline around it, `durationInFrames` how many of its own frames
+  // play from `trimBefore` on, which is what `trimAfter` says.
+  const frame = timeline.frame - from;
   if (frame < 0) return null;
   const start = props.trimBefore ?? props.startFrom ?? 0;
-  const end = props.trimAfter ?? props.endAt;
+  let end = props.trimAfter ?? props.endAt;
+  if (durationInFrames !== undefined) {
+    if (typeof durationInFrames !== "number" || !(durationInFrames > 0)) throw new Error(`<${kind}>: durationInFrames must be a number above 0, not ${String(durationInFrames)}`);
+    if (end !== undefined) throw new Error(`<${kind}>: durationInFrames and trimAfter both say where it ends; give one`);
+    if (durationInFrames !== Infinity) end = start + durationInFrames;
+  }
   // How many of the video's frames it plays, in its own frames.
   let length = end !== undefined ? (end - start) / playbackRate : undefined;
   let f = frame;
@@ -372,7 +383,7 @@ function useMedia(kind, props) {
   return { src, "data-ngm-time": time, "data-ngm-volume": Math.max(0, Number(v) || 0), "data-ngm-rate": rate };
 }
 
-const MEDIA_PROPS = ["src", "volume", "playbackRate", "muted", "loop", "loopVolumeCurveBehavior", "trimBefore", "trimAfter", "startFrom", "endAt",
+const MEDIA_PROPS = ["src", "from", "durationInFrames", "hidden", "freeze", "volume", "playbackRate", "muted", "loop", "loopVolumeCurveBehavior", "trimBefore", "trimAfter", "startFrom", "endAt",
   "toneFrequency", "acceptableTimeShiftInSeconds", "onError", "onVideoFrame", "delayRenderTimeoutInMilliseconds", "delayRenderRetries",
   "transparent", "toneMapped", "pauseWhenBuffering", "showInTimeline", "audioStreamIndex", "useWebAudioApi", "allowAmplificationDuringRender",
   "crossOrigin", "name", "stack", "imageFormat", "onAutoPlayError", "_remotionInternalNativeLoopPassed"];

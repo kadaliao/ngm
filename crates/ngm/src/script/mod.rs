@@ -149,6 +149,24 @@ fn is_remotion(name: &str) -> bool {
     name == "remotion" || name.starts_with("remotion/") || name.starts_with("@remotion/")
 }
 
+/// What to write instead of a Remotion package ngm has no version of, for
+/// those agents write most (in December 2026, all 12 videos with media
+/// that agents with Remotion's skills wrote imported "@remotion/media").
+fn instead_of(name: &str) -> Option<&'static str> {
+    let package = name.splitn(3, '/').take(2).collect::<Vec<_>>().join("/");
+    Some(match package.as_str() {
+        "@remotion/media" => {
+            "its <Video> and <Audio> are \"remotion\"'s: import { Video, Audio } from \"remotion\", with the same props (objectFit goes in style; freeze as a <Freeze> around it)"
+        }
+        "@remotion/media-parser" => "ngm doesn't read files' metadata in code: put each file's length (and size) in the project as a number",
+        "@remotion/media-utils" => {
+            "ngm has no audio analysis (useAudioData, useWindowedAudioData, visualizeAudio): work the levels out beforehand and import them as JSON"
+        }
+        "@remotion/captions" => "captions are data: keep them in the project as an array of { text, startMs, endMs } and show the one for the frame",
+        _ => return None,
+    })
+}
+
 /// Files imported for their path, as a bundler would give their URL.
 const ASSETS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "mp3", "wav", "m4a", "aac", "ogg", "mp4", "mov", "webm", "ttf", "otf", "woff", "woff2"];
 
@@ -209,8 +227,9 @@ fn find_name(base: &str, name: &str, kind: npm::Kind) -> Result<String, String> 
     if is_remotion(name) {
         return Err(format!(
             "{name} is a Remotion package that ngm has no version of yet. ngm doesn't run Remotion's own code (it is under the Remotion License); \
-             it has its own \"remotion\", {}",
-            REMOTION_PACKAGES.join(", ")
+             it has its own \"remotion\", {}{}",
+            REMOTION_PACKAGES.join(", "),
+            instead_of(name).map(|what| format!(". Instead: {what}")).unwrap_or_default()
         ));
     }
     if name.starts_with("./") || name.starts_with("../") || name.starts_with('/') || name == "." || name == ".." {
@@ -506,7 +525,9 @@ fn compile(path: &Path, source: &str, version: Option<&str>) -> Result<(String, 
         return Err(format!("{}: can't import a .{ext} file (yet)", path.display()));
     }
     let allocator = Allocator::default();
-    let source_type = SourceType::from_path(path).map_err(|e| format!("{}: {e}", path.display()))?.with_jsx(true);
+    // JSX in .js too, as Remotion's bundler takes it; not in .ts, where
+    // `<T>(x: T) => x` is a generic and `<T>x` a type assertion.
+    let source_type = SourceType::from_path(path).map_err(|e| format!("{}: {e}", path.display()))?.with_jsx(!matches!(ext, "ts" | "mts"));
     let parsed = Parser::new(&allocator, source, source_type).parse();
     if let Some(e) = parsed.diagnostics.errors().next() {
         return Err(format!("{}: {}", path.display(), e.clone().with_source_code(source.to_string())));
@@ -1751,6 +1772,55 @@ mod tests {
     }
 
     #[test]
+    fn media_takes_the_timing_props() {
+        // Where in its file each video is at frame 37 (30 fps), or none
+        // when it isn't shown: from, durationInFrames and hidden as on any
+        // element, durationInFrames counted from trimBefore.
+        let dir = temp("media-timing");
+        let path = write(
+            &dir,
+            "M.tsx",
+            r##"import { AbsoluteFill, Composition, Sequence, Video, registerRoot } from "remotion";
+            const C = () => <AbsoluteFill>
+              <Video id="a" src="a.mp4" from={30} />
+              <Video id="b" src="a.mp4" from={30} trimBefore={60} durationInFrames={60} />
+              <Video id="c" src="a.mp4" from={40} />
+              <Video id="d" src="a.mp4" durationInFrames={37} />
+              <Video id="e" src="a.mp4" trimBefore={30} durationInFrames={20} playbackRate={2} />
+              <Video id="f" src="a.mp4" hidden />
+              <Sequence from={10}><Video id="g" src="a.mp4" from={20} playbackRate={2} /></Sequence>
+            </AbsoluteFill>;
+            registerRoot(() => <Composition id="M" component={C} width={320} height={180} fps={30} durationInFrames={120} />);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(Some("M"), None).unwrap();
+        let Frame::Dom(dom) = instance.frame(37).unwrap() else { panic!() };
+        let text = serde_json::to_string(&dom).unwrap();
+        let time = |id: &str| {
+            let at = text.find(&format!(r#""id":"{id}""#))?;
+            let object = &text[text[..at].rfind('{')?..];
+            let t = object.split(r#""data-ngm-time":"#).nth(1)?;
+            Some(t[..t.find([',', '}'])?].parse::<f64>().ok()? * 30.0)
+        };
+        let frames: Vec<_> = ["a", "b", "c", "d", "e", "f", "g"].iter().map(|id| time(id).map(|f| f.round() as i64)).collect();
+        assert_eq!(frames, [Some(7), Some(67), None, None, None, None, Some(14)], "{text}");
+        // freeze isn't taken on media: it says to use <Freeze>.
+        let path = write(
+            &dir,
+            "F.tsx",
+            r##"import { AbsoluteFill, Composition, Video, registerRoot } from "remotion";
+            const C = () => <AbsoluteFill><Video src="a.mp4" freeze={3} /></AbsoluteFill>;
+            registerRoot(() => <Composition id="F" component={C} width={320} height={180} fps={30} durationInFrames={120} />);"##,
+        );
+        let script = Script::load(&path).unwrap();
+        let instance = Instance::new(&script).unwrap();
+        instance.meta(Some("F"), None).unwrap();
+        let e = instance.frame(0).err().expect("freeze on a <Video> stops");
+        assert!(e.contains("<Freeze"), "{e}");
+    }
+
+    #[test]
     fn the_page_is_a_dom() {
         // What libraries reach for: CSS-in-JS writing rules into a
         // <style>'s sheet, finding elements, walking the tree, portals,
@@ -2418,6 +2488,28 @@ mod tests {
         write(&dir, "src/missing.tsx", r#"import { x } from "@/nowhere"; export const y = x;"#);
         let e = find_name(&dir.join("src/missing.tsx").to_string_lossy(), "@/nowhere", npm::Kind::Import).unwrap_err();
         assert!(e.contains("alias") && e.contains("nowhere"), "{e}");
+    }
+
+    #[test]
+    fn typescript_files_are_not_jsx() {
+        // A generic arrow function and a type assertion, which in a .tsx
+        // file would be JSX.
+        let source = "export const first = <T>(items: T[]): T => items[0];\nexport const n = <number>(first([1]) as unknown);\n";
+        compile(Path::new("/p/src/lib.ts"), source, None).unwrap();
+        assert!(compile(Path::new("/p/src/lib.tsx"), source, None).is_err());
+        compile(Path::new("/p/src/view.js"), "export const V = () => <div />;\n", None).unwrap();
+    }
+
+    #[test]
+    fn remotion_packages_not_had_say_what_to_write_instead() {
+        let e = find_name("/nowhere/src/index.tsx", "@remotion/media", npm::Kind::Import).unwrap_err();
+        assert!(e.contains("no version of yet") && e.contains(r#"import { Video, Audio } from "remotion""#), "{e}");
+        let e = find_name("/nowhere/src/index.tsx", "@remotion/media-utils", npm::Kind::Import).unwrap_err();
+        assert!(e.contains("no audio analysis"), "{e}");
+        let e = find_name("/nowhere/src/index.tsx", "@remotion/media-parser", npm::Kind::Import).unwrap_err();
+        assert!(e.contains("length (and size)"), "{e}");
+        let e = find_name("/nowhere/src/index.tsx", "@remotion/paths", npm::Kind::Import).unwrap_err();
+        assert!(e.contains("no version of yet") && !e.contains("Instead"), "{e}");
     }
 
     #[test]

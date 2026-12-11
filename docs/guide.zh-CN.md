@@ -282,6 +282,9 @@ Chromium 一致。作为 CSS 背景图或蒙版图（文件，或 `data:image/sv
 - `<Audio>` 和视频里的声音按 Remotion 的方式混成一条 AAC 音轨（单声道放到左右两边，各降 3 dB）。
 - `trimBefore` / `trimAfter`（以及旧的 `startFrom` / `endAt`）、`playbackRate`、`loop`、`muted`
   和 `volume`（数字，或随帧变化的函数）都按 Remotion 文档的说明工作。播放速率不是 1 时，音调会随速度改变。
+- `from`、`durationInFrames` 和 `hidden` 对视频和声音的作用，和对其他元素一样：
+  `<Video from={30} trimBefore={60} durationInFrames={90}>` 从第 30 帧开始，播放文件的第 60 到 150 帧。
+  要定格某一帧，把它放进 `<Freeze>`。播到文件结尾之后，视频停在最后一帧。
 - 文件来源可以是 `staticFile()`、导入或 URL（下载一次，和字体一样）。
 - MP4、MOV、M4A、MP3、WAV 和 AAC 由 macOS 解码（H.264、HEVC 和 ProRes
   走硬件解码）；WebM（VP8、VP9 和 AV1，支持 alpha）、MKV、Ogg、Opus 和 FLAC 由 ffmpeg 解码，用到这些格式需要自己安装 ffmpeg。

@@ -138,6 +138,9 @@ nothing in a video.
 | Stops the render | Write |
 |---|---|
 | `@remotion/*` packages other than `transitions`, `google-fonts` and `fonts` (`paths`, `shapes`, `noise`, `media-utils`, `motion-blur`, `three`…) | the SVG or the arithmetic in the project's own code (next section) |
+| `@remotion/media` (`Video`, `Audio`) | `<Video>`, `<OffthreadVideo>` and `<Audio>` from `remotion`, with the same props (`objectFit` in `style`; `freeze` as a `<Freeze>` around it) |
+| `@remotion/media-parser` (`parseMedia`) | each file's length and size as numbers in the project |
+| `@remotion/captions` | the captions as an array of `{ text, startMs, endMs }` in the project, the one for the frame shown |
 | `@remotion/lottie` | lottie-web held at the frame: `lottie.loadAnimation({ container, renderer: "svg", autoplay: false, animationData })` in a layout effect, then `anim.goToAndStop((frame / fps) * 1000)` in one that depends on the frame |
 | `getBBox` of a group or text, `getBoundingClientRect()` of an element inside an `<svg>` | `getBoundingClientRect()` of the `<svg>`, or of an HTML element holding the text; a shape's own `getBBox()`; sizes from constants and `useVideoConfig()` |
 | `subgrid` | a grid in the item with the same `grid-template-columns` |

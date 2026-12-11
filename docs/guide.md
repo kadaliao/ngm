@@ -377,6 +377,11 @@ frame shown is the one that starts at or before the time.
   `playbackRate`, `loop`, `muted` and `volume` (a number or a function of
   the frame) work as Remotion documents them. Playback rates other than 1
   change pitch with speed.
+- `from`, `durationInFrames` and `hidden` place a video or a sound as they
+  place any element: `<Video from={30} trimBefore={60} durationInFrames={90}>`
+  starts at frame 30 and plays the file's frames 60 to 150. To hold a
+  frame, put it in `<Freeze>`. Past its file's end, a video shows its last
+  frame.
 - Files come from `staticFile()`, imports or URLs (downloaded once, like
   fonts).
 - MP4, MOV, M4A, MP3, WAV and AAC are decoded by macOS (in hardware for

@@ -373,7 +373,14 @@ machine are noise: look at `uptime` first.
   `<Sequence>` or `<Track>`. Rates multiply through nested sequences, and
   a `<Video>` or `<Audio>` inside plays that much faster. `<AbsoluteFill>`,
   `<Img>`, `<Track>` (no element of its own) and the `Interactive`
-  elements take them too. Crop props are a `clip-path: inset()` with the
+  elements take them too, and so do `<Video>`, `<OffthreadVideo>` and
+  `<Audio>` (`useMedia`), all but `freeze`: `durationInFrames` there is
+  `trimAfter` less `trimBefore`. Until December 2026 they passed `from`
+  and `durationInFrames` to the element, which did nothing with them:
+  of 12 videos written by agents with Remotion's skills, a trailer's clip
+  played from frame 0, and a montage's 25 cuts of three files all played
+  at once, seeking every frame (4 fps, now 77). Crop props are a
+  `clip-path: inset()` with the
   style's own corner radii.
 - **`Interactive.create()`, measured**: a schema's defaults are not
   given to the component (its own defaults are what it gets); `name`,
@@ -588,6 +595,13 @@ machine are noise: look at `uptime` first.
   AAC priming and MP3 encoder delay/padding (LAME header) are cut.
 - **A file playing in two places at once** needs a decoder for each, or
   every frame seeks (`render/mod.rs` keeps up to four per file).
+- **ffmpeg is started where the frame on screen starts** (`ff::Reader`),
+  a hair before: given `-ss`, it drops every frame that starts before
+  that time, the one on screen then too. Until December 2026 a time
+  inside a frame showed the next one, in stills and wherever a render
+  started reading (a 25 fps WebM in a 30 fps video: 14 of 18 probes a
+  frame late), and a time inside the last frame had none, which stopped
+  the render. AVFoundation's reader was right.
 - **Imports resolve as a bundler for the browser would**, with what
   projects lean on beyond `exports` (`npm.rs`): a package's `browser`
   field as an object swaps its files and the modules its files import
